@@ -1,16 +1,15 @@
 # Upstream HuxerUI ecosystem and third-party dependency wiring for Lib-IDE.
 #
-# All HuxerUI/Lib-* targets are acquired via huxerui_use_library() with pinned
-# 40-character upstream commits by default, and may optionally be redirected to
-# local checkouts via HUXERUI_IDE_<LIB>_PATH cache variables.
+# All HuxerUI/Lib-* targets reuse an already-declared target when present,
+# otherwise acquire a pinned 40-character upstream commit via huxerui_use_library().
 
 include_guard(GLOBAL)
 
-# Helper: acquire a HuxerUI ecosystem library via PATH override or upstream URL+COMMIT.
+# Helper: acquire a HuxerUI ecosystem library via existing TARGET or upstream URL+COMMIT.
 function(_huxerui_ide_use_ecosystem_library consumer_target)
     cmake_parse_arguments(DEP
             "PUBLIC"
-            "TARGET;PATH_VAR;URL;COMMIT"
+            "TARGET;URL;COMMIT"
             ""
             ${ARGN}
     )
@@ -18,11 +17,9 @@ function(_huxerui_ide_use_ecosystem_library consumer_target)
     if (DEP_PUBLIC)
         set(_scope_arg PUBLIC)
     endif ()
-    set(_local_path "${${DEP_PATH_VAR}}")
-    if (_local_path)
+    if (TARGET ${DEP_TARGET})
         huxerui_use_library(${consumer_target} ${_scope_arg}
                 TARGET ${DEP_TARGET}
-                PATH "${_local_path}"
         )
     else ()
         huxerui_use_library(${consumer_target} ${_scope_arg}
@@ -37,19 +34,9 @@ endfunction()
 # Must be called BEFORE the HUXERUI_LIBRARY_GRAPH_ONLY early return so Android
 # Gradle and iOS SwiftPM graph discovery sees every transitive library.
 function(huxerui_ide_register_ecosystem_libraries target_name)
-    set(HUXERUI_IDE_ICONS_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-Icons")
-    set(HUXERUI_IDE_CODEEDITOR_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-CodeEditor")
-    set(HUXERUI_IDE_MARKDOWN_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-Markdown")
-    set(HUXERUI_IDE_TERMINAL_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-Terminal")
-    set(HUXERUI_IDE_GIT_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-Git")
-    set(HUXERUI_IDE_SQLITE_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-SQLite")
-    set(HUXERUI_IDE_DATATABLE_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-DataTable")
-    set(HUXERUI_IDE_PLUGINKIT_PATH "" CACHE PATH "Optional local checkout of HuxerUI/Lib-PluginKit")
-
     if (HUXERUI_IDE_ENABLE_ICONS)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Icons
-                PATH_VAR HUXERUI_IDE_ICONS_PATH
                 URL "https://github.com/HuxerUI/Lib-Icons.git"
                 COMMIT "a2fab7fc0cb7c9ada19758a66c3697f508a2e6af"
         )
@@ -61,16 +48,14 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         set(HUXERUI_CODEEDITOR_BUILD_LSP OFF CACHE BOOL "" FORCE)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::CodeEditor
-                PATH_VAR HUXERUI_IDE_CODEEDITOR_PATH
                 URL "https://github.com/HuxerUI/Lib-CodeEditor.git"
-                COMMIT "4139116e3ffff322ca32f5e9d9d017f83c0db9bd"
+                COMMIT "d28602a10b742a8d034a7ec3539cb041e5a2a3a2"
         )
     endif ()
 
     if (HUXERUI_IDE_ENABLE_MARKDOWN)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Markdown
-                PATH_VAR HUXERUI_IDE_MARKDOWN_PATH
                 URL "https://github.com/HuxerUI/Lib-Markdown.git"
                 COMMIT "f1984ad166b187d7c4911860d3dfb51413afd703"
         )
@@ -79,7 +64,6 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
     if (HUXERUI_IDE_ENABLE_TERMINAL)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Terminal
-                PATH_VAR HUXERUI_IDE_TERMINAL_PATH
                 URL "https://github.com/HuxerUI/Lib-Terminal.git"
                 COMMIT "62d7b944f7f912f775e0737e901b65f50a33131a"
         )
@@ -88,7 +72,6 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
     if (HUXERUI_IDE_ENABLE_GIT)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Git
-                PATH_VAR HUXERUI_IDE_GIT_PATH
                 URL "https://github.com/HuxerUI/Lib-Git.git"
                 COMMIT "47fc61e940149d04d41deff3f2d6fc1181953948"
         )
@@ -97,7 +80,6 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
     if (HUXERUI_IDE_ENABLE_SQLITE)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::SQLite
-                PATH_VAR HUXERUI_IDE_SQLITE_PATH
                 URL "https://github.com/HuxerUI/Lib-SQLite.git"
                 COMMIT "71110ba92181cc20f25e273ed8ef0487c28f706a"
         )
@@ -106,7 +88,6 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
     if (HUXERUI_IDE_ENABLE_DATATABLE)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::DataTable
-                PATH_VAR HUXERUI_IDE_DATATABLE_PATH
                 URL "https://github.com/HuxerUI/Lib-DataTable.git"
                 COMMIT "3b3ce8959e82283dc07f4293a68592fc15180f95"
         )
@@ -115,9 +96,8 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
     if (HUXERUI_IDE_ENABLE_PLUGINKIT)
         _huxerui_ide_use_ecosystem_library(${target_name} PUBLIC
                 TARGET HuxerUI::PluginKit
-                PATH_VAR HUXERUI_IDE_PLUGINKIT_PATH
                 URL "https://github.com/HuxerUI/Lib-PluginKit.git"
-                COMMIT "911eb38982e770d63ceb13c42acaeadcb876cf05"
+                COMMIT "fd064ca5c9dce20582141b5dd4fd6483c6944fbb"
         )
     endif ()
 endfunction()
