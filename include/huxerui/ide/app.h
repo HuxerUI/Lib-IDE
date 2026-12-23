@@ -1,0 +1,336 @@
+#pragma once
+
+/// @file
+/// @brief Runtime host capabilities, `IdeRuntime` service container, and HuxerUI application/window hooks.
+///
+/// Exposes the single entry point for embedding `HuxerUI::IDE` in a HuxerUI application:
+/// register `huxerui::ide::Install(options)` in `AppOptions::application_hooks`, register
+/// `huxerui::ide::InstallWindow()` in `AppOptions::window_hooks`, and return
+/// `huxerui::ide::IdeWorkbench()` from `App()`.
+///
+/// @see huxerui/ide.h
+/// @see huxerui/ide/workbench.h
+/// @see huxerui/ide/workspace.h
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <huxerui/app.h>
+#include <huxerui/file.h>
+#include <huxerui/ide/command.h>
+#include <huxerui/ide/document.h>
+#include <huxerui/ide/git.h>
+#include <huxerui/ide/settings.h>
+#include <huxerui/ide/storage.h>
+#include <huxerui/ide/vfs.h>
+#include <huxerui/ide/workbench.h>
+#include <huxerui/ide/workspace.h>
+
+namespace huxerui::ide {
+
+namespace detail {
+struct RuntimeInternal;
+}
+
+class IdeRuntime;
+
+// ---------------------------------------------------------------------------
+// Runtime Host Capabilities
+// ---------------------------------------------------------------------------
+
+/// @brief Runtime capability matrix probed for the active host platform and build configuration.
+///
+/// Shared IDE code branches on `IdeHostCapabilities` instead of scattering closed `#ifdef` blocks,
+/// enabling uniform graceful degradation across desktop, mobile, and WebAssembly hosts as well
+/// as optional promotion via a remote companion daemon.
+struct IdeHostCapabilities {
+  /// Stable lowercase platform label (`"macos"`, `"windows"`, `"linux"`, `"android"`, `"ios"`, `"web"`).
+  std::string platform_name;
+  /// `true` on phone and tablet mobile hosts (`android`, `ios`).
+  bool is_mobile = false;
+  /// `true` on WebAssembly (`web`).
+  bool is_web = false;
+  /// `true` when spawning local child processes (compilers, LSP servers, tools) is supported.
+  bool local_process = false;
+  /// `true` when interactive local shell PTY sessions (`HuxerUI::Terminal` `OpenShellAsync`) are supported.
+  bool local_shell = false;
+  /// `true` when native recursive directory watching (FSEvents / ReadDirectoryChangesW / inotify) is available.
+  bool local_fswatch = false;
+  /// `true` when local `HuxerUI::Git` (`libgit2`) operations are compiled in and supported at runtime.
+  bool local_git = false;
+  /// `true` when local `HuxerUI::SQLite` state persistence is compiled in and supported at runtime.
+  bool local_sqlite = false;
+  /// `true` when external `HuxerUI::PluginKit` worker plugins are enabled in this build.
+  bool plugin_host = false;
+  /// `true` when the host windowing system supports multiple independent IDE windows.
+  bool multi_window = false;
+  /// `true` when native OS drag-and-drop delivers directory grants directly.
+  bool directory_drop = false;
+  /// `true` when connecting to a remote companion daemon (via WebSocket / LocalNetwork) is available.
+  bool remote_companion = true;
+
+  bool operator==(const IdeHostCapabilities&) const = default;
+};
+
+/// @brief Detects the effective runtime capabilities for the active platform and build configuration.
+/// @return Immutable `IdeHostCapabilities` snapshot for UI adaptation and service initialization.
+IdeHostCapabilities DetectHostCapabilities();
+
+// ---------------------------------------------------------------------------
+// IdeRuntime & Application Installation
+// ---------------------------------------------------------------------------
+
+/// @brief Module registration hook invoked once during `IdeRuntime::Initialize()`.
+///
+/// Host applications (such as Nib) use module callbacks to register built-in panels, document
+/// views, commands, syntax grammar packages, or language/project adapters purely via public APIs.
+using IdeModuleCallback = std::function<void(IdeRuntime&)>;
+
+/// @brief Configuration options passed to `huxerui::ide::Install()` or `IdeRuntime`'s constructor.
+struct IdeOptions {
+  /// Application brand name shown in welcome screens, default titles, and status hints (default `"IDE"`).
+  std::string app_name = "IDE";
+  /// Custom deep-link URL scheme handled by `HandleDeepLinkAsync()` (for example `"nib"` for `nib://`).
+  std::string url_scheme;
+  /// Default theme brightness applied before persisted preferences load (`false` = light, `true` = dark).
+  bool dark_theme_default = false;
+  /// Byte and line thresholds activating automatic large-file mode.
+  LargeFilePolicy large_file_policy{};
+  /// When `true`, registers built-in core commands, Explorer/Search/Terminal/Git panels, and Markdown/Diff views.
+  bool enable_builtin_panels = true;
+  /// Optional explicit storage directory overriding `AppDirectories::Data()` (useful for isolated tests).
+  std::optional<File> storage_directory_override;
+  /// Optional module setup callbacks executed in order after built-in core services initialize.
+  std::vector<IdeModuleCallback> modules;
+};
+
+/// @brief Central IDE application runtime exposed as a frozen HuxerUI app service (`UseService<IdeRuntime>()`).
+///
+/// Owns and coordinates all core IDE services: `VfsRegistry`, `WorkspaceService`, `DocumentManager`,
+/// `CommandRegistry`, `PanelRegistry`, `DocumentViewRegistry`, `WorkbenchController`, `PathIndex`,
+/// `TextSearchService`, `SyntaxRegistry`, `IdeGitService`, and `IdeStateStore`.
+///
+/// Service accessor pointers are immutable for the lifetime of `IdeRuntime`. UI mutations and
+/// activation helpers should be invoked on the application UI thread; async tasks offload disk,
+/// search, Git, and SQLite I/O onto worker threads automatically.
+class IdeRuntime final : public std::enable_shared_from_this<IdeRuntime> {
+public:
+  /// @brief Constructs an uninitialized `IdeRuntime` with the given options.
+  ///
+  /// Call `Initialize()` before using commands, panels, or persistence (called automatically by `Install()`).
+  ///
+  /// @param options Runtime branding, theme, large-file policy, storage, and module hooks.
+  explicit IdeRuntime(IdeOptions options = {});
+  IdeRuntime(const IdeRuntime&) = delete;
+  IdeRuntime& operator=(const IdeRuntime&) = delete;
+  ~IdeRuntime();
+
+  // -- Configuration & Service Accessors -----------------------------------
+
+  /// @brief Returns the effective `IdeOptions` used to configure this runtime.
+  /// @return Immutable reference to `IdeOptions`.
+  const IdeOptions& Options() const noexcept;
+
+  /// @brief Returns the runtime host capabilities detected for this platform.
+  /// @return Immutable reference to `IdeHostCapabilities`.
+  const IdeHostCapabilities& Capabilities() const noexcept;
+
+  /// @brief Returns the scheme-extensible Virtual File System registry (`file://`, `ref://`, `memory://`, `git://`).
+  /// @return Non-null shared pointer to `VfsRegistry`.
+  std::shared_ptr<VfsRegistry> Vfs() const noexcept;
+
+  /// @brief Returns the progressive L0/L1/L2 workspace service.
+  /// @return Non-null shared pointer to `WorkspaceService`.
+  std::shared_ptr<WorkspaceService> Workspace() const noexcept;
+
+  /// @brief Returns the open document manager and `DocumentEventBus` owner.
+  /// @return Non-null shared pointer to `DocumentManager`.
+  std::shared_ptr<DocumentManager> Documents() const noexcept;
+
+  /// @brief Returns the workbench command, shortcut, and `when`-context registry.
+  /// @return Non-null shared pointer to `CommandRegistry`.
+  std::shared_ptr<CommandRegistry> Commands() const noexcept;
+
+  /// @brief Returns the dockable tool panel registry.
+  /// @return Non-null shared pointer to `PanelRegistry`.
+  std::shared_ptr<PanelRegistry> Panels() const noexcept;
+
+  /// @brief Returns the custom document viewer registry (Markdown preview, Diff, etc.).
+  /// @return Non-null shared pointer to `DocumentViewRegistry`.
+  std::shared_ptr<DocumentViewRegistry> DocumentViews() const noexcept;
+
+  /// @brief Returns the fine-grained reactive workbench UI state controller.
+  /// @return Non-null shared pointer to `WorkbenchController`.
+  std::shared_ptr<WorkbenchController> Workbench() const noexcept;
+
+  /// @brief Returns the thread-safe Quick Open fuzzy path index.
+  /// @return Non-null shared pointer to `PathIndex`.
+  std::shared_ptr<PathIndex> Paths() const noexcept;
+
+  /// @brief Returns the asynchronous multi-file workspace text search service.
+  /// @return Non-null shared pointer to `TextSearchService`.
+  std::shared_ptr<TextSearchService> Search() const noexcept;
+
+  /// @brief Returns the persistent state store (SQLite on native platforms, JSON file on Web).
+  /// @return Shared pointer to `IdeStateStore` (initialized during `Initialize()`).
+  std::shared_ptr<IdeStateStore> StateStore() const noexcept;
+
+  /// @brief Returns the syntax grammar registry supplying SweetLine JSON rules to `CodeEditor`.
+  /// @return Non-null shared pointer to `SyntaxRegistry`.
+  std::shared_ptr<SyntaxRegistry> Syntaxes() const noexcept;
+
+  /// @brief Returns the cross-platform Git service (`HuxerUI::Git` on native platforms, Unsupported stub on Web).
+  /// @return Non-null shared pointer to `IdeGitService`.
+  std::shared_ptr<IdeGitService> Git() const noexcept;
+
+  /// @brief Returns the extensible, hierarchical Settings registry shared by core subsystems and plugins.
+  /// @return Non-null shared pointer to `SettingsRegistry`.
+  std::shared_ptr<SettingsRegistry> Settings() const noexcept;
+
+  // -- High-Level Workspace, Document & Editor Actions ---------------------
+
+  /// @brief Opens a folder as an L1 workspace in one authoritative coordinated flow.
+  ///
+  /// Updates `WorkspaceService`, sets `hasWorkspace` command context, records the folder in
+  /// `StateStore()`, triggers asynchronous Quick Open path indexing, attaches `IdeGitService`,
+  /// and reveals the Explorer panel on desktop when registered.
+  ///
+  /// @param folder Resolved `VirtualFile` directory handle.
+  /// @param remember_key Optional persistent `FileReference` key for restoring scoped grants across restarts.
+  /// @return Lazy `Task` resolving to the updated `WorkspaceSnapshot`, or an `IoError`.
+  Task<IoResult<WorkspaceSnapshot>> OpenWorkspaceFolderAsync(
+      std::shared_ptr<VirtualFile> folder,
+      std::optional<std::string> remember_key = std::nullopt
+  );
+
+  /// @brief Convenience wrapper resolving a native local directory path and opening it via `OpenWorkspaceFolderAsync()`.
+  /// @param directory_path Local filesystem directory path.
+  /// @return Lazy `Task` resolving to the updated `WorkspaceSnapshot`, or an `IoError`.
+  Task<IoResult<WorkspaceSnapshot>> OpenLocalDirectoryAsync(std::string directory_path);
+
+  /// @brief Opens a document by canonical URI and positions/scrolls the caret to `position`.
+  ///
+  /// Safe even when the target editor mounts lazily after tab activation; the pending navigation
+  /// is applied once the editor surface binds.
+  ///
+  /// @param uri Canonical `VirtualFile` URI to open.
+  /// @param position Target zero-based logical line and UTF-16 column coordinate.
+  /// @return Lazy `Task` resolving to `true` when the document opened successfully.
+  Task<bool> OpenFileAtPositionAsync(std::string uri, TextPosition position);
+
+  /// @brief Opens (or updates and activates) a synthetic `diff://` tab comparing two text snapshots.
+  /// @param request Diff payload specifying original text, modified text, title, and language.
+  /// @return Canonical `diff://` URI opened in `DocumentManager`.
+  std::string OpenDiffView(DiffSessionRequest request);
+
+  /// @brief Opens or activates the categorized, searchable Settings editor tab (`settings://preferences`).
+  /// @param initial_category Optional category name to focus when opening.
+  void OpenSettingsTab(std::string_view initial_category = {});
+
+  /// @brief Opens an array of picked or drag-and-dropped platform `FileReference`s.
+  ///
+  /// Regular files open as editor tabs; directories open as the active L1 workspace via
+  /// `OpenWorkspaceFolderAsync()`.
+  ///
+  /// @param references Platform file/directory references delivered by `FilePicker` or drop events.
+  /// @return Lazy `Task` completing once all references have been processed.
+  Task<void> OpenFileReferencesAsync(std::vector<FileReference> references);
+
+  /// @brief Inserts UTF-8 text at the active editor's current selection (used by menus and mobile symbol bar).
+  /// @param text UTF-8 text snippet to insert.
+  /// @return `true` if an active editable code editor handled the insertion, `false` otherwise.
+  bool InsertTextIntoActiveEditor(std::string_view text);
+
+  /// @brief Executes one Undo step on the currently active code editor surface.
+  /// @return `true` if an active editor handled Undo, `false` otherwise.
+  bool UndoActiveEditor();
+
+  /// @brief Executes one Redo step on the currently active code editor surface.
+  /// @return `true` if an active editor handled Redo, `false` otherwise.
+  bool RedoActiveEditor();
+
+  // -- Activation & Session Persistence ------------------------------------
+
+  /// @brief Processes a HuxerUI cold-start or single-instance runtime `ApplicationActivation`.
+  ///
+  /// Routes `FileActivation` entries through `OpenFileReferencesAsync()`, `UrlActivation` URIs
+  /// through `HandleDeepLinkAsync()`, and CLI arguments (`--file`, paths, or `file:line:col`)
+  /// into workspace folders or editor tabs.
+  ///
+  /// @param activation HuxerUI activation payload.
+  /// @return Lazy `Task` completing once activation routing finishes.
+  Task<void> HandleActivationAsync(const ApplicationActivation& activation);
+
+  /// @brief Parses and routes an IDE deep-link URI such as `nib://open?file=/path/a.cpp&line=42&col=1`.
+  /// @param uri Incoming parsed `Uri` matching `IdeOptions::url_scheme`.
+  /// @return Lazy `Task` resolving to `true` if the URI was recognized and handled.
+  Task<bool> HandleDeepLinkAsync(const Uri& uri);
+
+  /// @brief Persists the active workspace session (open tabs, cursors, and dock layout) to `StateStore()`.
+  /// @return Lazy `Task` completing once persistence finishes.
+  Task<void> SaveSessionAsync();
+
+  /// @brief Restores the persisted session for the active workspace (or L0 global session) from `StateStore()`.
+  /// @return Lazy `Task` completing once tabs, cursors, and layout have been restored.
+  Task<void> RestoreSessionAsync();
+
+  // -- Lifecycle Setup -----------------------------------------------------
+
+  /// @brief Initializes persistence, core commands, built-in panels/views, event listeners, and user modules.
+  ///
+  /// Invoked automatically by `huxerui::ide::Install()`. Safe to call directly in headless tests;
+  /// subsequent calls after the first initialization are idempotent no-ops.
+  ///
+  /// @param app_data_directory Optional application data root used when `IdeOptions::storage_directory_override` is unset.
+  void Initialize(std::optional<File> app_data_directory = std::nullopt);
+
+  /// @brief Binds the owning application `TaskScope` for background watcher, activation, and persistence tasks.
+  /// @param scope Active UI-thread `TaskScope` bound to the application lifecycle.
+  void BindApplicationTaskScope(TaskScope scope);
+
+private:
+  friend struct detail::RuntimeInternal;
+  struct Impl;
+
+  void RegisterCoreCommands();
+
+  std::shared_ptr<Impl> impl_;
+};
+
+/// @brief Creates a HuxerUI `ApplicationHook` that installs and initializes `IdeRuntime`.
+///
+/// Registers `IdeRuntime` as a frozen application service (`UseService<IdeRuntime>()`), initializes
+/// persistent storage, wires cold-start and single-instance file/URL activations, and saves session
+/// state on shutdown.
+///
+/// @param options IDE branding, URL scheme, default theme, large-file policy, and custom module callbacks.
+/// @return `ApplicationHook` ready for `AppOptions::application_hooks`.
+///
+/// @code{.cpp}
+/// const Application app{
+///     App,
+///     AppOptions{
+///         .window = {
+///             .title = "Nib",
+///             .initial_size = {1280.0F, 800.0F},
+///             .chrome_mode = WindowChromeMode::Custom,
+///             .content_mode = WindowContentMode::EdgeToEdge,
+///             .title_bar_height = 36.0F,
+///         },
+///         .single_instance = true,
+///         .application_hooks = {huxerui::ide::Install({.app_name = "Nib", .url_scheme = "nib"})},
+///         .window_hooks = {huxerui::ide::InstallWindow()},
+///     },
+/// };
+/// @endcode
+ApplicationHook Install(IdeOptions options = {});
+
+/// @brief Creates a HuxerUI `WindowHook` binding registered workbench keyboard shortcuts to each host window.
+/// @return `WindowHook` ready for `AppOptions::window_hooks`.
+WindowHook InstallWindow();
+
+} // namespace huxerui::ide

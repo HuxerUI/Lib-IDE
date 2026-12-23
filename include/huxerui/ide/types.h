@@ -1,0 +1,605 @@
+#pragma once
+
+/// @file
+/// @brief Wire-safe C++20 data transfer objects shared across `Lib-IDE` and external plugins.
+///
+/// Every type in `huxerui::ide::sdk` conforms strictly to `Lib-PluginKit` v1 aggregate wire
+/// rules (fixed-width integers, fixed-width `enum class`, standard containers/variants, and
+/// non-recursive aggregates). Host-facing value types (`TextPosition`, `TextRange`, `TextEdit`,
+/// `DocumentChange`, `PanelZone`, `PanelDescriptor`, `DocumentViewDescriptor`, `ProjectSnapshot`)
+/// are re-exported into `huxerui::ide` for ergonomic use in host applications.
+///
+/// @see huxerui/ide/contracts.h
+/// @see huxerui/ide/receivers.h
+/// @see huxerui/ide/ui_contracts.h
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace huxerui::ide::sdk {
+
+// ---------------------------------------------------------------------------
+// Core Coordinates, Edits, and Progress
+// ---------------------------------------------------------------------------
+
+/// @brief Zero-based logical line and UTF-16 code-unit column coordinate.
+///
+/// Matches both `HuxerUI::CodeEditor` and the Language Server Protocol (LSP) coordinate system.
+struct TextPosition {
+  /// Zero-based logical line index.
+  std::uint32_t line = 0;
+  /// Zero-based UTF-16 code-unit offset within the line.
+  std::uint32_t column = 0;
+
+  bool operator==(const TextPosition&) const = default;
+};
+
+/// @brief Half-open document range `[start, end)` in logical line / UTF-16 column coordinates.
+struct TextRange {
+  /// Inclusive start coordinate.
+  TextPosition start;
+  /// Exclusive end coordinate.
+  TextPosition end;
+
+  /// @brief Reports whether the range is collapsed (`start == end`).
+  /// @return `true` when `start` equals `end`.
+  bool IsEmpty() const noexcept { return start == end; }
+
+  bool operator==(const TextRange&) const = default;
+};
+
+/// @brief Atomic text replacement targeting a half-open range within one document.
+struct TextEdit {
+  /// Half-open range to replace.
+  TextRange range;
+  /// UTF-8 replacement text (empty string deletes `range`).
+  std::string new_text;
+
+  bool operator==(const TextEdit&) const = default;
+};
+
+/// @brief Source location identified by a canonical VFS URI and half-open range.
+struct Location {
+  /// Canonical `VirtualFile` URI (for example `file:///path/to/file.cpp`).
+  std::string uri;
+  /// Highlighted or target source range within the document.
+  TextRange range;
+
+  bool operator==(const Location&) const = default;
+};
+
+/// @brief Ordered batch of non-overlapping text edits targeting a single document URI.
+struct FileTextEdits {
+  /// Canonical target document URI.
+  std::string uri;
+  /// Non-overlapping edits expressed in pre-batch coordinates.
+  std::vector<TextEdit> edits;
+
+  bool operator==(const FileTextEdits&) const = default;
+};
+
+/// @brief Incremental or full-document text mutation emitted on `DocumentEventBus`.
+struct DocumentChange {
+  /// Replaced range in pre-edit coordinates; `std::nullopt` denotes a full-document replacement.
+  std::optional<TextRange> range;
+  /// Inserted UTF-8 text.
+  std::string text;
+
+  bool operator==(const DocumentChange&) const = default;
+};
+
+/// @brief Structured progress notification shared by language, project, and background jobs.
+struct ProgressUpdate {
+  /// Stable opaque token correlating updates for one ongoing operation.
+  std::string token;
+  /// Short user-facing title of the operation (for example `"Indexing workspace"`).
+  std::string title;
+  /// Optional secondary detail text (for example the active file or phase).
+  std::string message;
+  /// Optional completion percentage in `[0, 100]`; `std::nullopt` indicates indeterminate progress.
+  std::optional<std::uint32_t> percentage;
+  /// `true` once the operation has finished and its progress indicator may be dismissed.
+  bool done = false;
+
+  bool operator==(const ProgressUpdate&) const = default;
+};
+
+// ---------------------------------------------------------------------------
+// Language Intelligence DTOs
+// ---------------------------------------------------------------------------
+
+/// @brief Severity classification for compiler, linter, and language-service diagnostics.
+enum class DiagnosticSeverity : std::uint8_t {
+  /// Fatal compile or semantic error.
+  Error = 1,
+  /// Non-fatal compiler or analyzer warning.
+  Warning = 2,
+  /// Informational note or suggestion.
+  Information = 3,
+  /// Subtle editorial or refactoring hint.
+  Hint = 4,
+};
+
+/// @brief Optional semantic metadata tags rendered on diagnostic ranges.
+enum class DiagnosticTag : std::uint8_t {
+  /// Marks unused or unreachable code (typically rendered faded).
+  Unnecessary = 1,
+  /// Marks deprecated symbols (typically rendered with strikethrough).
+  Deprecated = 2,
+};
+
+/// @brief Secondary source location providing context for a diagnostic (such as a prior declaration).
+struct DiagnosticRelatedInfo {
+  /// Related document URI and range.
+  Location location;
+  /// Human-readable explanation for the related site.
+  std::string message;
+
+  bool operator==(const DiagnosticRelatedInfo&) const = default;
+};
+
+/// @brief Single compiler, static-analyzer, or language-provider diagnostic entry.
+struct Diagnostic {
+  /// Source range covered by this diagnostic.
+  TextRange range;
+  /// Severity classification controlling squiggle color and Problems-panel grouping.
+  DiagnosticSeverity severity = DiagnosticSeverity::Error;
+  /// Optional numeric or string diagnostic identifier (`std::monostate` when absent).
+  std::variant<std::monostate, std::int32_t, std::string> code;
+  /// Originating analyzer or server name (for example `"clangd"`, `"clice"`, `"huxerui"`).
+  std::string source;
+  /// Human-readable diagnostic description.
+  std::string message;
+  /// Optional semantic presentation tags (unnecessary, deprecated).
+  std::vector<DiagnosticTag> tags;
+  /// Optional related locations explaining the diagnostic.
+  std::vector<DiagnosticRelatedInfo> related;
+
+  bool operator==(const Diagnostic&) const = default;
+};
+
+/// @brief Bitmask constants advertising capabilities implemented by a `LanguageProvider`.
+/// @see LanguageDescriptor::capabilities
+struct LanguageCapabilities {
+  /// No capabilities advertised.
+  static constexpr std::uint64_t kNone = 0;
+  /// Push diagnostics delivered through `DiagnosticSink`.
+  static constexpr std::uint64_t kDiagnostics = 1ull << 0;
+  /// Auto-completion via `CompleteAsync()`.
+  static constexpr std::uint64_t kCompletion = 1ull << 1;
+  /// Hover documentation via `HoverAsync()`.
+  static constexpr std::uint64_t kHover = 1ull << 2;
+  /// Go-to-definition via `DefinitionAsync()`.
+  static constexpr std::uint64_t kDefinition = 1ull << 3;
+  /// Go-to-declaration support.
+  static constexpr std::uint64_t kDeclaration = 1ull << 4;
+  /// Find-all-references via `ReferencesAsync()`.
+  static constexpr std::uint64_t kReferences = 1ull << 5;
+  /// Cross-file symbol rename via `RenameAsync()`.
+  static constexpr std::uint64_t kRename = 1ull << 6;
+  /// Document outline symbols via `DocumentSymbolsAsync()`.
+  static constexpr std::uint64_t kDocumentSymbols = 1ull << 7;
+  /// Workspace-wide symbol search.
+  static constexpr std::uint64_t kWorkspaceSymbols = 1ull << 8;
+  /// Semantic syntax token classification.
+  static constexpr std::uint64_t kSemanticTokens = 1ull << 9;
+  /// Inline type/parameter hints via `InlayHintsAsync()`.
+  static constexpr std::uint64_t kInlayHints = 1ull << 10;
+  /// Quick fixes and refactorings via `CodeActionsAsync()`.
+  static constexpr std::uint64_t kCodeActions = 1ull << 11;
+  /// Document and range formatting.
+  static constexpr std::uint64_t kFormatting = 1ull << 12;
+  /// Semantic code folding ranges.
+  static constexpr std::uint64_t kFoldingRanges = 1ull << 13;
+  /// On-demand pull diagnostics via `PullDiagnosticsAsync()` (LSP 3.17 compatible).
+  static constexpr std::uint64_t kPullDiagnostics = 1ull << 14;
+};
+
+/// @brief Scheduling role of a `LanguageProvider` registered for a language identifier.
+enum class ProviderRole : std::uint8_t {
+  /// Primary engine; the highest-priority primary suppresses lower-priority primaries without launching them.
+  Primary = 0,
+  /// Supplemental analyzer running alongside the active primary under timeout isolation and bucketed diagnostics.
+  Supplement = 1,
+};
+
+/// @brief Static manifest metadata describing a registered `LanguageProvider`.
+struct LanguageDescriptor {
+  /// Stable unique provider identifier (for example `"nib.lsp.clangd"` or `"clice.cpp"`).
+  std::string provider_id;
+  /// User-facing provider display name shown in status and settings UI.
+  std::string display_name;
+  /// Canonical lowercase language identifiers handled by this provider (`"cpp"`, `"c"`, `"cmake"`, etc.).
+  std::vector<std::string> language_ids;
+  /// Scheduling role (`Primary` exclusive replacement vs `Supplement` parallel overlay).
+  ProviderRole role = ProviderRole::Primary;
+  /// Priority used to rank competing `Primary` providers for the same language (higher wins).
+  std::int32_t priority = 0;
+  /// Bitwise OR of `LanguageCapabilities` flags supported by this provider.
+  std::uint64_t capabilities = LanguageCapabilities::kNone;
+
+  bool operator==(const LanguageDescriptor&) const = default;
+};
+
+/// @brief Toolchain and workspace environment exported by a `ProjectSystem` to a `LanguageProvider`.
+struct LanguageWorkspaceEnv {
+  /// Canonical URI of the workspace root directory.
+  std::string workspace_root_uri;
+  /// Target canonical lowercase language identifier.
+  std::string language_id;
+  /// Optional directory path or URI containing `compile_commands.json`.
+  std::optional<std::string> compile_commands_dir;
+  /// Optional SDK, sysroot, or compiler toolchain root path.
+  std::optional<std::string> toolchain_root;
+  /// Extra provider-specific key/value properties (for example JDK home, classpath, target triple).
+  std::map<std::string, std::string> properties;
+
+  bool operator==(const LanguageWorkspaceEnv&) const = default;
+};
+
+/// @brief Acknowledgement returned by document synchronization calls on `LanguageProvider`.
+struct DocumentSyncResult {
+  /// Monotonic diagnostics revision currently known to the provider for this document.
+  std::uint64_t diagnostics_revision = 0;
+  /// `true` when updated diagnostics are available to pull via `PullDiagnosticsAsync()`.
+  bool has_diagnostics_update = false;
+
+  bool operator==(const DocumentSyncResult&) const = default;
+};
+
+/// @brief Request parameters for on-demand pull diagnostics (`LanguageProvider::PullDiagnosticsAsync`).
+struct DiagnosticsRequest {
+  /// Canonical URI of the target document.
+  std::string uri;
+  /// Document version expected by the IDE host.
+  std::uint64_t document_version = 0;
+  /// Previous opaque `result_id` returned by this provider, enabling unchanged short-circuit replies.
+  std::optional<std::string> previous_result_id;
+
+  bool operator==(const DiagnosticsRequest&) const = default;
+};
+
+/// @brief Response payload returned by `LanguageProvider::PullDiagnosticsAsync` or pushed to `DiagnosticSink`.
+struct DiagnosticsReport {
+  /// Canonical URI of the target document.
+  std::string uri;
+  /// Document version for which these diagnostics were computed.
+  std::uint64_t document_version = 0;
+  /// Opaque revision token passed back in subsequent `DiagnosticsRequest::previous_result_id`.
+  std::optional<std::string> result_id;
+  /// When `true`, diagnostics match `previous_result_id` and `items` is empty.
+  bool unchanged = false;
+  /// Full diagnostic list for this provider bucket when `unchanged == false`.
+  std::vector<Diagnostic> items;
+
+  bool operator==(const DiagnosticsReport&) const = default;
+};
+
+/// @brief Semantic completion item icon kind aligned with LSP `CompletionItemKind`.
+enum class CompletionKind : std::uint8_t {
+  /// Plain text completion.
+  Text = 1,
+  /// Member method.
+  Method = 2,
+  /// Free function.
+  Function = 3,
+  /// Type constructor.
+  Constructor = 4,
+  /// Class or struct data field.
+  Field = 5,
+  /// Local or global variable.
+  Variable = 6,
+  /// Class type.
+  Class = 7,
+  /// Interface or abstract protocol.
+  Interface = 8,
+  /// Namespace, module, or package.
+  Module = 9,
+  /// Getter/setter property.
+  Property = 10,
+  /// Enumeration type or enumerator.
+  Enum = 13,
+  /// Language keyword.
+  Keyword = 14,
+  /// Tab-stop code snippet.
+  Snippet = 15,
+  /// File or include path.
+  File = 17,
+  /// Compile-time constant.
+  Constant = 21,
+  /// Aggregate struct type.
+  Struct = 22,
+};
+
+/// @brief Single auto-completion candidate displayed in the editor completion popup.
+struct CompletionItem {
+  /// Primary candidate label displayed in the popup row.
+  std::string label;
+  /// Optional short type or function signature shown beside `label`.
+  std::string detail;
+  /// Optional Markdown documentation displayed in the detail pane.
+  std::string documentation;
+  /// Text inserted when accepted (falls back to `label` when empty and `text_edit` is absent).
+  std::string insert_text;
+  /// Optional explicit replacement edit overriding default word replacement.
+  std::optional<TextEdit> text_edit;
+  /// Semantic kind controlling the candidate icon.
+  CompletionKind kind = CompletionKind::Text;
+  /// Optional sort key overriding lexicographical ordering by `label`.
+  std::string sort_text;
+
+  bool operator==(const CompletionItem&) const = default;
+};
+
+/// @brief Hover tooltip payload returned by `LanguageProvider::HoverAsync`.
+struct HoverInfo {
+  /// Markdown-formatted hover documentation.
+  std::string markdown;
+  /// Optional source range highlighted while the hover popup is open.
+  std::optional<TextRange> range;
+
+  bool operator==(const HoverInfo&) const = default;
+};
+
+/// @brief Flat outline symbol node (non-recursive so it satisfies PluginKit wire rules).
+struct DocumentSymbolEntry {
+  /// Symbol display name.
+  std::string name;
+  /// Optional type signature or qualifier detail.
+  std::string detail;
+  /// Numeric LSP `SymbolKind` code.
+  std::uint32_t kind = 0;
+  /// Full symbol range including its body.
+  TextRange range;
+  /// Identifier range targeted when jumping to the symbol.
+  TextRange selection_range;
+  /// Zero-based index of the parent entry in the enclosing vector, or `-1` for top-level symbols.
+  std::int32_t parent_index = -1;
+
+  bool operator==(const DocumentSymbolEntry&) const = default;
+};
+
+/// @brief Executable quick-fix or refactoring action returned by `LanguageProvider::CodeActionsAsync`.
+struct CodeAction {
+  /// User-facing action title shown in the light-bulb menu.
+  std::string title;
+  /// Hierarchical action kind (for example `"quickfix"`, `"refactor.extract"`).
+  std::string kind;
+  /// `true` when this action is the preferred automatic fix for the range.
+  bool is_preferred = false;
+  /// Multi-file edits applied atomically when the user accepts the action.
+  std::vector<FileTextEdits> edits;
+
+  bool operator==(const CodeAction&) const = default;
+};
+
+/// @brief Inline editor hint rendered beside code (inferred types or parameter names).
+struct InlayHint {
+  /// Document anchor coordinate where the hint renders.
+  TextPosition position;
+  /// Rendered hint text.
+  std::string label;
+  /// Hint classification: `1` = type hint, `2` = parameter name hint.
+  std::uint8_t kind = 1;
+  /// Whether to insert leading visual padding before `label`.
+  bool padding_left = false;
+  /// Whether to insert trailing visual padding after `label`.
+  bool padding_right = false;
+
+  bool operator==(const InlayHint&) const = default;
+};
+
+// ---------------------------------------------------------------------------
+// Project System & Debug Adapter DTOs
+// ---------------------------------------------------------------------------
+
+/// @brief Result returned when probing whether a directory is owned by a `ProjectSystem`.
+struct ProjectProbeResult {
+  /// `true` when the directory contains a recognized project for this system.
+  bool detected = false;
+  /// Human-readable project display name when `detected` is `true`.
+  std::string project_name;
+  /// Confidence score in `[0, 100]` used to order multiple coexisting project systems.
+  std::int32_t confidence = 0;
+  /// Canonical URIs of matched marker files (for example `file:///repo/CMakeLists.txt`).
+  std::vector<std::string> marker_uris;
+
+  bool operator==(const ProjectProbeResult&) const = default;
+};
+
+/// @brief Logical build module, library, or executable target within a synchronized project.
+struct ProjectModule {
+  /// Stable unique module identifier within its `ProjectSystem`.
+  std::string id;
+  /// User-facing module display name.
+  std::string name;
+  /// Canonical URI of the module root directory.
+  std::string root_uri;
+  /// Primary canonical language identifiers compiled inside this module.
+  std::vector<std::string> languages;
+  /// Canonical URIs of source-code root directories belonging to this module.
+  std::vector<std::string> source_root_uris;
+
+  bool operator==(const ProjectModule&) const = default;
+};
+
+/// @brief Selectable build configuration or variant (such as Debug/Release or Android product flavor).
+struct BuildVariant {
+  /// Stable variant identifier.
+  std::string id;
+  /// User-facing variant name.
+  std::string name;
+  /// Optional target platform or ABI descriptor (for example `"macos-arm64"`, `"android-arm64-v8a"`).
+  std::string target_platform;
+
+  bool operator==(const BuildVariant&) const = default;
+};
+
+/// @brief Executable build, test, clean, or packaging task exposed by a `ProjectSystem`.
+struct ProjectTask {
+  /// Stable task identifier passed to `ProjectSystem::RunTaskAsync()`.
+  std::string id;
+  /// User-facing task title (for example `"Build"`, `"Run Tests"`).
+  std::string name;
+  /// Optional `ProjectModule::id` owning this task.
+  std::string module_id;
+  /// Task category (`"build"`, `"test"`, `"clean"`, `"package"`).
+  std::string category;
+
+  bool operator==(const ProjectTask&) const = default;
+};
+
+/// @brief Launchable run or debug configuration synthesized by a `ProjectSystem`.
+struct RunConfig {
+  /// Stable configuration identifier.
+  std::string id;
+  /// User-facing launch configuration title.
+  std::string name;
+  /// Associated `ProjectModule::id`.
+  std::string module_id;
+  /// Optional `ProjectTask::id` executed before launching.
+  std::string build_task_id;
+  /// `true` when this configuration can produce a `DapLaunchSpec` via `PrepareDebugAsync()`.
+  bool supports_debug = false;
+
+  bool operator==(const RunConfig&) const = default;
+};
+
+/// @brief Target execution host, simulator, emulator, physical device, or remote companion.
+struct TargetDevice {
+  /// Stable unique device identifier.
+  std::string id;
+  /// User-facing device display name.
+  std::string name;
+  /// Platform category (`"macos"`, `"windows"`, `"linux"`, `"android"`, `"ios"`, `"web"`, `"remote"`).
+  std::string platform;
+  /// `true` when the device is currently connected and reachable.
+  bool online = true;
+
+  bool operator==(const TargetDevice&) const = default;
+};
+
+/// @brief Debug Adapter Protocol (DAP) launch specification produced by a `ProjectSystem` or `DebugProvider`.
+struct DapLaunchSpec {
+  /// Adapter family identifier (for example `"lldb-dap"`, `"gdb"`, `"jdwp"`).
+  std::string adapter_id;
+  /// Local adapter executable path when spawning a stdio DAP server.
+  std::string adapter_executable;
+  /// Command-line arguments forwarded to `adapter_executable`.
+  std::vector<std::string> adapter_arguments;
+  /// Optional TCP or WebSocket endpoint URI when connecting to an already running or remote adapter.
+  std::optional<std::string> remote_endpoint;
+  /// Serialized JSON object passed as DAP `launch` or `attach` request arguments.
+  std::string launch_arguments_json;
+
+  bool operator==(const DapLaunchSpec&) const = default;
+};
+
+/// @brief Complete synchronized project model returned by `ProjectSystem::SyncAsync()`.
+///
+/// Multiple `ProjectSnapshot`s may coexist in a single L2 workspace (for example CMake + Android Gradle).
+struct ProjectSnapshot {
+  /// Project system identifier (for example `"cmake"`, `"mcpp"`, `"gradle"`).
+  std::string system_id;
+  /// Canonical URI of the project root directory.
+  std::string root_uri;
+  /// User-facing project name.
+  std::string name;
+  /// Discovered build modules or targets.
+  std::vector<ProjectModule> modules;
+  /// Available build variants.
+  std::vector<BuildVariant> variants;
+  /// Identifier of the currently selected `BuildVariant`.
+  std::string active_variant_id;
+  /// Executable build/test tasks.
+  std::vector<ProjectTask> tasks;
+  /// Synthesized run/debug configurations.
+  std::vector<RunConfig> run_configs;
+  /// Language environment descriptors forwarded to matching `LanguageProvider`s.
+  std::vector<LanguageWorkspaceEnv> language_envs;
+
+  bool operator==(const ProjectSnapshot&) const = default;
+};
+
+// ---------------------------------------------------------------------------
+// Workbench UI Descriptors
+// ---------------------------------------------------------------------------
+
+/// @brief Docking edge or floating region hosting `ToolPanelProvider` contributions.
+enum class PanelZone : std::uint8_t {
+  /// Primary left sidebar (maps to `StartDrawer` on Compact/Medium viewports).
+  Left = 0,
+  /// Secondary right sidebar (occupies strictly 0 dp when no panels are assigned).
+  Right = 1,
+  /// Bottom panel region (maps to a bottom tool sheet on Compact mobile viewports).
+  Bottom = 2,
+  /// Floating utility window or overlay (degrades to Bottom when unsupported).
+  Float = 3,
+};
+
+/// @brief Static metadata describing a dockable tool panel registered in `PanelRegistry`.
+struct PanelDescriptor {
+  /// Stable unique panel identifier (for example `"ide.explorer"`, `"ide.terminal"`, `"ide.git"`).
+  std::string id;
+  /// Localized or fallback panel title displayed in headers and tooltips.
+  std::string title;
+  /// Logical icon identifier resolved by the host icon registry (for example `"explorer"`, `"search"`).
+  std::string icon_id;
+  /// Preferred docking zone when first registered.
+  PanelZone preferred_zone = PanelZone::Left;
+  /// Permitted docking zones the user may relocate this panel into at runtime.
+  std::vector<PanelZone> allowed_zones = {PanelZone::Left, PanelZone::Right, PanelZone::Bottom};
+  /// Whether the panel opens automatically in a fresh workspace (`false` by default to keep empty edges 0 dp).
+  bool default_visible = false;
+  /// Preferred initial panel extent in logical dp (width for Left/Right, height for Bottom).
+  std::int32_t preferred_extent_dp = 260;
+  /// Display ordering key within a zone (lower values appear earlier; ties break by `id`).
+  std::int32_t order = 100;
+
+  bool operator==(const PanelDescriptor&) const = default;
+};
+
+/// @brief Matching rules and metadata describing a custom document viewer in `DocumentViewRegistry`.
+struct DocumentViewDescriptor {
+  /// Stable unique view provider identifier (for example `"ide.markdown.preview"`, `"ide.diff.viewer"`).
+  std::string id;
+  /// User-facing view title.
+  std::string title;
+  /// Matched lowercase file extensions without leading dot (for example `"md"`, `"markdown"`).
+  std::vector<std::string> extensions;
+  /// Matched lowercase URI schemes (for example `"diff"`, `"git"`).
+  std::vector<std::string> schemes;
+  /// `true` when this viewer supports side-by-side split display alongside source editing.
+  bool supports_split = true;
+  /// Selection priority when multiple providers match the same document (higher wins).
+  std::int32_t priority = 0;
+
+  bool operator==(const DocumentViewDescriptor&) const = default;
+};
+
+} // namespace huxerui::ide::sdk
+
+namespace huxerui::ide {
+
+/// @brief Re-exported host alias for `sdk::DocumentChange`.
+using sdk::DocumentChange;
+/// @brief Re-exported host alias for `sdk::DocumentViewDescriptor`.
+using sdk::DocumentViewDescriptor;
+/// @brief Re-exported host alias for `sdk::PanelDescriptor`.
+using sdk::PanelDescriptor;
+/// @brief Re-exported host alias for `sdk::PanelZone`.
+using sdk::PanelZone;
+/// @brief Re-exported host alias for `sdk::ProjectSnapshot`.
+using sdk::ProjectSnapshot;
+/// @brief Re-exported host alias for `sdk::TextEdit`.
+using sdk::TextEdit;
+/// @brief Re-exported host alias for `sdk::TextPosition`.
+using sdk::TextPosition;
+/// @brief Re-exported host alias for `sdk::TextRange`.
+using sdk::TextRange;
+
+} // namespace huxerui::ide

@@ -1,0 +1,398 @@
+#include <huxerui/huxerui.h>
+#include <huxerui/ide.h>
+#include <huxerui/testing/ui_test.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+
+using namespace huxerui;
+using namespace huxerui::ide;
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool cond, const char* expr, int line) {
+  if (!cond) {
+    std::cerr << "[FAIL] line " << line << ": " << expr << "\n";
+    ++g_failures;
+  }
+}
+
+#define EXPECT(expr) Expect(static_cast<bool>(expr), #expr, __LINE__)
+
+class DirectoryPlatformResources final : public PlatformResources {
+public:
+  explicit DirectoryPlatformResources(std::filesystem::path root) : root_(std::move(root)) {}
+
+  ResourceConfiguration Configuration() const override { return {}; }
+
+  std::optional<InputStream> OpenRead(std::string_view package_path) override {
+    const std::filesystem::path full = root_ / std::filesystem::path(package_path);
+    if (!std::filesystem::is_regular_file(full)) {
+      return std::nullopt;
+    }
+    auto opened = File(full.string()).OpenRead();
+    if (!opened.Succeeded()) {
+      return std::nullopt;
+    }
+    return std::move(opened).Value();
+  }
+
+private:
+  std::filesystem::path root_;
+};
+
+View TestM1App() {
+  return IdeWorkbench();
+}
+
+void WriteTextFile(const std::filesystem::path& path, const std::string& content) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << content;
+}
+
+template <class Pred>
+bool WaitForCondition(testing::UiTest& ui, Pred&& pred, std::chrono::seconds timeout = std::chrono::seconds{10}) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    ui.Pump(std::chrono::milliseconds{16});
+    if (pred()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+  return pred();
+}
+
+} // namespace
+
+int main() {
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path temp_dir =
+      std::filesystem::temp_directory_path() / ("huxerui_ide_m1_ui_" + std::to_string(nonce));
+  const std::filesystem::path ws_a = temp_dir / "workspace_a";
+  const std::filesystem::path ws_b = temp_dir / "workspace_b";
+  WriteTextFile(ws_a / "alpha.cpp", "int alpha() { return 1; }\n");
+  WriteTextFile(ws_a / "z_folder" / "nested.h", "#pragma once\n");
+  WriteTextFile(ws_b / "beta.cpp", "int beta() { return 2; }\n");
+
+  std::shared_ptr<IdeRuntime> runtime;
+  std::optional<TaskScope> app_scope;
+
+  const Application app{
+      TestM1App,
+      AppOptions{
+          .application_hooks = {
+              Install(IdeOptions{
+                  .app_name = "NibM1Test",
+                  .url_scheme = "nib",
+                  .dark_theme_default = true,
+                  .enable_builtin_panels = true,
+                  .storage_directory_override = File((temp_dir / "storage").string()),
+                  .modules = {[&](IdeRuntime& rt) {
+                    runtime = rt.shared_from_this();
+                  }},
+              }),
+              [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
+          },
+          .window_hooks = {InstallWindow()},
+      },
+  };
+
+  testing::UiTestOptions ui_opts{.viewport = {1280.0F, 800.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+  ui_opts.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+  testing::UiTest ui(app, std::move(ui_opts));
+  EXPECT(runtime != nullptr);
+  EXPECT(app_scope.has_value());
+
+  // 1. Built-in M1 panels are registered, and ALL default to collapsed (0px footprint, lazy mount).
+  EXPECT(runtime->Panels()->Find("ide.explorer").has_value());
+  EXPECT(runtime->Panels()->Find("ide.search").has_value());
+  EXPECT(runtime->Panels()->Find("ide.terminal").has_value());
+  EXPECT(!runtime->Workbench()->IsZoneVisible(PanelZone::Left));
+  EXPECT(!runtime->Workbench()->IsZoneVisible(PanelZone::Bottom));
+  EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
+
+  // 2. Open Explorer panel in L0 -> renders empty-folder state cleanly; then hide it again to test auto-reveal on folder open.
+  runtime->Workbench()->ShowPanel("ide.explorer", false);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("No Folder Opened")).Exists());
+  runtime->Workbench()->HideZone(PanelZone::Left);
+  ui.Pump();
+  EXPECT(!runtime->Workbench()->IsZoneVisible(PanelZone::Left));
+
+  // 3. Regression: opening Workspace A automatically reveals Explorer on desktop, and switching A -> B remounts safely.
+  {
+    std::atomic<bool> ws_a_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto res = co_await runtime->OpenLocalDirectoryAsync(ws_a.string());
+      EXPECT(res.Succeeded());
+      ws_a_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return ws_a_done.load(); }));
+    EXPECT(runtime->Workbench()->IsZoneVisible(PanelZone::Left));
+    EXPECT(runtime->Workbench()->ActivePanelInZone(PanelZone::Left) == "ide.explorer");
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("alpha.cpp")).Exists(); }));
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("z_folder")).Exists(); }));
+    // Explorer sorts directories before files even when alphabetically later (`z_folder` above `alpha.cpp`).
+    {
+      const auto dir_row = ui.Find(testing::UiSelector::Text("z_folder")).One();
+      const auto file_row = ui.Find(testing::UiSelector::Text("alpha.cpp")).One();
+      EXPECT(dir_row.bounds.y < file_row.bounds.y);
+    }
+    EXPECT(runtime->Commands()->ContextSnapshot().IsTruthy("hasWorkspace"));
+    EXPECT(runtime->Paths()->Search("alpha").size() == 1);
+
+    std::atomic<bool> ws_b_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto res = co_await runtime->OpenLocalDirectoryAsync(ws_b.string());
+      EXPECT(res.Succeeded());
+      ws_b_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return ws_b_done.load(); }));
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("beta.cpp")).Exists(); }));
+    EXPECT(runtime->Paths()->Search("beta").size() == 1);
+  }
+
+  // 4. Open Search panel -> renders workspace search input and icon toggles.
+  runtime->Workbench()->ShowPanel("ide.search", false);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-case")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-word")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-regex")).Exists());
+
+  // 5. Create a Markdown draft -> automatically matches Markdown split preview with icon view controls
+  //    and sets `hasActiveDocument` via DocumentEventBus automatically.
+  auto md_doc = runtime->Documents()->CreateDraft("# Hello Nib\n\nLive **Markdown** preview.\n", "README.md", "markdown");
+  EXPECT(md_doc != nullptr);
+  EXPECT(runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("README.md")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("view-mode-source")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("view-mode-split")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("view-mode-preview")).Exists());
+
+  // 5b. Verify Spotlight-style Quick Open overlay centers horizontally and dismisses when tapping the scrim.
+  runtime->Workbench()->SetQuickOpenVisible(true);
+  ui.Pump();
+  const auto qo_card = ui.Find(testing::UiSelector::Key("quick-open-card")).One();
+  EXPECT(qo_card.bounds.width >= 500.0F);
+  EXPECT(qo_card.bounds.x > 250.0F && qo_card.bounds.x < 450.0F);
+  ui.TapAt({24.0F, 600.0F});
+  EXPECT(!runtime->Workbench()->IsQuickOpenVisible());
+
+  // 5c. Verify floating In-Editor Find & Replace Bar, Go to Line, Settings overlay & interactive Status Bar.
+  EXPECT(ui.Find(testing::UiSelector::Text("Spaces: 2")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("No Wrap")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("LF")).Exists());
+  (void)runtime->Commands()->Execute("ide.view.toggleWordWrap");
+  (void)runtime->Documents()->SetLineEnding(md_doc->uri, LineEnding::Crlf);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Wrap")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("CRLF")).Exists());
+
+  (void)runtime->Commands()->Execute("ide.edit.replace");
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Key("editor-find-bar")).Exists());
+  runtime->Workbench()->SetFindBarVisible(false);
+  ui.Pump();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-find-bar")).Exists());
+
+  (void)runtime->Commands()->Execute("ide.edit.gotoLine");
+  ui.Pump();
+  const auto goto_card = ui.Find(testing::UiSelector::Key("goto-line-card")).One();
+  EXPECT(goto_card.bounds.x > 350.0F && goto_card.bounds.x < 550.0F);
+  ui.TapAt({24.0F, 600.0F});
+  EXPECT(!runtime->Workbench()->IsGotoLineVisible());
+
+  // Verify categorized two-pane Settings editor tab + dynamic plugin setting extension.
+  runtime->Settings()->Register(SettingDescriptor{
+      .id = "plugin.clice.inlayHints",
+      .category = "Extensions",
+      .subcategory = "Clice C++",
+      .title = "Inlay Type Hints",
+      .description = "Display deduced C++ types inline.",
+      .kind = SettingKind::Bool,
+      .default_value = true,
+      .plugin_id = "clice",
+  });
+  (void)runtime->Settings()->Set("editor.lineNumbers", SettingValue{false});
+  (void)runtime->Commands()->Execute("ide.view.settings");
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Key("settings-view")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("settings-search-input")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("settings-filter-modified")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("settings-reset-all")).Exists());
+  {
+    const auto search_box = ui.Find(testing::UiSelector::Key("settings-search-input")).One();
+    const auto mod_btn = ui.Find(testing::UiSelector::Key("settings-filter-modified")).One();
+    const auto reset_btn = ui.Find(testing::UiSelector::Key("settings-reset-all")).One();
+    // Regression: variable-width Settings toolbar buttons must stay compact and never crush the search box.
+    EXPECT(search_box.bounds.width >= 300.0F);
+    EXPECT(mod_btn.bounds.width > 40.0F && mod_btn.bounds.width < 160.0F);
+    EXPECT(reset_btn.bounds.width > 40.0F && reset_btn.bounds.width < 160.0F);
+    EXPECT(std::abs(search_box.bounds.height - mod_btn.bounds.height) < 1.5F);
+    EXPECT(std::abs(mod_btn.bounds.height - reset_btn.bounds.height) < 1.5F);
+  }
+  (void)runtime->Settings()->Reset("editor.lineNumbers");
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Appearance")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Editor")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Diff Viewer")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Extensions")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Plugin · clice")).Exists());
+  EXPECT(runtime->Documents()->Close("settings://preferences"));
+  ui.Pump();
+  EXPECT(!ui.Find(testing::UiSelector::Key("settings-view")).Exists());
+
+  // 5d. Verify Output panel is registered and renders recorded workbench events.
+  EXPECT(runtime->Panels()->Find("ide.output").has_value());
+  runtime->Workbench()->ShowPanel("ide.output", false);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("OUTPUT")).Exists());
+  runtime->Workbench()->HideZone(PanelZone::Bottom);
+
+  // 5e. Verify Git panel renders cleanly even in a non-git workspace, shows indeterminate initial scan spinner when busy,
+  //     and Tree View renders compacted folders in a git repo.
+  runtime->Workbench()->ShowPanel("ide.git", false);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Initialize Repository")).Exists());
+  if (IdeGitService::IsSupported()) {
+    // When Git discovery/scan is in progress before a repository summary arrives, never flash "Not a Git Repository".
+    {
+      State<bool> git_busy = runtime->Git()->ObservableBusy();
+      git_busy = true;
+      ui.Pump();
+      EXPECT(ui.Find(testing::UiSelector::Key("git-initial-scan-spinner")).Exists());
+      EXPECT(ui.Find(testing::UiSelector::Text("Scanning Git repository...")).Exists());
+      EXPECT(ui.Find(testing::UiSelector::Key("status-git-scanning")).Exists());
+      EXPECT(!ui.Find(testing::UiSelector::Text("Not a Git Repository")).Exists());
+      git_busy = false;
+      ui.Pump();
+      EXPECT(!ui.Find(testing::UiSelector::Key("git-initial-scan-spinner")).Exists());
+      EXPECT(ui.Find(testing::UiSelector::Text("Not a Git Repository")).Exists());
+    }
+    WriteTextFile(ws_b / "nested" / "sub" / "file.cpp", "int n = 1;\n");
+    std::atomic<bool> git_init_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto res = co_await runtime->Git()->InitRepositoryAsync(File(ws_b.string()));
+      EXPECT(res.Succeeded());
+      git_init_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return git_init_done.load(); }));
+    EXPECT(!runtime->Git()->IsBusy());
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("git-toggle-tree")).Exists(); }));
+    EXPECT(!ui.Find(testing::UiSelector::Key("git-scan-progress")).Exists());
+    // Regression: Amend toggle and Stage/Commit primary button share the exact same 28dp height.
+    {
+      const auto amend_btn = ui.Find(testing::UiSelector::Key("git-amend-toggle")).One();
+      const auto commit_btn = ui.Find(testing::UiSelector::Key("git-commit-button")).One();
+      EXPECT(amend_btn.bounds.width > 40.0F && amend_btn.bounds.width < 120.0F);
+      EXPECT(commit_btn.bounds.width > 80.0F);
+      EXPECT(std::abs(amend_btn.bounds.height - 28.0F) < 1.0F);
+      EXPECT(std::abs(amend_btn.bounds.height - commit_btn.bounds.height) < 1.0F);
+    }
+    // Verify indeterminate Git scan progress bar spans the Source Control panel cleanly when busy.
+    {
+      State<bool> git_busy = runtime->Git()->ObservableBusy();
+      git_busy = true;
+      ui.Pump();
+      EXPECT(ui.Find(testing::UiSelector::Key("git-scan-progress")).Exists());
+      const auto scan_bar = ui.Find(testing::UiSelector::Key("git-scan-progress")).One();
+      EXPECT(scan_bar.bounds.width >= 200.0F);
+      EXPECT(scan_bar.bounds.height >= 1.5F && scan_bar.bounds.height <= 3.0F);
+      git_busy = false;
+      ui.Pump();
+      EXPECT(!ui.Find(testing::UiSelector::Key("git-scan-progress")).Exists());
+    }
+    // Single-child directory compaction merges `nested/sub` into one tree folder node!
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("nested/sub")).Exists(); }));
+  }
+
+  // 6. Open a Diff view -> default Align is ON, renders pure icon mode/align/collapse toolbar cleanly.
+  EXPECT(runtime->Workbench()->IsDiffAlignedByDefault());
+  const std::string diff_uri = runtime->OpenDiffView(DiffSessionRequest{
+      .uri = "diff://test/main.cpp",
+      .title = "main.cpp (Diff)",
+      .language_id = "cpp",
+      .original_text = "int x = 1;\n",
+      .modified_text = "int x = 2;\n",
+  });
+  EXPECT(!diff_uri.empty());
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-unified")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("diff-toggle-align")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("diff-toggle-collapse")).Exists());
+
+  // 7. Regression: closing the Diff tab automatically evicts its DiffSessionRequest on DidClose.
+  EXPECT(runtime->Documents()->Close(diff_uri));
+  (void)runtime->Documents()->OpenSyntheticDocument(diff_uri, "Stale Diff", "cpp", true);
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Diff session unavailable.")).Exists());
+  EXPECT(runtime->Documents()->Close(diff_uri));
+
+  // 7b. Regression: moving a panel Left -> Right -> Left via UI menu updates both zones and collapses empty Right edge.
+  runtime->Workbench()->ShowPanel("ide.explorer", false);
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("panel-more-left")).Exists());
+  ui.Find(testing::UiSelector::Key("panel-more-left")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Text("Move to Right Sidebar")).Exists());
+  ui.Find(testing::UiSelector::Text("Move to Right Sidebar")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(runtime->Workbench()->EffectiveZone("ide.explorer") == PanelZone::Right);
+  EXPECT(runtime->Workbench()->IsZoneVisible(PanelZone::Right));
+  EXPECT(runtime->Workbench()->ActivePanelInZone(PanelZone::Right) == "ide.explorer");
+  EXPECT(runtime->Workbench()->ActivePanelInZone(PanelZone::Left) == "ide.search");
+  EXPECT(ui.Find(testing::UiSelector::Key("panel-more-right")).Exists());
+
+  ui.Find(testing::UiSelector::Key("panel-more-right")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Text("Move to Left Sidebar")).Exists());
+  ui.Find(testing::UiSelector::Text("Move to Left Sidebar")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(runtime->Workbench()->EffectiveZone("ide.explorer") == PanelZone::Left);
+  EXPECT(runtime->Workbench()->ActivePanelInZone(PanelZone::Left) == "ide.explorer");
+  EXPECT(!runtime->Workbench()->IsZoneVisible(PanelZone::Right));
+  EXPECT(runtime->Workbench()->ActivePanelInZone(PanelZone::Right).empty());
+  EXPECT(!ui.Find(testing::UiSelector::Key("panel-more-right")).Exists());
+
+  // 8. Switch to Compact mobile viewport (390x844) -> renders MobileSymbolAccessoryBar cleanly.
+  (void)runtime->Documents()->SetActive(md_doc->uri);
+  ui.SetWindowMetrics({.viewport = {390.0F, 844.0F}});
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Tab")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Undo")).Exists());
+
+  // 9. Toggle Light theme on Compact viewport and verify no crash or throw.
+  runtime->Workbench()->SetDarkTheme(false);
+  EXPECT(!runtime->Workbench()->IsDarkTheme());
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("README.md")).Exists());
+
+  // 10. Regression: closing the last open document clears `hasActiveDocument` automatically.
+  EXPECT(runtime->Documents()->Close(md_doc->uri));
+  EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
+
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
+
+  if (g_failures > 0) {
+    std::cerr << g_failures << " failure(s) in test_workbench_m1_ui\n";
+    return 1;
+  }
+  std::cout << "test_workbench_m1_ui PASSED\n";
+  return 0;
+}

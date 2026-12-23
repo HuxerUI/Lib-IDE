@@ -1,0 +1,260 @@
+#pragma once
+
+/// @file
+/// @brief Headless plugin extension contracts (`LanguageProvider`, `ProjectSystem`, `DebugProvider`).
+///
+/// Intentionally excludes `<huxerui/view.h>` so headless plugins (such as `clice`, Gradle/Android,
+/// CMake, or DAP adapters) generate zero `HuxerUI::RemoteRender` UI dependencies via `hpk gen`.
+/// Document-mutating calls are serialized on each handle, while read-only queries and headless
+/// event subscriptions are annotated with `IDE_CONCURRENT` for non-blocking concurrency.
+///
+/// @see huxerui/ide/receivers.h
+/// @see huxerui/ide/ui_contracts.h
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <huxerui/ide/detail/contract_macros.h>
+#include <huxerui/ide/receivers.h>
+#include <huxerui/ide/types.h>
+#include <huxerui/task.h>
+
+namespace huxerui::ide::sdk {
+
+// ---------------------------------------------------------------------------
+// LanguageProvider
+// ---------------------------------------------------------------------------
+
+/// @brief Native IDE language intelligence contract.
+///
+/// Implemented by both built-in adapters (such as `LspLanguageAdapter`) and external
+/// `Lib-PluginKit` worker plugins (such as `clice` or framework-specific analyzers).
+/// Supports exclusive `ProviderRole::Primary` replacement (suppressing lower-priority primaries
+/// without spawning them), parallel `ProviderRole::Supplement` overlays, concurrent read queries
+/// (`IDE_CONCURRENT`), pull diagnostics, and headless push subscriptions.
+class IDE_REMOTE_CONTRACT("huxerui.ide.language-provider", 1) LanguageProvider {
+public:
+  virtual ~LanguageProvider() = default;
+
+  /// @brief Configures the workspace environment and opens a headless push-event subscription.
+  /// @param env Workspace root URI, target language identifier, and project-supplied compile/SDK properties.
+  /// @param sink Host receiver retained until the returned `Subscription` closes.
+  /// @return Move-only `Subscription` controlling the lifetime of `sink`.
+  IDE_CONCURRENT virtual Task<Subscription<>> SubscribeEventsAsync(
+      LanguageWorkspaceEnv env,
+      std::shared_ptr<DiagnosticSink> sink
+  ) = 0;
+
+  /// @brief Notifies the provider that a document has been opened in the workbench.
+  /// @param uri Canonical `VirtualFile` URI of the opened document.
+  /// @param language_id Canonical lowercase language identifier.
+  /// @param version Initial monotonic document version.
+  /// @param text Full initial UTF-8 document text.
+  /// @return Synchronization acknowledgement indicating whether diagnostics should be pulled.
+  virtual Task<DocumentSyncResult> DidOpenAsync(
+      std::string uri,
+      std::string language_id,
+      std::uint64_t version,
+      std::string text
+  ) = 0;
+
+  /// @brief Delivers ordered incremental (or full) edits for an open document.
+  /// @param uri Canonical document URI.
+  /// @param version Monotonic document version after applying `changes`.
+  /// @param changes Ordered edit descriptors emitted by `DocumentEventBus`.
+  /// @return Synchronization acknowledgement indicating whether diagnostics changed.
+  virtual Task<DocumentSyncResult> DidChangeAsync(
+      std::string uri,
+      std::uint64_t version,
+      std::vector<DocumentChange> changes
+  ) = 0;
+
+  /// @brief Notifies the provider that an open document was persisted to storage.
+  /// @param uri Canonical document URI.
+  /// @param version Saved document version.
+  /// @return Synchronization acknowledgement.
+  virtual Task<DocumentSyncResult> DidSaveAsync(std::string uri, std::uint64_t version) = 0;
+
+  /// @brief Notifies the provider that a document was closed in the workbench.
+  /// @param uri Canonical document URI.
+  /// @return Task completing once provider-side per-document state is released.
+  virtual Task<void> DidCloseAsync(std::string uri) = 0;
+
+  /// @brief Pulls diagnostics for one document on demand (LSP 3.17 pull-diagnostics model).
+  /// @param request Document URI, expected version, and optional previous `result_id`.
+  /// @return Complete or short-circuited (`unchanged == true`) diagnostics report.
+  IDE_CONCURRENT virtual Task<DiagnosticsReport> PullDiagnosticsAsync(DiagnosticsRequest request) = 0;
+
+  /// @brief Computes auto-completion candidates at a cursor coordinate.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @param trigger_character Optional character that triggered completion (for example `"."`, `"::"`).
+  /// @return Ranked list of completion candidates.
+  IDE_CONCURRENT virtual Task<std::vector<CompletionItem>> CompleteAsync(
+      std::string uri,
+      TextPosition position,
+      std::optional<std::string> trigger_character
+  ) = 0;
+
+  /// @brief Computes hover documentation for the symbol under a cursor coordinate.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Hover Markdown payload, or `std::nullopt` when no symbol documentation applies.
+  IDE_CONCURRENT virtual Task<std::optional<HoverInfo>> HoverAsync(std::string uri, TextPosition position) = 0;
+
+  /// @brief Resolves definition target locations for the symbol at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Zero or more target `Location`s.
+  IDE_CONCURRENT virtual Task<std::vector<Location>> DefinitionAsync(std::string uri, TextPosition position) = 0;
+
+  /// @brief Finds workspace-wide references to the symbol at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @param include_declaration Whether to include the symbol's own declaration site.
+  /// @return Matching source locations across the workspace.
+  IDE_CONCURRENT virtual Task<std::vector<Location>> ReferencesAsync(
+      std::string uri,
+      TextPosition position,
+      bool include_declaration
+  ) = 0;
+
+  /// @brief Computes multi-file workspace edits renaming the symbol at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @param new_name Replacement identifier text.
+  /// @return Per-file edit batches to apply atomically.
+  IDE_CONCURRENT virtual Task<std::vector<FileTextEdits>> RenameAsync(
+      std::string uri,
+      TextPosition position,
+      std::string new_name
+  ) = 0;
+
+  /// @brief Computes a flat parent-indexed outline symbol list for one document.
+  /// @param uri Canonical document URI.
+  /// @return Flat list of `DocumentSymbolEntry` nodes.
+  IDE_CONCURRENT virtual Task<std::vector<DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri) = 0;
+
+  /// @brief Computes quick fixes and refactoring actions applicable to a source range.
+  /// @param uri Canonical document URI.
+  /// @param range Selected or caret half-open range.
+  /// @param context_diagnostics Diagnostics intersecting `range` to guide quick-fix generation.
+  /// @return Applicable `CodeAction` items.
+  IDE_CONCURRENT virtual Task<std::vector<CodeAction>> CodeActionsAsync(
+      std::string uri,
+      TextRange range,
+      std::vector<Diagnostic> context_diagnostics
+  ) = 0;
+
+  /// @brief Computes inline type and parameter hints within a visible viewport range.
+  /// @param uri Canonical document URI.
+  /// @param range Half-open visible line range.
+  /// @return Inlay hints intersecting `range`.
+  IDE_CONCURRENT virtual Task<std::vector<InlayHint>> InlayHintsAsync(std::string uri, TextRange range) = 0;
+};
+
+/// @brief Extension point identifier for registering `LanguageProvider` contributions.
+inline constexpr ExtensionPoint<LanguageProvider> LanguageProviders{"huxerui.ide.language-providers"};
+
+// ---------------------------------------------------------------------------
+// ProjectSystem
+// ---------------------------------------------------------------------------
+
+/// @brief Generic build and project system contract supporting `0..N` coexisting projects per workspace.
+///
+/// Implemented by built-in systems (CMake, mcpp, HuxerUI CLI, Makefile) and external plugins
+/// (Gradle/Android, Kotlin Multiplatform, Cargo, etc.).
+class IDE_REMOTE_CONTRACT("huxerui.ide.project-system", 1) ProjectSystem {
+public:
+  virtual ~ProjectSystem() = default;
+
+  /// @brief Probes whether `directory_uri` contains a project managed by this system.
+  /// @param directory_uri Canonical URI of the candidate workspace folder.
+  /// @return Probe result containing detection flag, confidence score, and marker URIs.
+  IDE_CONCURRENT virtual Task<ProjectProbeResult> ProbeAsync(std::string directory_uri) = 0;
+
+  /// @brief Synchronizes the project model asynchronously and streams configure logs to `output`.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param requested_variant_id Optional variant identifier to activate during sync.
+  /// @param output Receiver capturing configure stdout/stderr and progress updates.
+  /// @return Synchronized `ProjectSnapshot` with modules, tasks, run configs, and language environments.
+  virtual Task<ProjectSnapshot> SyncAsync(
+      std::string directory_uri,
+      std::optional<std::string> requested_variant_id,
+      std::shared_ptr<OutputSink> output
+  ) = 0;
+
+  /// @brief Opens a headless event subscription for device hot-plug and project-file invalidations.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param sink Host receiver retained for the lifetime of the returned `Subscription`.
+  /// @return Move-only `Subscription` controlling the lifetime of `sink`.
+  IDE_CONCURRENT virtual Task<Subscription<>> SubscribeEventsAsync(
+      std::string directory_uri,
+      std::shared_ptr<ProjectEventSink> sink
+  ) = 0;
+
+  /// @brief Executes a build, clean, test, or packaging task asynchronously.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param task_id Identifier from `ProjectSnapshot::tasks`.
+  /// @param device_id Optional target `TargetDevice::id` for deploy/run tasks.
+  /// @param output Receiver streaming process output and progress updates.
+  /// @return Process exit code (`0` on success).
+  virtual Task<std::int32_t> RunTaskAsync(
+      std::string directory_uri,
+      std::string task_id,
+      std::optional<std::string> device_id,
+      std::shared_ptr<OutputSink> output
+  ) = 0;
+
+  /// @brief Lists target execution devices currently visible to this project system.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @return Snapshot of local, simulator, emulator, or remote target devices.
+  IDE_CONCURRENT virtual Task<std::vector<TargetDevice>> ListDevicesAsync(std::string directory_uri) = 0;
+
+  /// @brief Synthesizes a DAP launch specification for debugging a run configuration.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
+  /// @param device_id Optional target `TargetDevice::id`.
+  /// @return Launch specification, or `std::nullopt` when debugging is unsupported for this target.
+  IDE_CONCURRENT virtual Task<std::optional<DapLaunchSpec>> PrepareDebugAsync(
+      std::string directory_uri,
+      std::string run_config_id,
+      std::optional<std::string> device_id
+  ) = 0;
+};
+
+/// @brief Extension point identifier for registering `ProjectSystem` contributions.
+inline constexpr ExtensionPoint<ProjectSystem> ProjectSystems{"huxerui.ide.project-systems"};
+
+// ---------------------------------------------------------------------------
+// DebugProvider
+// ---------------------------------------------------------------------------
+
+/// @brief Provides debug adapter discovery and launch specification synthesis for DAP sessions.
+class IDE_REMOTE_CONTRACT("huxerui.ide.debug-provider", 1) DebugProvider {
+public:
+  virtual ~DebugProvider() = default;
+
+  /// @brief Resolves a DAP launch specification for the requested adapter and workspace.
+  /// @param adapter_id Requested adapter family identifier (for example `"lldb-dap"`, `"gdb"`, `"jdwp"`).
+  /// @param workspace_root_uri Canonical URI of the active workspace root.
+  /// @param target_binary_or_config Optional binary path or configuration identifier.
+  /// @return Launch specification, or `std::nullopt` if the adapter cannot be resolved on this host.
+  IDE_CONCURRENT virtual Task<std::optional<DapLaunchSpec>> ResolveLaunchSpecAsync(
+      std::string adapter_id,
+      std::string workspace_root_uri,
+      std::optional<std::string> target_binary_or_config
+  ) = 0;
+
+  /// @brief Lists adapter identifiers supported by this provider on the current host.
+  /// @return Adapter identifier strings (for example `{"lldb-dap"}`).
+  IDE_CONCURRENT virtual Task<std::vector<std::string>> ListAdaptersAsync() = 0;
+};
+
+/// @brief Extension point identifier for registering `DebugProvider` contributions.
+inline constexpr ExtensionPoint<DebugProvider> DebugProviders{"huxerui.ide.debug-providers"};
+
+} // namespace huxerui::ide::sdk

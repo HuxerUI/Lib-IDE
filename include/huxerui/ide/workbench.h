@@ -1,0 +1,520 @@
+#pragma once
+
+/// @file
+/// @brief Workbench UI registries (`PanelRegistry`, `DocumentViewRegistry`), `WorkbenchController`, and `IdeWorkbench()`.
+///
+/// Provides the declarative, six-platform adaptive workbench layer:
+/// - `PanelRegistry`: dockable `Left` / `Right` / `Bottom` / `Float` tool panels with lazy
+///   mounting and strict zero-footprint collapse on empty edges.
+/// - `DocumentViewRegistry`: extension- and scheme-matched custom document viewers (Markdown
+///   split preview, side-by-side Diff editor, Diagram, PDF, or `RemoteRender` previews).
+/// - `WorkbenchController`: thread-safe getters/setters paired with fine-grained `State<T>`
+///   observables so UI panels, tabs, overlays, and status bar recompose independently.
+/// - `IdeWorkbench()`: adaptive root composable adapting automatically across Expanded (Desktop),
+///   Medium (Tablet), and Compact (Mobile) viewport classes.
+///
+/// @see huxerui/ide/app.h
+/// @see huxerui/ide/types.h
+/// @see huxerui/ide/ui_contracts.h
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <huxerui/ide/types.h>
+#include <huxerui/state.h>
+#include <huxerui/view.h>
+
+namespace huxerui::ide {
+
+class IdeRuntime;
+
+/// @brief Display mode for documents providing both source editing and a custom `DocumentViewRegistry` viewer.
+enum class DocumentViewMode : std::uint8_t {
+  /// Plain source code editor only.
+  Source = 0,
+  /// Side-by-side split view showing the source editor alongside the custom preview.
+  Split = 1,
+  /// Custom preview view only.
+  Preview = 2,
+};
+
+/// @brief Input specification for opening or updating a two-way Diff document tab (`diff://` scheme).
+struct DiffSessionRequest {
+  /// Optional stable synthetic URI (for example `"diff://git/src/main.cpp"`); auto-generated when empty.
+  std::string uri;
+  /// Display tab title (for example `"main.cpp (HEAD <-> Working Tree)"`).
+  std::string title;
+  /// Canonical lowercase language identifier used for syntax highlighting in both panes.
+  std::string language_id = "plaintext";
+  /// Left (baseline / original) UTF-8 document text.
+  std::string original_text;
+  /// Right (modified / target) UTF-8 document text.
+  std::string modified_text;
+  /// Optional canonical URI of the editable backing file when saving edits from the modified pane.
+  std::string modified_target_uri;
+  /// `true` to keep the modified pane read-only; `false` to permit editing the right-hand buffer.
+  bool modified_read_only = true;
+};
+
+/// @brief Lazy composable factory creating a tool panel's `View` only when the panel is active and visible.
+using PanelViewFactory = std::function<View(const std::shared_ptr<IdeRuntime>&)>;
+
+/// @brief Registered tool panel metadata and lazy view factory stored in `PanelRegistry`.
+struct PanelRegistration {
+  /// Static panel descriptor (ID, title, icon, preferred/allowed zones, `default_visible`, extent, order).
+  PanelDescriptor descriptor;
+  /// Lazy `View` factory invoked only when the panel is mounted and visible.
+  PanelViewFactory factory;
+};
+
+/// @brief Lazy composable factory creating a custom document viewer `View` for a matched document URI.
+using DocumentViewFactory =
+    std::function<View(const std::shared_ptr<IdeRuntime>&, const std::string& uri)>;
+
+/// @brief Registered custom document viewer metadata and lazy factory stored in `DocumentViewRegistry`.
+struct DocumentViewRegistration {
+  /// Matching rules and capabilities (extensions, schemes, `supports_split`, priority).
+  DocumentViewDescriptor descriptor;
+  /// Lazy `View` factory invoked for documents matching `descriptor`.
+  DocumentViewFactory factory;
+};
+
+/// @brief Thread-safe registry of dockable workbench tool panels (`Left`, `Right`, `Bottom`, `Float`).
+///
+/// Emits revision bumps on `ObservableRevision()` whenever panels are added or removed so
+/// activity rails and edge docks recompose automatically.
+class PanelRegistry final {
+public:
+  /// @brief Constructs an empty tool panel registry.
+  PanelRegistry();
+  PanelRegistry(const PanelRegistry&) = delete;
+  PanelRegistry& operator=(const PanelRegistry&) = delete;
+  ~PanelRegistry();
+
+  /// @brief Registers or replaces a tool panel contribution keyed by `descriptor.id`.
+  /// @param descriptor Static panel metadata.
+  /// @param factory Lazy view builder called when the panel becomes active and visible.
+  void RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory);
+
+  /// @brief Removes a registered panel by identifier.
+  /// @param panel_id Unique panel identifier.
+  /// @return `true` if a panel was removed, `false` if not found.
+  bool UnregisterPanel(std::string_view panel_id);
+
+  /// @brief Looks up a registered panel by identifier.
+  /// @param panel_id Unique panel identifier.
+  /// @return Matching `PanelRegistration`, or `std::nullopt` if unregistered.
+  std::optional<PanelRegistration> Find(std::string_view panel_id) const;
+
+  /// @brief Returns all registered panels sorted by ascending `PanelDescriptor::order`, then `id`.
+  /// @return Sorted snapshot vector of all registrations.
+  std::vector<PanelRegistration> AllPanels() const;
+
+  /// @brief Returns all registered panels whose `preferred_zone` matches `zone`, sorted by order.
+  /// @param zone Target docking edge.
+  /// @return Sorted snapshot vector of matching registrations.
+  std::vector<PanelRegistration> PanelsInZone(PanelZone zone) const;
+
+  /// @brief Returns the reactive revision counter incremented on every registration or removal.
+  /// @return Observable `State<std::uint64_t>` for UI dependency tracking.
+  State<std::uint64_t> ObservableRevision() const;
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
+/// @brief Thread-safe registry of custom document viewers matched by URI scheme or file extension.
+///
+/// Built-in viewers include Markdown live preview (`.md`, `.markdown`, `.mdx`) and the
+/// side-by-side Diff editor (`diff://`). Host applications and plugins may register additional
+/// viewers (such as Diagram, PDF, Image, or `Lib-RemoteRender` previews).
+class DocumentViewRegistry final {
+public:
+  /// @brief Constructs an empty document view registry.
+  DocumentViewRegistry();
+  DocumentViewRegistry(const DocumentViewRegistry&) = delete;
+  DocumentViewRegistry& operator=(const DocumentViewRegistry&) = delete;
+  ~DocumentViewRegistry();
+
+  /// @brief Registers or replaces a custom document viewer keyed by `descriptor.id`.
+  /// @param descriptor Matching rules (schemes, extensions, split support, priority).
+  /// @param factory Lazy view builder invoked for matching documents.
+  void RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory);
+
+  /// @brief Removes a registered custom document viewer by identifier.
+  /// @param view_id Unique view provider identifier.
+  /// @return `true` if a viewer was removed, `false` if not found.
+  bool UnregisterView(std::string_view view_id);
+
+  /// @brief Resolves the highest-priority custom viewer matching `uri` and lowercase `extension`.
+  /// @param uri Canonical document URI (scheme checked case-insensitively).
+  /// @param extension Lowercase file extension without leading dot.
+  /// @return Highest-priority matching `DocumentViewRegistration`, or `std::nullopt` for plain code editing.
+  std::optional<DocumentViewRegistration> MatchDocument(std::string_view uri, std::string_view extension) const;
+
+  /// @brief Returns all registered custom document view providers ordered by descending priority.
+  /// @return Snapshot vector of registered viewers.
+  std::vector<DocumentViewRegistration> AllViews() const;
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
+/// @brief Reactive fine-grained UI state controller driving the six-platform adaptive `IdeWorkbench()`.
+///
+/// Every property exposes synchronous getters and setters backed by atomic reactive cells so
+/// composable UI scopes and headless queries stay strictly consistent. Empty docking zones
+/// never report visible and occupy strictly 0 dp.
+/// @brief Structured log entry displayed in the built-in Output bottom tool panel.
+struct OutputLogEntry {
+  /// Monotonic sequence identifier assigned when appended.
+  std::uint64_t id = 0;
+  /// Local wall-clock time string (`HH:MM:SS`).
+  std::string timestamp;
+  /// Logical subsystem source (`"Workbench"`, `"Git"`, `"Search"`, `"File"`, etc.).
+  std::string source;
+  /// Human-readable log message.
+  std::string message;
+  /// `true` when the entry represents a warning or error condition.
+  bool is_error = false;
+
+  bool operator==(const OutputLogEntry&) const = default;
+};
+
+class WorkbenchController final {
+public:
+  /// @brief Constructs a workbench controller linked to `panels`.
+  /// @param panels Shared `PanelRegistry` inspected when validating panel visibility and zone moves.
+  explicit WorkbenchController(std::shared_ptr<PanelRegistry> panels);
+  WorkbenchController(const WorkbenchController&) = delete;
+  WorkbenchController& operator=(const WorkbenchController&) = delete;
+  ~WorkbenchController();
+
+  // -- Docking Zones & Panels ----------------------------------------------
+
+  /// @brief Activates and reveals a registered tool panel in its effective docking zone.
+  /// @param panel_id Unique identifier of a registered panel.
+  /// @param toggle_if_active When `true` and `panel_id` is already active and visible, collapses its zone instead.
+  void ShowPanel(std::string_view panel_id, bool toggle_if_active = false);
+
+  /// @brief Collapses the specified docking zone to zero logical extent.
+  /// @param zone Docking edge to hide.
+  void HideZone(PanelZone zone);
+
+  /// @brief Toggles visibility of the specified docking zone (no-op if no panels exist in `zone`).
+  /// @param zone Docking edge to toggle.
+  void ToggleZone(PanelZone zone);
+
+  /// @brief Relocates a panel into another zone permitted by `PanelDescriptor::allowed_zones`.
+  /// @param panel_id Unique identifier of the registered panel.
+  /// @param target_zone Destination docking edge.
+  /// @return `true` if the panel exists, permits `target_zone`, and was relocated; `false` otherwise.
+  bool MovePanelToZone(std::string_view panel_id, PanelZone target_zone);
+
+  /// @brief Returns the active docking zone currently assigned to `panel_id`.
+  /// @param panel_id Unique panel identifier.
+  /// @return Overridden zone if moved, otherwise `PanelDescriptor::preferred_zone` (or `PanelZone::Left`).
+  PanelZone EffectiveZone(std::string_view panel_id) const;
+
+  /// @brief Reports whether `zone` is currently visible and hosts at least one registered panel.
+  /// @param zone Docking edge to inspect.
+  /// @return `true` when visible and non-empty; always `false` for empty edges.
+  bool IsZoneVisible(PanelZone zone) const;
+
+  /// @brief Returns the identifier of the currently active panel inside `zone`.
+  /// @param zone Docking edge to inspect.
+  /// @return Active panel ID, or empty string if none is selected.
+  std::string ActivePanelInZone(PanelZone zone) const;
+
+  /// @brief Selects the active panel inside `zone` without altering desktop zone visibility.
+  /// @param zone Target docking edge.
+  /// @param panel_id Panel identifier to mark active.
+  void SetActivePanelInZone(PanelZone zone, std::string panel_id);
+
+  /// @brief Returns the current logical extent for `zone` (width for Left/Right, height for Bottom).
+  /// @param zone Target docking edge.
+  /// @return Extent in logical dp.
+  float ZoneExtentDp(PanelZone zone) const;
+
+  /// @brief Updates the logical extent for `zone`, clamped to sensible workbench bounds.
+  /// @param zone Target docking edge.
+  /// @param extent_dp Desired width (Left/Right) or height (Bottom) in logical dp.
+  void SetZoneExtentDp(PanelZone zone, float extent_dp);
+
+  // -- Document View Modes -------------------------------------------------
+
+  /// @brief Sets the display mode (`Source`, `Split`, or `Preview`) for a specific document URI.
+  /// @param uri Canonical document URI.
+  /// @param mode Desired `DocumentViewMode`.
+  void SetDocumentViewMode(std::string_view uri, DocumentViewMode mode);
+
+  /// @brief Reads the active display mode for a document URI.
+  /// @param uri Canonical document URI.
+  /// @param fallback Default mode returned when no explicit override was set for `uri`.
+  /// @return Effective `DocumentViewMode`.
+  DocumentViewMode GetDocumentViewMode(
+      std::string_view uri,
+      DocumentViewMode fallback = DocumentViewMode::Source
+  ) const;
+
+  // -- Theme, Overlays, Mobile Sheets, Cursor & Status ---------------------
+
+  /// @brief Reports whether the dark IDE theme is currently active.
+  /// @return `true` for dark theme, `false` for light theme.
+  bool IsDarkTheme() const;
+
+  /// @brief Switches between the dark and light IDE workbench themes.
+  /// @param dark `true` to enable dark theme, `false` for light theme.
+  void SetDarkTheme(bool dark);
+
+  /// @brief Reports whether the Quick Open file palette overlay is open.
+  /// @return `true` when Quick Open is visible.
+  bool IsQuickOpenVisible() const;
+
+  /// @brief Shows or hides the Quick Open overlay (automatically hides Command Palette when shown).
+  /// @param visible `true` to open, `false` to dismiss.
+  void SetQuickOpenVisible(bool visible);
+
+  /// @brief Reports whether the Command Palette overlay is open.
+  /// @return `true` when Command Palette is visible.
+  bool IsCommandPaletteVisible() const;
+
+  /// @brief Shows or hides the Command Palette overlay (automatically hides Quick Open when shown).
+  /// @param visible `true` to open, `false` to dismiss.
+  void SetCommandPaletteVisible(bool visible);
+
+  /// @brief Reports whether the Medium/Compact navigation drawer is currently open.
+  /// @return `true` when the mobile/tablet side drawer is open.
+  bool IsCompactDrawerOpen() const;
+
+  /// @brief Opens or closes the Medium/Compact navigation drawer.
+  /// @param open `true` to open the drawer, `false` to close it.
+  void SetCompactDrawerOpen(bool open);
+
+  /// @brief Reports whether the Compact mobile bottom tool sheet is currently open.
+  /// @return `true` when the bottom tool sheet is open.
+  bool IsCompactBottomSheetOpen() const;
+
+  /// @brief Opens or closes the Compact mobile bottom tool sheet.
+  /// @param open `true` to show the sheet, `false` to dismiss it.
+  void SetCompactBottomSheetOpen(bool open);
+
+  /// @brief Returns the last tracked cursor coordinate of the active editor.
+  /// @return Zero-based line and UTF-16 column position.
+  TextPosition ActiveCursor() const;
+
+  /// @brief Updates the active editor cursor coordinate displayed in the status bar.
+  /// @param position Latest zero-based line and UTF-16 column coordinate.
+  void SetActiveCursor(TextPosition position);
+
+  /// @brief Posts a transient status message displayed in the workbench status bar.
+  /// @param message Short UTF-8 status text (empty clears the message).
+  /// @param is_error `true` to style the message as an error/warning accent.
+  void SetStatusMessage(std::string message, bool is_error = false);
+
+  // -- Editor Settings, Find/Replace, Go-to-Line & Explorer Reveal ---------
+
+  /// @brief Reports whether soft word wrapping is enabled in code editors.
+  /// @return `true` when soft word wrap is active.
+  bool IsWordWrapEnabled() const;
+
+  /// @brief Enables or disables soft word wrapping in code editors.
+  /// @param enabled `true` to wrap long lines at word boundaries.
+  void SetWordWrapEnabled(bool enabled);
+
+  /// @brief Returns the active indentation tab width in spaces (default `2`).
+  /// @return Positive column count per indentation level (`2`, `4`, `8`, etc.).
+  std::uint32_t TabSize() const;
+
+  /// @brief Sets the active indentation tab width in spaces (clamped to `[1, 16]`).
+  /// @param spaces Indentation width in columns.
+  void SetTabSize(std::uint32_t spaces);
+
+  /// @brief Reports whether Tab inserts spaces (`true`) or literal tab characters (`false`).
+  /// @return `true` for soft tabs (spaces), `false` for hard tabs.
+  bool InsertSpaces() const;
+
+  /// @brief Sets whether Tab inserts spaces or literal `\t` characters.
+  /// @param insert_spaces `true` to insert spaces, `false` to insert tabs.
+  void SetInsertSpaces(bool insert_spaces);
+
+  /// @brief Reports whether the floating in-editor Find / Replace bar is visible.
+  /// @return `true` when open.
+  bool IsFindBarVisible() const;
+
+  /// @brief Reports whether the in-editor Find bar has its Replace row expanded.
+  /// @return `true` when Replace controls are expanded.
+  bool IsFindBarReplaceMode() const;
+
+  /// @brief Shows or hides the floating in-editor Find / Replace bar.
+  /// @param visible `true` to display the bar, `false` to dismiss it.
+  /// @param replace_mode When `true`, expands the Replace input row alongside Find.
+  void SetFindBarVisible(bool visible, bool replace_mode = false);
+
+  /// @brief Reports whether the Go-to-Line overlay (`Ctrl+G`) is open.
+  /// @return `true` when visible.
+  bool IsGotoLineVisible() const;
+
+  /// @brief Shows or hides the Go-to-Line overlay (dismisses Quick Open / Command Palette when shown).
+  /// @param visible `true` to display Go-to-Line, `false` to dismiss it.
+  void SetGotoLineVisible(bool visible);
+
+  /// @brief Focuses the Explorer panel and requests that `uri` be expanded and selected in the tree.
+  /// @param uri Canonical `VirtualFile` URI to reveal.
+  void RevealInExplorer(std::string uri);
+
+  /// @brief Returns the active code editor font size in logical dp (default `13.5`).
+  /// @return Font size in dp within `[9.0, 28.0]`.
+  float EditorFontSize() const;
+
+  /// @brief Sets the code editor font size in logical dp (clamped to `[9.0, 28.0]`).
+  /// @param size_dp Target font size in logical dp.
+  void SetEditorFontSize(float size_dp);
+
+  /// @brief Reports whether visible whitespace markers are rendered in code editors.
+  /// @return `true` when whitespace dots/arrows are rendered.
+  bool ShowWhitespace() const;
+
+  /// @brief Enables or disables visible whitespace marker rendering in code editors.
+  /// @param show `true` to display whitespace characters.
+  void SetShowWhitespace(bool show);
+
+  /// @brief Reports whether gutter line numbers are displayed in code editors.
+  /// @return `true` when the line-number gutter is visible.
+  bool ShowLineNumbers() const;
+
+  /// @brief Shows or hides the line-number gutter in code editors.
+  /// @param show `true` to display line numbers.
+  void SetShowLineNumbers(bool show);
+
+  /// @brief Reports whether Side-by-Side Diff views enable AlignedSpacers by default (`true`).
+  /// @return `true` when horizontal line alignment spacers are enabled by default.
+  bool IsDiffAlignedByDefault() const;
+
+  /// @brief Sets whether Side-by-Side Diff views enable AlignedSpacers by default.
+  /// @param aligned `true` for AlignedSpacers, `false` for compact JetBrains Bezier alignment.
+  void SetDiffAlignedByDefault(bool aligned);
+
+  /// @brief Reports whether the floating Quick Settings overlay (`Cmd+,` / `Ctrl+,`) is open.
+  /// @return `true` when visible.
+  bool IsSettingsVisible() const;
+
+  /// @brief Shows or hides the floating Quick Settings overlay (dismisses other modal overlays when shown).
+  /// @param visible `true` to open, `false` to dismiss.
+  void SetSettingsVisible(bool visible);
+
+  /// @brief Appends a timestamped entry to the workbench Output log panel (keeps latest 250 entries).
+  /// @param source Subsystem label (for example `"Git"`, `"Search"`, `"Workbench"`).
+  /// @param message Human-readable log message.
+  /// @param is_error `true` for error/warning severity styling.
+  void AppendOutput(std::string source, std::string message, bool is_error = false);
+
+  /// @brief Clears all entries currently recorded in the Output log panel.
+  void ClearOutput();
+
+  // -- Fine-Grained Reactive Observables (for composable UI scopes) --------
+
+  /// @brief Observable desktop visibility flag for `PanelZone::Left`.
+  State<bool> ObservableLeftVisible() const;
+  /// @brief Observable desktop visibility flag for `PanelZone::Right`.
+  State<bool> ObservableRightVisible() const;
+  /// @brief Observable desktop visibility flag for `PanelZone::Bottom`.
+  State<bool> ObservableBottomVisible() const;
+  /// @brief Observable active panel identifier selected in `PanelZone::Left`.
+  State<std::string> ObservableActiveLeftPanel() const;
+  /// @brief Observable active panel identifier selected in `PanelZone::Right`.
+  State<std::string> ObservableActiveRightPanel() const;
+  /// @brief Observable active panel identifier selected in `PanelZone::Bottom`.
+  State<std::string> ObservableActiveBottomPanel() const;
+  /// @brief Observable logical width in dp of `PanelZone::Left`.
+  State<float> ObservableLeftWidthDp() const;
+  /// @brief Observable logical width in dp of `PanelZone::Right`.
+  State<float> ObservableRightWidthDp() const;
+  /// @brief Observable logical height in dp of `PanelZone::Bottom`.
+  State<float> ObservableBottomHeightDp() const;
+  /// @brief Observable revision counter incremented whenever a panel is moved between docking zones.
+  State<std::uint64_t> ObservableLayoutRevision() const;
+
+  /// @brief Observable open state of the Medium/Compact navigation drawer.
+  State<bool> ObservableCompactDrawerOpen() const;
+  /// @brief Observable open state of the Compact mobile bottom tool sheet.
+  State<bool> ObservableCompactBottomSheetOpen() const;
+  /// @brief Observable visibility of the Quick Open overlay (`Cmd+P` / `Ctrl+P`).
+  State<bool> ObservableQuickOpenVisible() const;
+  /// @brief Observable visibility of the Command Palette overlay (`Cmd+Shift+P` / `Ctrl+Shift+P`).
+  State<bool> ObservableCommandPaletteVisible() const;
+
+  /// @brief Observable theme brightness flag (`true` = dark IDE theme, `false` = light IDE theme).
+  State<bool> ObservableDarkTheme() const;
+  /// @brief Observable active editor cursor coordinate rendered in the status bar.
+  State<TextPosition> ObservableActiveCursor() const;
+  /// @brief Observable transient status bar message text.
+  State<std::string> ObservableStatusMessage() const;
+  /// @brief Observable error severity flag styling `ObservableStatusMessage()`.
+  State<bool> ObservableStatusIsError() const;
+  /// @brief Observable revision counter incremented whenever any document's `DocumentViewMode` changes.
+  State<std::uint64_t> ObservableViewModeRevision() const;
+
+  /// @brief Observable soft word-wrap toggle shared by code editors and the status bar.
+  State<bool> ObservableWordWrap() const;
+  /// @brief Observable indentation tab size in spaces (`2`, `4`, etc.).
+  State<std::uint32_t> ObservableTabSize() const;
+  /// @brief Observable soft-tabs (`true`) vs hard-tabs (`false`) mode.
+  State<bool> ObservableInsertSpaces() const;
+  /// @brief Observable visibility of the floating in-editor Find bar.
+  State<bool> ObservableFindBarVisible() const;
+  /// @brief Observable expansion state of the in-editor Replace row.
+  State<bool> ObservableFindBarReplaceMode() const;
+  /// @brief Observable visibility of the Go-to-Line overlay (`Ctrl+G`).
+  State<bool> ObservableGotoLineVisible() const;
+  /// @brief Observable URI requested for expansion and selection in the Explorer tree.
+  State<std::string> ObservableRevealExplorerUri() const;
+  /// @brief Observable editor font size in logical dp.
+  State<float> ObservableEditorFontSize() const;
+  /// @brief Observable visible whitespace rendering preference.
+  State<bool> ObservableShowWhitespace() const;
+  /// @brief Observable line-number gutter visibility preference.
+  State<bool> ObservableShowLineNumbers() const;
+  /// @brief Observable default Side-by-Side Diff alignment preference (`true` = AlignedSpacers).
+  State<bool> ObservableDiffAlignedByDefault() const;
+  /// @brief Observable visibility of the floating Quick Settings overlay (`Cmd+,`).
+  State<bool> ObservableSettingsVisible() const;
+  /// @brief Observable log entries displayed in the Output bottom panel.
+  State<std::vector<OutputLogEntry>> ObservableOutputLogs() const;
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
+/// @brief Renders the adaptive six-platform IDE workbench root `View`.
+///
+/// Automatically adapts layout by `UseViewportClass()`:
+/// - **Expanded (Desktop)**: Integrated custom `WindowTitleBar` with Command Center pill,
+///   resizable `SplitLayout` 3-edge docking (`Left` / `Right` / `Bottom`) with zero-footprint
+///   empty edges, tabbed code/split/diff editor with breadcrumbs, and 24 dp status bar.
+/// - **Medium (Tablet)**: Compact header, `StartDrawer` sidebar, and optional bottom panel.
+/// - **Compact (Mobile)**: Mobile header, `StartDrawer`, editor with symbol accessory bar,
+///   `SafeAreaPadding`, `AvoidKeyboard`, and slide-up bottom tool sheet.
+///
+/// @note Do not annotate this header declaration with `[[huxerui::composable]]`; its composable
+///       implementation resides in `Lib-IDE` sources.
+///
+/// @param runtime Optional explicit `IdeRuntime`; when `nullptr`, resolves `UseService<IdeRuntime>()`.
+/// @return Root workbench `View` suitable for returning directly from `App()`.
+///
+/// @code{.cpp}
+/// View App() {
+///   return huxerui::ide::IdeWorkbench();
+/// }
+/// @endcode
+View IdeWorkbench(std::shared_ptr<IdeRuntime> runtime = nullptr);
+
+} // namespace huxerui::ide

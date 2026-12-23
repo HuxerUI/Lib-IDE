@@ -1,0 +1,573 @@
+#include "ui/internal_ui.h"
+#include "ui/ide_icons.h"
+#include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <huxerui/huxerui.h>
+
+namespace huxerui::ide::ui {
+namespace {
+
+struct SearchPanelState final {
+  TaskHandle active_job;
+  std::atomic<std::uint64_t> generation{0};
+  std::set<std::string, std::less<>> collapsed_uris;
+  std::set<std::string, std::less<>> dismissed_uris;
+};
+
+std::string LowerAscii(std::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for (const char ch : input) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return out;
+}
+
+/// Builds an AttributedText highlighting the first occurrence of `needle` inside `preview`.
+AttributedText BuildHighlightedPreview(const std::string& preview,
+                                       const std::string& needle,
+                                       bool case_sensitive,
+                                       bool use_regex,
+                                       const IdePalette& pal) {
+  if (preview.empty() || needle.empty() || use_regex) {
+    return AttributedText(preview);
+  }
+  std::size_t pos = std::string::npos;
+  if (case_sensitive) {
+    pos = preview.find(needle);
+  } else {
+    pos = LowerAscii(preview).find(LowerAscii(needle));
+  }
+  if (pos == std::string::npos || pos + needle.size() > preview.size()) {
+    return AttributedText(preview);
+  }
+  std::vector<TextSpan> spans;
+  if (pos > 0) {
+    spans.push_back(TextSpan(preview.substr(0, pos)));
+  }
+  spans.push_back(TextSpan(preview.substr(pos, needle.size()))
+                      .Style(TextSpanStyle{
+                          .font_weight = FontWeight::SemiBold,
+                          .foreground = pal.match_highlight_fg,
+                          .background = pal.match_highlight_bg,
+                      }));
+  if (pos + needle.size() < preview.size()) {
+    spans.push_back(TextSpan(preview.substr(pos + needle.size())));
+  }
+  return AttributedText(spans);
+}
+
+[[huxerui::composable]]
+View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
+                         std::string uri,
+                         std::string relative_path,
+                         std::size_t match_count,
+                         bool collapsed,
+                         std::function<void()> on_toggle_collapse,
+                         std::function<void()> on_dismiss) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
+  auto tasks = UseTaskScope();
+
+  const std::size_t slash = relative_path.rfind('/');
+  const std::string fname = slash == std::string::npos ? relative_path : relative_path.substr(slash + 1);
+  const std::string dir = slash == std::string::npos ? std::string{} : relative_path.substr(0, slash);
+  const auto chev = ResolveIdeIcon(collapsed ? "chevron_right" : "chevron_down", 12.0F);
+  const auto icon = ResolveFileIcon(fname, false, false, 13.5F);
+  const Color tint = ResolveFileIconTint(fname, false, pal, theme.colors);
+  const auto close_icon = ResolveIdeIcon("close", 12.0F);
+
+  return Row {
+    chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 12.0F, .height = 12.0F})) : View{},
+    icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+    Text(fname)
+        .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                         .foreground = theme.colors.on_surface})
+        .LineLimit(1),
+    dir.empty()
+        ? Spacer().With(Grow())
+        : View(Text(dir)
+                   .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::StartEllipsis)
+                   .With(Grow())),
+    static_cast<bool>(hovered) && close_icon
+        ? View(IconButton(*close_icon, "Dismiss File")
+                   .With(Tooltip("Dismiss File"))
+                   .OnClick(std::move(on_dismiss)))
+        : View{},
+    Text(std::to_string(match_count))
+        .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
+        .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(8.0F)),
+  }.With(
+      Frame{.height = 25.0F},
+      Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+      Spacing(5.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .OnClick(std::move(on_toggle_collapse))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, uri, relative_path](Point pt) {
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem("file", "Open File", [runtime, tasks, uri] {
+          tasks.Launch([runtime, uri]() -> Task<void> { (void)co_await runtime->Documents()->OpenUriAsync(uri); });
+        }));
+        entries.push_back(MenuSection{});
+        entries.push_back(MakeIdeMenuItem("copy", "Copy Path", [runtime, clipboard, uri] {
+          CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
+        }));
+        entries.push_back(MenuItem("Copy Relative Path", [runtime, clipboard, relative_path] {
+          CopyTextWithFeedback(runtime, clipboard, relative_path, "relative path");
+        }));
+        menu.ShowAt(pt, std::move(entries));
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
+                    std::string uri,
+                    std::uint32_t line_zero_based,
+                    std::string preview,
+                    std::string needle,
+                    bool case_sensitive,
+                    bool use_regex,
+                    std::function<void()> on_open) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
+
+  const AttributedText rich_preview = BuildHighlightedPreview(preview, needle, case_sensitive, use_regex, pal);
+
+  return Row {
+    Text(std::to_string(line_zero_based + 1))
+        .Align(TextAlign::Trailing)
+        .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
+        .With(Frame{.min_width = 28.0F}),
+    Text(rich_preview)
+        .Style(TextStyle{.font = Font::Monospace(11.5F),
+                         .foreground = static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Grow()),
+  }.With(
+      Frame{.height = 23.0F},
+      Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 18.0F}),
+      Spacing(8.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .OnClick(std::move(on_open))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, uri, preview](Point pt) {
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem("copy", "Copy Line", [runtime, clipboard, preview] {
+          CopyTextWithFeedback(runtime, clipboard, preview, "line");
+        }));
+        entries.push_back(MenuItem("Copy File Path", [runtime, clipboard, uri] {
+          CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
+        }));
+        menu.ShowAt(pt, std::move(entries));
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto tasks = UseTaskScope();
+  const auto dialog = UseDialog();
+
+  auto query = UseState(TextEditingValue{});
+  auto replace_val = UseState(TextEditingValue{});
+  auto include_val = UseState(TextEditingValue{});
+  auto exclude_val = UseState(TextEditingValue{});
+  auto show_replace = UseState(false);
+  auto show_filters = UseState(false);
+  auto case_sensitive = UseState(false);
+  auto whole_word = UseState(false);
+  auto use_regex = UseState(false);
+  auto searching = UseState(false);
+  auto error_text = UseState<std::string>(std::string{});
+  auto results = UseState<std::vector<TextSearchFileResult>>({});
+  auto ui_rev = UseState<std::uint64_t>(0);
+
+  auto holder = UseState<std::shared_ptr<SearchPanelState>>(nullptr);
+  if (!holder.Get()) {
+    holder = std::make_shared<SearchPanelState>();
+  }
+  const auto state = holder.Get();
+
+  auto trigger_search = [runtime, tasks, state, searching, error_text, results](
+                            std::string pattern,
+                            bool cs,
+                            bool ww,
+                            bool rx,
+                            std::string inc,
+                            std::string exc
+                        ) {
+    state->active_job.Cancel();
+    const std::uint64_t gen = state->generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    state->dismissed_uris.clear();
+    if (pattern.empty()) {
+      searching = false;
+      error_text = std::string{};
+      results = {};
+      return;
+    }
+    searching = true;
+    error_text = std::string{};
+    state->active_job = tasks.Launch([runtime, state, gen, pattern = std::move(pattern), cs, ww, rx,
+                                      inc = std::move(inc), exc = std::move(exc), searching, error_text,
+                                      results]() -> Task<void> {
+      co_await Delay(std::chrono::milliseconds{140});
+      if (state->generation.load(std::memory_order_relaxed) != gen) {
+        co_return;
+      }
+      const auto files = runtime->Paths()->AllFiles();
+      auto res = co_await runtime->Search()->SearchFilesAsync(
+          files,
+          TextSearchQuery{
+              .pattern = pattern,
+              .case_sensitive = cs,
+              .whole_word = ww,
+              .use_regex = rx,
+              .max_results = 600,
+              .include_glob = inc,
+              .exclude_glob = exc,
+          }
+      );
+      if (state->generation.load(std::memory_order_relaxed) != gen) {
+        co_return;
+      }
+      searching = false;
+      if (!res.Succeeded()) {
+        error_text = res.Error().message;
+        results = {};
+      } else {
+        error_text = std::string{};
+        results = std::move(res).Value();
+      }
+    });
+  };
+
+  auto rerun_current = [trigger_search, query, case_sensitive, whole_word, use_regex, include_val, exclude_val] {
+    trigger_search(query->text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
+                   static_cast<bool>(use_regex), include_val->text, exclude_val->text);
+  };
+
+  Lifecycle([state] {
+    return [state] { state->active_job.Cancel(); };
+  });
+
+  const std::uint64_t rev = ui_rev;
+  (void)rev;
+
+  const auto current_results = static_cast<std::vector<TextSearchFileResult>>(results);
+  std::size_t visible_files = 0;
+  std::size_t match_count = 0;
+  for (const auto& f : current_results) {
+    if (state->dismissed_uris.count(f.uri) > 0) continue;
+    ++visible_files;
+    match_count += f.matches.size();
+  }
+
+  std::vector<View> result_views;
+  const std::string active_pattern = query->text;
+  const bool cs_flag = case_sensitive;
+  const bool rx_flag = use_regex;
+
+  for (const auto& file_res : current_results) {
+    if (state->dismissed_uris.count(file_res.uri) > 0) {
+      continue;
+    }
+    const std::string uri = file_res.uri;
+    const bool collapsed = state->collapsed_uris.count(uri) > 0;
+    result_views.push_back(
+        SearchFileHeaderRow(
+            runtime,
+            uri,
+            file_res.relative_path,
+            file_res.matches.size(),
+            collapsed,
+            [state, ui_rev, uri] {
+              if (state->collapsed_uris.count(uri) > 0) {
+                state->collapsed_uris.erase(uri);
+              } else {
+                state->collapsed_uris.insert(uri);
+              }
+              ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+            },
+            [state, ui_rev, uri] {
+              state->dismissed_uris.insert(uri);
+              ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+            }
+        ).Key("sr-file-" + uri)
+    );
+    if (!collapsed) {
+      for (const auto& m : file_res.matches) {
+        const TextPosition pos{m.line, m.column};
+        result_views.push_back(
+            SearchMatchRow(
+                runtime,
+                uri,
+                m.line,
+                m.preview_line,
+                active_pattern,
+                cs_flag,
+                rx_flag,
+                [runtime, tasks, uri, pos] {
+                  tasks.Launch([runtime, uri, pos]() -> Task<void> {
+                    (void)co_await runtime->OpenFileAtPositionAsync(uri, pos);
+                  });
+                }
+            ).Key("sr-hit-" + uri + "-" + std::to_string(m.line) + "-" + std::to_string(m.column))
+        );
+      }
+    }
+  }
+
+  const auto chev_icon = ResolveIdeIcon(static_cast<bool>(show_replace) ? "chevron_down" : "chevron_right", 13.0F);
+  const auto rep_all_icon = ResolveIdeIcon("replace_all", 14.0F);
+  const auto refresh_icon = ResolveIdeIcon("refresh", 13.5F);
+  const auto collapse_icon = ResolveIdeIcon("collapse_all", 13.5F);
+  const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
+
+  const std::string err = error_text;
+  std::string summary;
+  if (static_cast<bool>(searching)) {
+    summary = "Searching…";
+  } else if (!err.empty()) {
+    summary = err;
+  } else if (!active_pattern.empty()) {
+    summary = std::to_string(match_count) + " results in " + std::to_string(visible_files) + " files";
+  } else {
+    summary = "Search across workspace files";
+  }
+
+  View replace_row;
+  if (static_cast<bool>(show_replace)) {
+    auto prompt_replace_all = [runtime, tasks, dialog, query, replace_val, case_sensitive, whole_word, use_regex,
+                               include_val, exclude_val, rerun_current, visible_files, match_count] {
+      const std::string pattern = query->text;
+      if (pattern.empty() || match_count == 0) {
+        return;
+      }
+      const std::string repl = replace_val->text;
+      dialog.Show(
+          "Replace All Across Files?",
+          "Replace " + std::to_string(match_count) + " occurrence(s) across " + std::to_string(visible_files) +
+              " file(s) with \"" + repl + "\"?",
+          "Replace All",
+          "Cancel",
+          [runtime, tasks, pattern, repl, cs = static_cast<bool>(case_sensitive), ww = static_cast<bool>(whole_word),
+           rx = static_cast<bool>(use_regex), inc = include_val->text, exc = exclude_val->text, rerun_current] {
+            tasks.Launch([runtime, pattern, repl, cs, ww, rx, inc, exc, rerun_current]() -> Task<void> {
+              auto res = co_await runtime->Search()->ReplaceInFilesAsync(
+                  runtime->Paths()->AllFiles(),
+                  TextSearchQuery{
+                      .pattern = pattern,
+                      .case_sensitive = cs,
+                      .whole_word = ww,
+                      .use_regex = rx,
+                      .include_glob = inc,
+                      .exclude_glob = exc,
+                  },
+                  repl
+              );
+              if (res.Succeeded()) {
+                runtime->Workbench()->SetStatusMessage(
+                    "Replaced " + std::to_string(res->replacements) + " match(es) in " +
+                        std::to_string(res->files_modified) + " file(s)",
+                    false
+                );
+                if (IdeGitService::IsSupported()) {
+                  (void)co_await runtime->Git()->RefreshStatusAsync();
+                }
+                rerun_current();
+              } else {
+                runtime->Workbench()->SetStatusMessage("Replace failed: " + res.Error().message, true);
+              }
+            });
+          },
+          [] {}
+      );
+    };
+
+    replace_row = Row {
+      Column {}.With(Frame{.width = 22.0F, .height = 1.0F}),
+      TextField(replace_val)
+          .Placeholder("Replace")
+          .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
+          .With(Grow()),
+      rep_all_icon ? View(IconButton(*rep_all_icon, "Replace All")
+                              .With(Enabled(match_count > 0), Tooltip("Replace All Across Files"))
+                              .OnClick(prompt_replace_all))
+                   : View(Button("All").With(Enabled(match_count > 0)).OnClick(prompt_replace_all)),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+  }
+
+  View filter_rows;
+  if (static_cast<bool>(show_filters)) {
+    filter_rows = Column {
+      TextField(include_val)
+          .Placeholder("Files to include (e.g. *.cpp, *.h)")
+          .OnChanged([include_val, query, case_sensitive, whole_word, use_regex, exclude_val,
+                      trigger_search](const TextEditingValue& v) {
+            include_val = v;
+            trigger_search(query->text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
+                           static_cast<bool>(use_regex), v.text, exclude_val->text);
+          }),
+      TextField(exclude_val)
+          .Placeholder("Files to exclude (e.g. tests/, *.md)")
+          .OnChanged([exclude_val, query, case_sensitive, whole_word, use_regex, include_val,
+                      trigger_search](const TextEditingValue& v) {
+            exclude_val = v;
+            trigger_search(query->text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
+                           static_cast<bool>(use_regex), include_val->text, v.text);
+          }),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  return Column {
+    Column {
+      Row {
+        chev_icon
+            ? View(IconButton(*chev_icon, "Toggle Replace")
+                       .With(Tooltip("Toggle Replace"))
+                       .OnClick([show_replace] { show_replace = !static_cast<bool>(show_replace); }))
+            : View{},
+        TextField(query)
+            .Placeholder("Search")
+            .OnChanged([query, case_sensitive, whole_word, use_regex, include_val, exclude_val,
+                        trigger_search](const TextEditingValue& next) {
+              query = next;
+              trigger_search(next.text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
+                             static_cast<bool>(use_regex), include_val->text, exclude_val->text);
+            })
+            .With(Grow()),
+      }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+      std::move(replace_row),
+      Row {
+        IdeIconToggle(
+            "case_sensitive",
+            static_cast<bool>(case_sensitive),
+            "Match Case",
+            [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
+              const bool v = !static_cast<bool>(case_sensitive);
+              case_sensitive = v;
+              trigger_search(query->text, v, static_cast<bool>(whole_word), static_cast<bool>(use_regex),
+                             include_val->text, exclude_val->text);
+            },
+            13.5F
+        ).Key("search-toggle-case"),
+        IdeIconToggle(
+            "whole_word",
+            static_cast<bool>(whole_word),
+            "Match Whole Word",
+            [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
+              const bool v = !static_cast<bool>(whole_word);
+              whole_word = v;
+              trigger_search(query->text, static_cast<bool>(case_sensitive), v, static_cast<bool>(use_regex),
+                             include_val->text, exclude_val->text);
+            },
+            13.5F
+        ).Key("search-toggle-word"),
+        IdeIconToggle(
+            "regex",
+            static_cast<bool>(use_regex),
+            "Use Regular Expression",
+            [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
+              const bool v = !static_cast<bool>(use_regex);
+              use_regex = v;
+              trigger_search(query->text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word), v,
+                             include_val->text, exclude_val->text);
+            },
+            13.5F
+        ).Key("search-toggle-regex"),
+        Spacer().With(Grow()),
+        IdeIconToggle(
+            "funnel",
+            static_cast<bool>(show_filters),
+            "Include / Exclude Files",
+            [show_filters] { show_filters = !static_cast<bool>(show_filters); },
+            13.5F
+        ),
+        refresh_icon ? View(IconButton(*refresh_icon, "Refresh Search")
+                                .With(Tooltip("Refresh Search"))
+                                .OnClick(rerun_current))
+                     : View{},
+        collapse_icon ? View(IconButton(*collapse_icon, "Collapse All Results")
+                                 .With(Tooltip("Collapse / Expand All"))
+                                 .OnClick([state, current_results, ui_rev] {
+                                   if (state->collapsed_uris.size() < current_results.size()) {
+                                     for (const auto& f : current_results) {
+                                       state->collapsed_uris.insert(f.uri);
+                                     }
+                                   } else {
+                                     state->collapsed_uris.clear();
+                                   }
+                                   ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+                                 }))
+                      : View{},
+        clear_icon ? View(IconButton(*clear_icon, "Clear Search")
+                              .With(Tooltip("Clear Search Results"))
+                              .OnClick([query, results, error_text, state] {
+                                state->active_job.Cancel();
+                                query = TextEditingValue{};
+                                results = {};
+                                error_text = std::string{};
+                              }))
+                   : View{},
+      }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+      std::move(filter_rows),
+      Text(summary)
+          .Style(TextStyle{
+              .font = Font::System(11.0F),
+              .foreground = err.empty() ? pal.muted_text : theme.colors.error,
+          }),
+    }.With(Padding(EdgeInsets::Symmetric(8.0F, 8.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+    Divider(),
+    ScrollView(Column(std::move(result_views))
+                   .With(Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
+                         Spacing(1.0F),
+                         CrossAlign(CrossAxisAlignment::Stretch)))
+        .With(Grow(), ScrollBar()),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+} // namespace huxerui::ide::ui

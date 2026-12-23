@@ -1,0 +1,573 @@
+#include "ui/internal_ui.h"
+#include "ui/ide_icons.h"
+#include "ui/ide_theme.h"
+
+#include <array>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <huxerui/huxerui.h>
+
+namespace huxerui::ide::ui {
+
+[[huxerui::composable]]
+View IdeIconToggle(std::string icon_id,
+                   bool active,
+                   std::string tooltip,
+                   std::function<void()> on_click,
+                   float icon_size_dp) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = GetIdePalette(dark);
+  const auto icon = ResolveIdeIcon(icon_id, icon_size_dp);
+
+  const Color bg = active
+                       ? WithAlpha(theme.colors.primary, dark ? 0.22F : 0.13F)
+                       : (static_cast<bool>(hovered)
+                              ? (dark ? Color::Rgb(255, 255, 255, 0.08F) : Color::Rgb(15, 23, 42, 0.06F))
+                              : Color::Transparent());
+  const Color fg = active
+                       ? theme.colors.primary
+                       : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const Color border_c = active ? WithAlpha(theme.colors.primary, dark ? 0.42F : 0.35F) : Color::Transparent();
+
+  View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size_dp, .height = icon_size_dp}))
+                    : View(Text("•").Style(TextStyle{.font = Font::System(11.0F), .foreground = fg}));
+
+  View pill = Row { std::move(glyph) }.With(
+      Frame{.width = 24.0F, .height = 22.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{bg},
+      Border{.color = border_c, .width = 1.0F},
+      CornerRadius(5.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  );
+  if (!tooltip.empty()) {
+    pill = std::move(pill).With(Tooltip(std::move(tooltip)));
+  }
+  return std::move(pill)
+      .OnClick(std::move(on_click))
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+namespace {
+
+[[huxerui::composable]]
+View IconSegmentCell(IconSegmentOption opt,
+                     bool active,
+                     float icon_size_dp,
+                     std::function<void()> on_click) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto icon = ResolveIdeIcon(opt.icon_id, icon_size_dp);
+
+  const Color bg = active
+                       ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
+                       : (static_cast<bool>(hovered)
+                              ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.05F))
+                              : Color::Transparent());
+  const Color fg = active
+                       ? theme.colors.on_surface
+                       : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const Color rim =
+      active ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
+
+  View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size_dp, .height = icon_size_dp}))
+                    : View{};
+
+  View cell = Row { std::move(glyph) }.With(
+      Frame{.width = 24.0F, .height = 20.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{bg},
+      Border{.color = rim, .width = active ? 1.0F : 0.0F},
+      CornerRadius(5.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  );
+  if (active) {
+    cell = std::move(cell).With(Shadow{
+        .color = dark ? Color::Rgb(0, 0, 0, 0.28F) : Color::Rgb(15, 23, 42, 0.07F),
+        .offset = {0.0F, 1.0F},
+        .blur_radius = 2.0F,
+    });
+  }
+  if (!opt.tooltip.empty()) {
+    cell = std::move(cell).With(Tooltip(std::move(opt.tooltip)));
+  }
+  return std::move(cell)
+      .OnClick(std::move(on_click))
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
+                         std::size_t active_index,
+                         std::function<void(std::size_t)> on_select,
+                         float icon_size_dp) {
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = GetIdePalette(dark);
+
+  std::vector<View> cells;
+  cells.reserve(options.size());
+  for (std::size_t i = 0; i < options.size(); ++i) {
+    const std::string key = options[i].key.empty() ? ("seg-" + std::to_string(i)) : options[i].key;
+    cells.push_back(IconSegmentCell(std::move(options[i]), i == active_index, icon_size_dp,
+                                    [on_select, i] {
+                                      if (on_select) on_select(i);
+                                    })
+                        .Key(key));
+  }
+
+  return Row(std::move(cells)).With(
+      Padding(EdgeInsets::All(2.0F)),
+      Spacing(2.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{dark ? pal.input_bg : Color::Rgb(231, 234, 240)},
+      Border{.color = pal.hairline, .width = 1.0F},
+      CornerRadius(7.0F)
+  );
+}
+
+[[huxerui::composable]]
+View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
+  auto exec = [runtime](std::string id) {
+    return [runtime, id = std::move(id)] { (void)runtime->Commands()->Execute(id); };
+  };
+
+  std::vector<MenuItem> menus;
+  menus.push_back(MenuItem(
+      "File",
+      std::vector<MenuEntry>{
+          MenuItem("New Untitled File", exec("ide.file.newDraft")),
+          MenuItem("Save", exec("ide.file.save")),
+          MenuItem("Save All", exec("ide.file.saveAll")),
+          MenuSection{},
+          MenuItem("Close Tab", exec("ide.file.close")),
+          MenuItem("Reopen Closed Tab", exec("ide.file.reopenClosed")),
+          MenuItem("Close Other Tabs", exec("ide.file.closeOthers")),
+          MenuItem("Close Saved Tabs", exec("ide.file.closeSaved")),
+          MenuItem("Close All Tabs", exec("ide.file.closeAll")),
+          MenuSection{},
+          MenuItem("Quick Open...", exec("ide.quickOpen")),
+          MenuItem("Settings...", exec("ide.view.settings")),
+      }
+  ));
+  menus.push_back(MenuItem(
+      "Edit",
+      std::vector<MenuEntry>{
+          MenuItem("Undo", [runtime] { (void)runtime->UndoActiveEditor(); }),
+          MenuItem("Redo", [runtime] { (void)runtime->RedoActiveEditor(); }),
+          MenuSection{},
+          MenuItem("Find in File...", exec("ide.edit.find")),
+          MenuItem("Find and Replace...", exec("ide.edit.replace")),
+          MenuItem("Find in Files", exec("ide.search.findInFiles")),
+          MenuSection{},
+          MenuItem("Go to Line...", exec("ide.edit.gotoLine")),
+      }
+  ));
+  menus.push_back(MenuItem(
+      "View",
+      std::vector<MenuEntry>{
+          MenuItem("Command Palette...", exec("ide.commandPalette")),
+          MenuSection{},
+          MenuItem("Explorer", exec("ide.explorer.focus")),
+          MenuItem("Search", exec("ide.search.findInFiles")),
+          MenuItem("Source Control", exec("ide.git.focus")),
+          MenuItem("Terminal", exec("ide.terminal.toggle")),
+          MenuItem("Output", exec("ide.output.toggle")),
+          MenuSection{},
+          MenuItem("Zoom In", exec("ide.view.zoomIn")),
+          MenuItem("Zoom Out", exec("ide.view.zoomOut")),
+          MenuItem("Reset Font Size", exec("ide.view.zoomReset")),
+          MenuSection{},
+          MenuItem("Toggle Word Wrap", exec("ide.view.toggleWordWrap")),
+          MenuItem("Toggle Whitespace", exec("ide.view.toggleWhitespace")),
+          MenuItem("Toggle Line Numbers", exec("ide.view.toggleLineNumbers")),
+          MenuSection{},
+          MenuItem("Toggle Left Sidebar", exec("ide.view.toggleLeftZone")),
+          MenuItem("Toggle Right Sidebar", exec("ide.view.toggleRightZone")),
+          MenuItem("Toggle Bottom Panel", exec("ide.view.toggleBottomZone")),
+          MenuSection{},
+          MenuItem("Toggle Light / Dark Theme", exec("ide.view.toggleTheme")),
+      }
+  ));
+
+  return MenuBar(std::move(menus));
+}
+
+[[huxerui::composable]]
+View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
+  const std::string active_uri = runtime->Documents()->ObservableActiveUri();
+  if (active_uri.empty()) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+
+  struct KeyChip {
+    const char* label;
+    const char* text;
+  };
+  static constexpr std::array<KeyChip, 14> kSymbols = {{
+      {"Tab", "  "},
+      {"{", "{"},
+      {"}", "}"},
+      {"(", "("},
+      {")", ")"},
+      {"[", "["},
+      {"]", "]"},
+      {"<", "<"},
+      {">", ">"},
+      {";", ";"},
+      {"::", "::"},
+      {"->", "->"},
+      {"\"", "\""},
+      {"/", "/"},
+  }};
+
+  std::vector<View> items;
+  items.reserve(kSymbols.size() + 2);
+  items.push_back(
+      Button("Undo")
+          .With(
+              Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+              Background{theme.colors.surface_container_high},
+              Foreground(theme.colors.on_surface),
+              CornerRadius(theme.shapes.extra_small)
+          )
+          .OnClick([runtime] { (void)runtime->UndoActiveEditor(); })
+  );
+  items.push_back(
+      Button("Redo")
+          .With(
+              Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+              Background{theme.colors.surface_container_high},
+              Foreground(theme.colors.on_surface),
+              CornerRadius(theme.shapes.extra_small)
+          )
+          .OnClick([runtime] { (void)runtime->RedoActiveEditor(); })
+  );
+  for (const auto& sym : kSymbols) {
+    items.push_back(
+        Button(sym.label)
+            .With(
+                Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+                Background{theme.colors.surface_container_high},
+                Foreground(theme.colors.on_surface),
+                CornerRadius(theme.shapes.extra_small)
+            )
+            .OnClick([runtime, txt = std::string(sym.text)] { (void)runtime->InsertTextIntoActiveEditor(txt); })
+    );
+  }
+
+  return Column {
+    Divider(),
+    ScrollView(Row(std::move(items)).With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)))
+        .ScrollAxis(Axis::Horizontal)
+        .With(
+            Frame{.height = 38.0F},
+            Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+            Background{pal.chrome_bg}
+        ),
+  }.With(
+      CrossAlign(CrossAxisAlignment::Stretch),
+      AvoidKeyboard{.gap = 0.0F},
+      PreventFocusChange{}
+  );
+}
+
+[[huxerui::composable]]
+View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb = runtime->Workbench();
+  const auto logs = static_cast<std::vector<OutputLogEntry>>(wb->ObservableOutputLogs());
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  auto only_errors = UseState(false);
+
+  const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
+  std::vector<View> rows;
+  rows.reserve(logs.size());
+  for (const auto& entry : logs) {
+    if (static_cast<bool>(only_errors) && !entry.is_error) {
+      continue;
+    }
+    rows.push_back(
+        Row {
+          Text(entry.timestamp)
+              .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
+              .LineLimit(1),
+          Text("[" + entry.source + "]")
+              .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::Medium),
+                               .foreground = entry.is_error ? theme.colors.error : theme.colors.primary})
+              .LineLimit(1),
+          Text(entry.message)
+              .Style(TextStyle{.font = Font::Monospace(11.5F),
+                               .foreground = entry.is_error ? theme.colors.error : theme.colors.on_surface})
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .With(Grow()),
+        }.With(
+            Frame{.min_height = 20.0F},
+            Padding(EdgeInsets::Symmetric(10.0F, 1.5F)),
+            Spacing(8.0F),
+            CrossAlign(CrossAxisAlignment::Center)
+        ).Key("out-" + std::to_string(entry.id))
+    );
+  }
+
+  return Column {
+    Row {
+      Text(std::to_string(rows.size()) + " event" + (rows.size() == 1 ? "" : "s"))
+          .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+          .With(Grow()),
+      Chip("Errors", static_cast<bool>(only_errors))
+          .OnChanged([only_errors](bool v) { only_errors = v; })
+          .With(Tooltip("Show Errors Only")),
+      clear_icon ? View(IconButton(*clear_icon, "Clear Output")
+                            .With(Tooltip("Clear Output"))
+                            .OnClick([wb] { wb->ClearOutput(); }))
+                 : View(Button("Clear").OnClick([wb] { wb->ClearOutput(); })),
+    }.With(
+        Frame{.height = 28.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg}
+    ),
+    Divider(),
+    rows.empty()
+        ? View(Column {
+            Spacer(),
+            Text(static_cast<bool>(only_errors) ? "No error events recorded." : "Workbench activity output will appear here.")
+                .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
+            Spacer(),
+          }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg}))
+        : View(ScrollView(Column(std::move(rows))
+                              .With(Padding(EdgeInsets::Symmetric(0.0F, 4.0F)),
+                                    Spacing(1.0F),
+                                    CrossAlign(CrossAxisAlignment::Stretch)))
+                   .With(Grow(), ScrollBar(), Background{pal.editor_bg})),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
+}
+
+void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
+  std::weak_ptr<IdeRuntime> weak_rt = runtime.weak_from_this();
+
+  // 1. Explorer panel (Left, default hidden -> 0px empty/collapsed footprint until opened).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.explorer",
+          .title = "Explorer",
+          .icon_id = "explorer",
+          .preferred_zone = PanelZone::Left,
+          .allowed_zones = {PanelZone::Left, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 260,
+          .order = 10,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return ExplorerPanelView(rt); }
+  );
+
+  // 2. Global Workspace Search panel.
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.search",
+          .title = "Search",
+          .icon_id = "search",
+          .preferred_zone = PanelZone::Left,
+          .allowed_zones = {PanelZone::Left, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 280,
+          .order = 20,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return SearchPanelView(rt); }
+  );
+
+#if defined(HUXERUI_IDE_HAS_GIT)
+  // 3. Git Source Control panel (native platforms with libgit2).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.git",
+          .title = "Source Control",
+          .icon_id = "git",
+          .preferred_zone = PanelZone::Left,
+          .allowed_zones = {PanelZone::Left, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 280,
+          .order = 30,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return GitPanelView(rt); }
+  );
+#endif
+
+#if defined(HUXERUI_IDE_HAS_TERMINAL)
+  // 4. Embedded Terminal panel (Bottom, lazy-mounted only when opened).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.terminal",
+          .title = "Terminal",
+          .icon_id = "terminal",
+          .preferred_zone = PanelZone::Bottom,
+          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 240,
+          .order = 10,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return TerminalPanelView(rt); }
+  );
+#endif
+
+  // 4b. Output activity log panel (Bottom, alongside Terminal).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.output",
+          .title = "Output",
+          .icon_id = "output",
+          .preferred_zone = PanelZone::Bottom,
+          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 220,
+          .order = 20,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return OutputPanelView(rt); }
+  );
+
+#if defined(HUXERUI_IDE_HAS_MARKDOWN)
+  // 5. Markdown live split preview document view provider.
+  runtime.DocumentViews()->RegisterView(
+      DocumentViewDescriptor{
+          .id = "ide.markdown.preview",
+          .title = "Markdown Preview",
+          .extensions = {"md", "markdown", "mdown"},
+          .supports_split = true,
+          .priority = 100,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+        return MarkdownPreviewView(rt, uri);
+      }
+  );
+#endif
+
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+  // 6. Side-by-side / Unified Diff document view provider (`diff://` scheme).
+  runtime.DocumentViews()->RegisterView(
+      DocumentViewDescriptor{
+          .id = "ide.diff.viewer",
+          .title = "Diff Viewer",
+          .schemes = {"diff"},
+          .supports_split = false,
+          .priority = 200,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+        return DiffDocumentView(rt, uri);
+      }
+  );
+#endif
+
+  // 7. Categorized, searchable Settings editor tab (`settings://` scheme).
+  runtime.DocumentViews()->RegisterView(
+      DocumentViewDescriptor{
+          .id = "ide.settings.editor",
+          .title = "Settings",
+          .schemes = {"settings"},
+          .supports_split = false,
+          .priority = 300,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+        return SettingsDocumentView(rt, uri);
+      }
+  );
+
+  // Built-in navigation & panel focus commands.
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.explorer.focus",
+          .title = "Focus Explorer",
+          .category = "View",
+          .default_shortcut = KeyChord{Key::E, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.explorer", true);
+        }
+      }
+  );
+
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.search.findInFiles",
+          .title = "Find in Files",
+          .category = "Search",
+          .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.search", false);
+        }
+      }
+  );
+
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.focus",
+          .title = "Focus Source Control",
+          .category = "Git",
+          .default_shortcut = KeyChord{Key::G, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.git", true);
+        }
+      }
+  );
+
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.terminal.toggle",
+          .title = "Toggle Terminal",
+          .category = "Terminal",
+          .default_shortcut = KeyChord{Key::Backquote, KeyModifiers{.control = true}},
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.terminal", true);
+        }
+      }
+  );
+
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.output.toggle",
+          .title = "Toggle Output Panel",
+          .category = "View",
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.output", true);
+        }
+      }
+  );
+}
+
+} // namespace huxerui::ide::ui

@@ -1,0 +1,17 @@
+/.huxerui/
+/dist/
+/build/
+/build-*/
+/cmake-build-*/
+/.cache/
+
+/.idea/
+/.vscode/
+/.vs/
+/.agents/
+
+.DS_Store
+Thumbs.db
+
+/target/
+/.mcpp/

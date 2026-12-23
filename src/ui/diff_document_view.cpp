@@ -1,0 +1,371 @@
+#include "ui/internal_ui.h"
+#include "ui/ide_icons.h"
+#include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
+
+#include "core/runtime_internal.h"
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <huxerui/huxerui.h>
+
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+#include <huxerui/codeeditor.h>
+#endif
+
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR) && defined(HUXERUI_IDE_HAS_SWEETLINE)
+#include "../core/sweetline_highlighter.h"
+#endif
+
+namespace huxerui::ide::ui {
+
+[[huxerui::composable]]
+View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
+  const ThemeSpec& theme = UseTheme();
+  const auto session = detail::RuntimeInternal::FindDiffSession(*runtime, uri);
+  if (!session) {
+    return Column {
+      Spacer(),
+      Text("Diff session unavailable.").With(Foreground(theme.colors.on_surface_variant)),
+      Spacer(),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
+  }
+
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+  namespace ce = huxerui::codeeditor;
+  const auto diff_ctrl = ce::UseDiffEditor();
+  const auto wb = runtime->Workbench();
+  const auto menu = UseMenu();
+  const auto dialog = UseDialog();
+  const auto opts_anchor = UseViewHandle();
+  auto tasks = UseTaskScope();
+
+  const bool dark = wb->ObservableDarkTheme();
+  const bool word_wrap = wb->ObservableWordWrap();
+  const std::uint32_t tab_size = wb->ObservableTabSize();
+  const float font_size = wb->ObservableEditorFontSize();
+  const bool show_ws = wb->ObservableShowWhitespace();
+  const bool show_lines = wb->ObservableShowLineNumbers();
+  const bool default_aligned = wb->ObservableDiffAlignedByDefault();
+  const auto reg = runtime->Settings();
+  const bool default_unified = reg->GetString("diff.defaultViewMode", "side-by-side") == "unified";
+  const bool default_collapse = reg->GetBool("diff.collapseUnchanged", false);
+  const bool default_inline = reg->GetBool("diff.inlineWordDiff", true);
+  const bool default_sync = reg->GetBool("diff.syncScroll", true);
+  const std::string default_ws_str = reg->GetString("diff.whitespace", "exact");
+  const ce::DiffWhitespaceMode default_ws =
+      default_ws_str == "ignore-all"
+          ? ce::DiffWhitespaceMode::IgnoreAll
+          : (default_ws_str == "trim" ? ce::DiffWhitespaceMode::IgnoreLeadingTrailing : ce::DiffWhitespaceMode::Exact);
+
+  auto unified = UseState(default_unified);
+  auto aligned = UseState(default_aligned);
+  auto collapse_unchanged = UseState(default_collapse);
+  auto inline_changes = UseState(default_inline);
+  auto sync_scroll = UseState(default_sync);
+  auto ws_mode = UseState(default_ws);
+
+  auto hunk_count = UseState<std::size_t>(0);
+  auto active_hunk = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto added_lines = UseState<std::size_t>(0);
+  auto deleted_lines = UseState<std::size_t>(0);
+
+  auto build_diff_settings = [](bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline,
+                                bool is_sync, ce::DiffWhitespaceMode whitespace, bool show_hunk_actions) {
+    ce::DiffSettings ds;
+    ds.view_mode = is_unified ? ce::DiffViewMode::Unified : ce::DiffViewMode::SideBySide;
+    ds.alignment_mode = is_aligned ? ce::DiffAlignmentMode::AlignedSpacers : ce::DiffAlignmentMode::JetBrains;
+    ds.collapse_unchanged_regions = is_collapsed;
+    ds.show_inline_changes = show_inline;
+    ds.sync_scroll = is_sync;
+    ds.sync_horizontal_scroll = is_sync;
+    ds.show_hunk_actions = show_hunk_actions;
+    ds.compare.whitespace = whitespace;
+    ds.compare.compute_inline_changes = show_inline;
+    return ds;
+  };
+
+  const bool can_edit_modified = !session->modified_read_only;
+
+  ce::DiffOptions opts;
+  opts.original.document = session->original_text;
+  opts.original.read_only = true;
+  opts.modified.document = session->modified_text;
+  opts.modified.read_only = session->modified_read_only;
+  opts.diff_settings = build_diff_settings(static_cast<bool>(unified), static_cast<bool>(aligned),
+                                           static_cast<bool>(collapse_unchanged), static_cast<bool>(inline_changes),
+                                           static_cast<bool>(sync_scroll), static_cast<ce::DiffWhitespaceMode>(ws_mode),
+                                           can_edit_modified);
+  opts.theme = BuildIdeEditorTheme(dark);
+  opts.editor_settings.editor_text_size = font_size;
+  opts.editor_settings.line_spacing_mult = 1.28F;
+  opts.editor_settings.tab_size = tab_size;
+  opts.editor_settings.wrap_mode = word_wrap ? ce::WrapMode::WORD_BREAK : ce::WrapMode::NONE;
+  opts.editor_settings.render_whitespace = show_ws ? ce::WhitespaceRenderMode::ALL : ce::WhitespaceRenderMode::NONE;
+  opts.editor_settings.gutter_visible = show_lines;
+  opts.editor_settings.current_line_render_mode = ce::CurrentLineRenderMode::BACKGROUND;
+  opts.language_configuration = std::make_shared<ce::LanguageConfiguration>(ce::LanguageConfiguration{
+      .language_id = session->language_id,
+  });
+
+#if defined(HUXERUI_IDE_HAS_SWEETLINE)
+  if (auto grammar = runtime->Syntaxes()->GrammarJson(session->language_id)) {
+    opts.decoration_provider_factory = [json = std::move(*grammar)](ce::DiffSide) {
+      std::vector<std::shared_ptr<ce::DecorationProvider>> providers;
+      detail::IdeSweetLineDecorationProvider::Options sl_opts;
+      sl_opts.enable_rich_decorations = false;
+      providers.push_back(std::make_shared<detail::IdeSweetLineDecorationProvider>(json, sl_opts));
+      return providers;
+    };
+  }
+#endif
+
+  auto apply_settings = [diff_ctrl, build_diff_settings, can_edit_modified](
+                            bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline, bool is_sync,
+                            ce::DiffWhitespaceMode whitespace) {
+    (void)diff_ctrl.ApplyDiffSettings(
+        build_diff_settings(is_unified, is_aligned, is_collapsed, show_inline, is_sync, whitespace, can_edit_modified));
+  };
+
+  const auto pal = GetIdePalette(dark);
+  const auto diff_icon = ResolveIdeIcon("diff", 14.0F);
+  const auto prev_icon = ResolveIdeIcon("arrow_up", 13.5F);
+  const auto next_icon = ResolveIdeIcon("arrow_down", 13.5F);
+  const auto sliders_icon = ResolveIdeIcon("sliders", 13.5F);
+  const auto open_icon = ResolveIdeIcon("external_link", 13.5F);
+
+  const std::size_t total_hunks = hunk_count;
+  const std::optional<std::size_t> cur_hunk = active_hunk;
+  const std::size_t added = added_lines;
+  const std::size_t deleted = deleted_lines;
+
+  std::string hunk_text;
+  if (total_hunks > 0) {
+    const std::size_t display_idx = cur_hunk ? (*cur_hunk + 1) : 1;
+    hunk_text = std::to_string(display_idx) + " / " + std::to_string(total_hunks);
+  } else {
+    hunk_text = "No changes";
+  }
+
+  return Column {
+    Row {
+      diff_icon ? View(Image(*diff_icon).Tint(theme.colors.primary).With(Frame{.width = 14.0F, .height = 14.0F}))
+                : View{},
+      Text(session->title)
+          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1)
+          .Overflow(TextOverflow::MiddleEllipsis),
+      added > 0
+          ? View(Text("+" + std::to_string(added))
+                     .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
+                                      .foreground = pal.git_added})
+                     .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
+                           Background{WithAlpha(pal.git_added, dark ? 0.14F : 0.12F)},
+                           CornerRadius(4.0F)))
+          : View{},
+      deleted > 0
+          ? View(Text("-" + std::to_string(deleted))
+                     .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
+                                      .foreground = pal.git_deleted})
+                     .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
+                           Background{WithAlpha(pal.git_deleted, dark ? 0.14F : 0.12F)},
+                           CornerRadius(4.0F)))
+          : View{},
+      Spacer().With(Grow()),
+      // Pure icon layout toggle: Side-by-Side vs Unified.
+      IdeIconSegmentGroup(
+          {
+              {.icon_id = "diff_side_by_side", .tooltip = "Side-by-Side Diff", .key = "diff-mode-sbs"},
+              {.icon_id = "diff_unified", .tooltip = "Unified Diff", .key = "diff-mode-unified"},
+          },
+          static_cast<bool>(unified) ? 1U : 0U,
+          [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, diff_ctrl,
+           apply_settings](std::size_t idx) {
+            const bool next_unified = (idx == 1U);
+            unified = next_unified;
+            (void)diff_ctrl.SetViewMode(next_unified ? ce::DiffViewMode::Unified : ce::DiffViewMode::SideBySide);
+            apply_settings(next_unified, static_cast<bool>(aligned), static_cast<bool>(collapse_unchanged),
+                           static_cast<bool>(inline_changes), static_cast<bool>(sync_scroll),
+                           static_cast<ce::DiffWhitespaceMode>(ws_mode));
+          },
+          13.5F
+      ),
+      // Align Lines (AlignedSpacers) toggle — enabled by default in Side-by-Side mode.
+      !static_cast<bool>(unified)
+          ? IdeIconToggle(
+                "diff_align",
+                static_cast<bool>(aligned),
+                static_cast<bool>(aligned) ? "Aligned Spacers (On) — Click for Compact Bezier"
+                                           : "Compact Bezier — Click for Aligned Spacers",
+                [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, apply_settings] {
+                  const bool next = !static_cast<bool>(aligned);
+                  aligned = next;
+                  apply_settings(static_cast<bool>(unified), next, static_cast<bool>(collapse_unchanged),
+                                 static_cast<bool>(inline_changes), static_cast<bool>(sync_scroll),
+                                 static_cast<ce::DiffWhitespaceMode>(ws_mode));
+                },
+                13.5F
+            ).Key("diff-toggle-align")
+          : View{},
+      IdeIconToggle(
+          "collapse_all",
+          static_cast<bool>(collapse_unchanged),
+          static_cast<bool>(collapse_unchanged) ? "Expand All Unchanged Regions" : "Collapse Unchanged Regions",
+          [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, diff_ctrl, apply_settings] {
+            const bool next = !static_cast<bool>(collapse_unchanged);
+            collapse_unchanged = next;
+            apply_settings(static_cast<bool>(unified), static_cast<bool>(aligned), next,
+                           static_cast<bool>(inline_changes), static_cast<bool>(sync_scroll),
+                           static_cast<ce::DiffWhitespaceMode>(ws_mode));
+            if (next) {
+              (void)diff_ctrl.CollapseAllUnchangedRegions();
+            } else {
+              (void)diff_ctrl.ExpandAllUnchangedRegions();
+            }
+          },
+          13.5F
+      ).Key("diff-toggle-collapse"),
+      sliders_icon
+          ? View(IconButton(*sliders_icon, "Diff Options")
+                     .With(opts_anchor, Tooltip("Diff Options"))
+                     .OnClick([menu, dialog, opts_anchor, unified, aligned, collapse_unchanged, inline_changes,
+                               sync_scroll, ws_mode, diff_ctrl, apply_settings, can_edit_modified, wb] {
+                       const bool u = unified;
+                       const bool a = aligned;
+                       const bool c = collapse_unchanged;
+                       const bool inl = inline_changes;
+                       const bool sy = sync_scroll;
+                       const ce::DiffWhitespaceMode wm = ws_mode;
+
+                       std::vector<MenuEntry> entries;
+                       entries.push_back(MenuItem("Aligned Spacers", [u, aligned, c, inl, sy, wm, apply_settings, wb] {
+                                           aligned = true;
+                                           wb->SetDiffAlignedByDefault(true);
+                                           apply_settings(u, true, c, inl, sy, wm);
+                                         }).Checked(a));
+                       entries.push_back(
+                           MenuItem("Compact Bezier (JetBrains)", [u, aligned, c, inl, sy, wm, apply_settings, wb] {
+                             aligned = false;
+                             wb->SetDiffAlignedByDefault(false);
+                             apply_settings(u, false, c, inl, sy, wm);
+                           }).Checked(!a));
+                       entries.push_back(MenuSection{});
+                       entries.push_back(MenuItem("Exact Whitespace", [u, a, c, inl, sy, ws_mode, apply_settings] {
+                                           ws_mode = ce::DiffWhitespaceMode::Exact;
+                                           apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::Exact);
+                                         }).Checked(wm == ce::DiffWhitespaceMode::Exact));
+                       entries.push_back(MenuItem("Ignore Trimming Whitespace",
+                                                  [u, a, c, inl, sy, ws_mode, apply_settings] {
+                                                    ws_mode = ce::DiffWhitespaceMode::IgnoreLeadingTrailing;
+                                                    apply_settings(u, a, c, inl, sy,
+                                                                   ce::DiffWhitespaceMode::IgnoreLeadingTrailing);
+                                                  })
+                                             .Checked(wm == ce::DiffWhitespaceMode::IgnoreLeadingTrailing));
+                       entries.push_back(MenuItem("Ignore All Whitespace", [u, a, c, inl, sy, ws_mode, apply_settings] {
+                                           ws_mode = ce::DiffWhitespaceMode::IgnoreAll;
+                                           apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::IgnoreAll);
+                                         }).Checked(wm == ce::DiffWhitespaceMode::IgnoreAll));
+                       entries.push_back(MenuSection{});
+                       entries.push_back(MenuItem("Highlight Inline Word Changes",
+                                                  [u, a, c, inl, inline_changes, sy, wm, apply_settings] {
+                                                    const bool next = !inl;
+                                                    inline_changes = next;
+                                                    apply_settings(u, a, c, next, sy, wm);
+                                                  })
+                                             .Checked(inl));
+                       entries.push_back(MenuItem("Synchronize Scrolling",
+                                                  [u, a, c, inl, sy, sync_scroll, wm, apply_settings] {
+                                                    const bool next = !sy;
+                                                    sync_scroll = next;
+                                                    apply_settings(u, a, c, inl, next, wm);
+                                                  })
+                                             .Checked(sy));
+                       entries.push_back(MenuItem("Collapse Unchanged Regions",
+                                                  [u, a, c, collapse_unchanged, inl, sy, wm, diff_ctrl, apply_settings] {
+                                                    const bool next = !c;
+                                                    collapse_unchanged = next;
+                                                    apply_settings(u, a, next, inl, sy, wm);
+                                                    if (next) {
+                                                      (void)diff_ctrl.CollapseAllUnchangedRegions();
+                                                    } else {
+                                                      (void)diff_ctrl.ExpandAllUnchangedRegions();
+                                                    }
+                                                  })
+                                             .Checked(c));
+                       if (can_edit_modified) {
+                         entries.push_back(MenuSection{});
+                         entries.push_back(MakeIdeMenuItem("discard", "Revert All Changes...", [dialog, diff_ctrl] {
+                           dialog.Show(
+                               "Revert All Changes?",
+                               "Replace the modified document with the original baseline?",
+                               "Revert All",
+                               "Cancel",
+                               [diff_ctrl] { (void)diff_ctrl.RevertAllHunks(); },
+                               [] {}
+                           );
+                         }));
+                       }
+                       menu.Show(opts_anchor, std::move(entries),
+                                 MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
+                     }))
+          : View{},
+      Divider(Axis::Vertical).With(Frame{.height = 14.0F}),
+      Text(hunk_text)
+          .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
+          .LineLimit(1)
+          .With(Padding(EdgeInsets::Symmetric(2.0F, 0.0F))),
+      prev_icon ? View(IconButton(*prev_icon, "Previous Change")
+                           .With(Tooltip("Previous Change"))
+                           .OnClick([diff_ctrl] { (void)diff_ctrl.GoToPreviousHunk(); }))
+                : View{},
+      next_icon ? View(IconButton(*next_icon, "Next Change")
+                           .With(Tooltip("Next Change"))
+                           .OnClick([diff_ctrl] { (void)diff_ctrl.GoToNextHunk(); }))
+                : View{},
+      !session->modified_target_uri.empty() && open_icon
+          ? View(IconButton(*open_icon, "Open Working File")
+                     .With(Tooltip("Open File"))
+                     .OnClick([runtime, tasks, target = session->modified_target_uri] {
+                       tasks.Launch([runtime, target]() -> Task<void> {
+                         (void)co_await runtime->Documents()->OpenUriAsync(target);
+                       });
+                     }))
+          : View{},
+    }.With(
+        Frame{.height = 32.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg}
+    ),
+    Divider(),
+    ce::DiffEditor(diff_ctrl, std::move(opts))
+        .With(Grow())
+        .On<ce::DiffEvents::DiffUpdated>(
+            [hunk_count, active_hunk, added_lines, deleted_lines](const ce::DiffUpdatedEvent& ev) {
+              hunk_count = ev.result.stats.hunk_count;
+              active_hunk = ev.active_hunk_index;
+              added_lines = ev.result.stats.added_lines + ev.result.stats.modified_lines;
+              deleted_lines = ev.result.stats.deleted_lines + ev.result.stats.modified_lines;
+            })
+        .On<ce::DiffEvents::ActiveHunkChanged>([active_hunk](const ce::ActiveHunkChangedEvent& ev) {
+          active_hunk = ev.hunk_index;
+        }),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
+#else
+  return Column {
+    Spacer(),
+    Text("Diff viewer requires HUXERUI_IDE_ENABLE_CODEEDITOR=ON.")
+        .With(Foreground(theme.colors.on_surface_variant)),
+    Spacer(),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
+#endif
+}
+
+} // namespace huxerui::ide::ui

@@ -1,0 +1,528 @@
+#include "ui/internal_ui.h"
+#include "ui/ide_icons.h"
+#include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
+
+#include <algorithm>
+#include <cctype>
+#include <huxerui/huxerui.h>
+
+namespace huxerui::ide::ui {
+namespace {
+
+std::string UpperAscii(std::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for (const char ch : input) {
+    out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+  }
+  return out;
+}
+
+bool ZoneAllowed(const PanelDescriptor& desc, PanelZone target) {
+  if (desc.allowed_zones.empty()) {
+    return true;
+  }
+  return std::find(desc.allowed_zones.begin(), desc.allowed_zones.end(), target) != desc.allowed_zones.end();
+}
+
+std::vector<MenuEntry> BuildPanelPositionMenu(const std::shared_ptr<WorkbenchController>& wb,
+                                              const PanelRegistration& reg,
+                                              PanelZone fallback_zone) {
+  std::vector<MenuEntry> entries;
+  const std::string id = reg.descriptor.id;
+  const PanelZone current_zone = wb ? wb->EffectiveZone(id) : fallback_zone;
+  if (ZoneAllowed(reg.descriptor, PanelZone::Left)) {
+    entries.push_back(MakeIdeMenuItem("panel_left", "Move to Left Sidebar",
+                                      [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Left); },
+                                      current_zone != PanelZone::Left)
+                          .Checked(current_zone == PanelZone::Left));
+  }
+  if (ZoneAllowed(reg.descriptor, PanelZone::Right)) {
+    entries.push_back(MakeIdeMenuItem("panel_right", "Move to Right Sidebar",
+                                      [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Right); },
+                                      current_zone != PanelZone::Right)
+                          .Checked(current_zone == PanelZone::Right));
+  }
+  if (ZoneAllowed(reg.descriptor, PanelZone::Bottom)) {
+    entries.push_back(MakeIdeMenuItem("panel_bottom", "Move to Bottom Panel",
+                                      [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Bottom); },
+                                      current_zone != PanelZone::Bottom)
+                          .Checked(current_zone == PanelZone::Bottom));
+  }
+  entries.push_back(MenuSection{});
+  entries.push_back(MakeIdeMenuItem("close", "Hide Panel", [wb, current_zone] { wb->HideZone(current_zone); }));
+  return entries;
+}
+
+[[huxerui::composable]]
+View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
+                      PanelRegistration reg,
+                      PanelZone zone,
+                      bool selected,
+                      std::size_t badge_count) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto menu = UseMenu();
+  const auto icon = ResolveIdeIcon(reg.descriptor.icon_id, 17.0F);
+  const Color tint = (selected || static_cast<bool>(hovered))
+                         ? theme.colors.on_surface
+                         : theme.colors.on_surface_variant;
+  const std::string id = reg.descriptor.id;
+
+  View icon_core =
+      icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 17.0F, .height = 17.0F}))
+           : View(Text(reg.descriptor.title.substr(0, 2))
+                      .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold), .foreground = tint}));
+
+  // Neutral Elevated Silent Card (JetBrains New UI / macOS style): pure white/charcoal lift, zero blue chrome noise.
+  const Color pill_bg = selected
+                            ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
+                            : (static_cast<bool>(hovered)
+                                   ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.055F))
+                                   : Color::Transparent());
+  const Color pill_border =
+      selected ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
+
+  View pill = Row { std::move(icon_core) }.With(
+      Frame{.width = 32.0F, .height = 32.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pill_bg},
+      Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+      CornerRadius(8.0F)
+  );
+  if (selected) {
+    pill = std::move(pill).With(Shadow{
+        .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
+        .offset = {0.0F, 1.0F},
+        .blur_radius = dark ? 4.0F : 3.0F,
+    });
+  }
+
+  View badge_overlay;
+  if (badge_count > 0) {
+    badge_overlay = Stack {
+      Text(badge_count > 99 ? "99+" : std::to_string(badge_count))
+          .Style(TextStyle{.font = Font::System(8.5F).WithWeight(FontWeight::Bold),
+                           .foreground = theme.colors.on_primary})
+          .LineLimit(1)
+          .With(Padding(EdgeInsets::Symmetric(4.0F, 0.5F)),
+                Background{theme.colors.primary},
+                CornerRadius(7.0F)),
+    }.With(
+        Align(HorizontalAlignment::End, VerticalAlignment::End),
+        Padding(EdgeInsets{.top = 0.0F, .right = 5.0F, .bottom = 2.0F, .left = 0.0F})
+    );
+  }
+
+  // Symmetric 48x38 tile with 8dp horizontal breathing margin around the centered 32x32 neutral elevated card.
+  View tile = Stack {
+    Row {
+      std::move(pill),
+    }.With(
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center)
+    ),
+    std::move(badge_overlay),
+  }.With(
+      Frame{.width = 48.0F, .height = 38.0F},
+      Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch),
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip(reg.descriptor.title)
+  );
+
+  return std::move(tile)
+      .OnClick([wb, id] { wb->ShowPanel(id, true); })
+      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg, zone](Point pt) {
+        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, zone));
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View ActivityRailSettingsItem(std::shared_ptr<IdeRuntime> runtime, bool selected) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto settings_icon = ResolveIdeIcon("settings", 16.5F);
+  if (!settings_icon) {
+    return View{};
+  }
+
+  const Color tint = (selected || static_cast<bool>(hovered))
+                         ? theme.colors.on_surface
+                         : theme.colors.on_surface_variant;
+  const Color pill_bg = selected
+                            ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
+                            : (static_cast<bool>(hovered)
+                                   ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.055F))
+                                   : Color::Transparent());
+  const Color pill_border =
+      selected ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
+
+  View pill = Row {
+    Image(*settings_icon).Tint(tint).With(Frame{.width = 16.5F, .height = 16.5F}),
+  }.With(
+      Frame{.width = 32.0F, .height = 32.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pill_bg},
+      Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+      CornerRadius(8.0F)
+  );
+  if (selected) {
+    pill = std::move(pill).With(Shadow{
+        .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
+        .offset = {0.0F, 1.0F},
+        .blur_radius = dark ? 4.0F : 3.0F,
+    });
+  }
+
+  return Row {
+    std::move(pill),
+  }.With(
+      Frame{.width = 48.0F, .height = 38.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip("Settings")
+  )
+      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.view.settings"); })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration reg, bool is_active) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto menu = UseMenu();
+  const Color text_color = is_active
+                               ? theme.colors.on_surface
+                               : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const std::string id = reg.descriptor.id;
+
+  return Column {
+    Row {
+      Text(UpperAscii(reg.descriptor.title))
+          .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold), .foreground = text_color})
+          .LineLimit(1),
+    }.With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(
+        Frame{.height = 2.0F},
+        Background{is_active ? theme.colors.primary : Color::Transparent()}
+    ),
+  }.With(
+      Frame{.height = 30.0F},
+      CrossAlign(CrossAxisAlignment::Stretch),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .OnClick([wb, id] { wb->ShowPanel(id, false); })
+      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg](Point pt) {
+        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, PanelZone::Bottom));
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+} // namespace
+
+std::vector<PanelRegistration> PanelsForEffectiveZone(
+    const std::shared_ptr<IdeRuntime>& runtime,
+    PanelZone zone
+) {
+  std::vector<PanelRegistration> out;
+  if (!runtime) {
+    return out;
+  }
+  const auto workbench = runtime->Workbench();
+  for (auto& reg : runtime->Panels()->AllPanels()) {
+    if (workbench->EffectiveZone(reg.descriptor.id) == zone) {
+      out.push_back(std::move(reg));
+    }
+  }
+  return out;
+}
+
+[[huxerui::composable]]
+View LazyPanelSlot(std::shared_ptr<IdeRuntime> runtime, std::string panel_id, bool is_visible) {
+  if (!runtime || !is_visible || panel_id.empty()) {
+    return View{};
+  }
+  const auto reg = runtime->Panels()->Find(panel_id);
+  if (!reg || !reg->factory) {
+    return View{};
+  }
+  return reg->factory(runtime);
+}
+
+[[huxerui::composable]]
+View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
+  const auto wb = runtime->Workbench();
+  const std::uint64_t rev = runtime->Panels()->ObservableRevision();
+  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  (void)rev;
+  (void)layout_rev;
+
+  const auto panels = PanelsForEffectiveZone(runtime, zone);
+  if (panels.empty()) {
+    // Empty edge occupies strictly 0 px.
+    return View{};
+  }
+
+  const bool visible = zone == PanelZone::Left
+                           ? static_cast<bool>(wb->ObservableLeftVisible())
+                           : (zone == PanelZone::Right ? static_cast<bool>(wb->ObservableRightVisible())
+                                                       : static_cast<bool>(wb->ObservableBottomVisible()));
+  const std::string active_id =
+      zone == PanelZone::Left
+          ? static_cast<std::string>(wb->ObservableActiveLeftPanel())
+          : (zone == PanelZone::Right ? static_cast<std::string>(wb->ObservableActiveRightPanel())
+                                      : static_cast<std::string>(wb->ObservableActiveBottomPanel()));
+  const GitRepositorySummary git_status = runtime->Git()->ObservableStatus();
+  const std::size_t git_dirty_count = git_status.is_repository ? git_status.changes.size() : 0U;
+
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+
+  std::vector<View> items;
+  items.reserve(panels.size() + 3);
+  for (const auto& reg : panels) {
+    const bool selected = visible && active_id == reg.descriptor.id;
+    const std::size_t badge = (reg.descriptor.id == "ide.git") ? git_dirty_count : 0U;
+    items.push_back(ActivityRailItem(wb, reg, zone, selected, badge).Key("rail-" + reg.descriptor.id));
+  }
+
+  if (zone == PanelZone::Left) {
+    items.push_back(Spacer().With(Grow()));
+    const std::string active_doc = runtime->Documents()->ObservableActiveUri();
+    const bool settings_active = active_doc.starts_with("settings://");
+    items.push_back(ActivityRailSettingsItem(runtime, settings_active).Key("rail-settings"));
+  }
+
+  View rail = Column(std::move(items)).With(
+      Frame{.width = 48.0F},
+      Padding(EdgeInsets::Symmetric(0.0F, 8.0F)),
+      Spacing(4.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pal.rail_bg}
+  );
+
+  if (zone == PanelZone::Right) {
+    return Row {
+      Divider(Axis::Vertical),
+      std::move(rail),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  }
+  return Row {
+    std::move(rail),
+    Divider(Axis::Vertical),
+  }.With(CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
+  const auto wb = runtime->Workbench();
+  const std::uint64_t rev = runtime->Panels()->ObservableRevision();
+  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  (void)rev;
+  (void)layout_rev;
+
+  const auto panels = PanelsForEffectiveZone(runtime, zone);
+  if (panels.empty()) {
+    return View{};
+  }
+
+  const bool visible = zone == PanelZone::Left
+                           ? static_cast<bool>(wb->ObservableLeftVisible())
+                           : (zone == PanelZone::Right ? static_cast<bool>(wb->ObservableRightVisible())
+                                                       : static_cast<bool>(wb->ObservableBottomVisible()));
+  if (!visible) {
+    return View{};
+  }
+
+  std::string active_id =
+      zone == PanelZone::Left
+          ? static_cast<std::string>(wb->ObservableActiveLeftPanel())
+          : (zone == PanelZone::Right ? static_cast<std::string>(wb->ObservableActiveRightPanel())
+                                      : static_cast<std::string>(wb->ObservableActiveBottomPanel()));
+  const PanelRegistration* active_reg = &panels.front();
+  for (const auto& reg : panels) {
+    if (reg.descriptor.id == active_id) {
+      active_reg = &reg;
+      break;
+    }
+  }
+  active_id = active_reg->descriptor.id;
+  const PanelRegistration active_copy = *active_reg;
+
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto menu = UseMenu();
+  const auto more_anchor = UseViewHandle();
+  const auto more_icon = ResolveIdeIcon("ellipsis", 14.0F);
+  const auto close_icon = ResolveIdeIcon("close", 14.0F);
+
+  const bool is_bottom = (zone == PanelZone::Bottom);
+  const float bottom_h = is_bottom ? static_cast<float>(wb->ObservableBottomHeightDp()) : 0.0F;
+  const bool bottom_maximized = is_bottom && bottom_h >= 400.0F;
+  const auto max_icon = ResolveIdeIcon(bottom_maximized ? "minimize" : "maximize", 13.5F);
+
+  View max_btn;
+  if (is_bottom && max_icon) {
+    max_btn = IconButton(*max_icon, bottom_maximized ? "Restore Panel Size" : "Maximize Panel Size")
+                  .With(Tooltip(bottom_maximized ? "Restore Panel Size" : "Maximize Panel Size"))
+                  .OnClick([wb, bottom_maximized] { wb->SetZoneExtentDp(PanelZone::Bottom, bottom_maximized ? 220.0F : 460.0F); });
+  }
+
+  const std::string more_key = zone == PanelZone::Left
+                                   ? "panel-more-left"
+                                   : (zone == PanelZone::Right ? "panel-more-right" : "panel-more-bottom");
+  View more_btn;
+  if (more_icon) {
+    more_btn = IconButton(*more_icon, "Panel Position")
+                   .With(more_anchor, Tooltip("Panel Position & Options"))
+                   .OnClick([menu, more_anchor, wb, active_copy, zone] {
+                     menu.Show(more_anchor, BuildPanelPositionMenu(wb, active_copy, zone),
+                               MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
+                   })
+                   .Key(more_key);
+  }
+
+  View close_btn = close_icon
+                       ? View(IconButton(*close_icon, "Hide Panel")
+                                  .With(Tooltip("Hide Panel"))
+                                  .OnClick([wb, zone] { wb->HideZone(zone); }))
+                       : View(Button("×").OnClick([wb, zone] { wb->HideZone(zone); }));
+
+  View header_left;
+  if (is_bottom) {
+    std::vector<View> tabs;
+    tabs.reserve(panels.size());
+    for (const auto& reg : panels) {
+      tabs.push_back(BottomPanelTab(wb, reg, reg.descriptor.id == active_id).Key("tab-" + reg.descriptor.id));
+    }
+    header_left = Row(std::move(tabs)).With(Spacing(6.0F), Grow(), CrossAlign(CrossAxisAlignment::Center));
+  } else {
+    header_left = Text(UpperAscii(active_copy.descriptor.title))
+                      .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
+                                       .foreground = theme.colors.on_surface_variant})
+                      .LineLimit(1)
+                      .With(Grow());
+  }
+
+  return Column {
+    Row {
+      std::move(header_left),
+      std::move(max_btn),
+      std::move(more_btn),
+      std::move(close_btn),
+    }.With(
+        Frame{.height = is_bottom ? 30.0F : 32.0F},
+        Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 12.0F}),
+        Spacing(2.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.sidebar_bg}
+    ).On<ViewEvents::ContextMenuRequested>([menu, wb, active_copy, zone](Point pt) {
+      menu.ShowAt(pt, BuildPanelPositionMenu(wb, active_copy, zone));
+    }),
+    Divider(),
+    Column {
+      LazyPanelSlot(runtime, active_id, true).Key("panel-content-" + active_id),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{pal.sidebar_bg}
+  );
+}
+
+[[huxerui::composable]]
+View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb = runtime->Workbench();
+  const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
+  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  (void)panel_rev;
+  (void)layout_rev;
+  const bool open = wb->ObservableCompactDrawerOpen();
+  if (!open) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto all_panels = runtime->Panels()->AllPanels();
+  std::string active_id = static_cast<std::string>(wb->ObservableActiveLeftPanel());
+  if (active_id.empty() && !all_panels.empty()) {
+    active_id = all_panels.front().descriptor.id;
+  }
+
+  std::vector<View> selector;
+  for (const auto& reg : all_panels) {
+    if (wb->EffectiveZone(reg.descriptor.id) == PanelZone::Bottom) {
+      continue;
+    }
+    const std::string id = reg.descriptor.id;
+    const bool selected = (id == active_id);
+    selector.push_back(
+        Chip(reg.descriptor.title, selected)
+            .OnChanged([wb, id](bool) { wb->SetActivePanelInZone(PanelZone::Left, id); })
+            .Key("drawer-chip-" + id)
+    );
+  }
+
+  const auto close_icon = ResolveIdeIcon("close", 15.0F);
+
+  return Column {
+    Row {
+      Text(runtime->Options().app_name)
+          .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface})
+          .With(Grow()),
+      close_icon ? View(IconButton(*close_icon, "Close Drawer").OnClick([wb] { wb->SetCompactDrawerOpen(false); }))
+                 : View(Button("Close").OnClick([wb] { wb->SetCompactDrawerOpen(false); })),
+    }.With(
+        Frame{.height = 42.0F},
+        Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg}
+    ),
+    Divider(),
+    selector.empty()
+        ? View{}
+        : View(Flow(std::move(selector))
+                   .With(Padding(EdgeInsets::Symmetric(10.0F, 8.0F)), Spacing(6.0F))),
+    selector.empty() ? View{} : View(Divider()),
+    active_id.empty()
+        ? View(Column {
+            Text("No side panels registered yet.")
+                .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
+          }.With(Padding(theme.spacing.medium)))
+        : View(Column {
+            LazyPanelSlot(runtime, active_id, true).Key("drawer-slot-" + active_id),
+          }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch))),
+  }.With(
+      SafeAreaPadding(),
+      Grow(),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{pal.sidebar_bg}
+  );
+}
+
+} // namespace huxerui::ide::ui

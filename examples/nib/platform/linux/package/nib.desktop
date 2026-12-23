@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nib
+Exec=nib %U
+Icon=nib
+Categories=Development;IDE;TextEditor;
+MimeType=x-scheme-handler/nib;text/plain;
+Terminal=false

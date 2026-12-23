@@ -1,0 +1,130 @@
+#pragma once
+
+/// @file
+/// @brief Shared UI helpers for clipboard copy, workspace-relative paths, and icon-decorated MenuItems.
+
+#include "core/runtime_internal.h"
+#include "ui/ide_icons.h"
+
+#include <huxerui/huxerui.h>
+#include <huxerui/ide/app.h>
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace huxerui::ide::ui {
+
+namespace detail_helpers {
+
+inline Task<void> AwaitClipboardWriteAsync(std::shared_ptr<IdeRuntime> runtime,
+                                           Task<bool> write_task,
+                                           std::string feedback_label) {
+  bool ok = false;
+  try {
+    ok = co_await std::move(write_task);
+  } catch (...) {
+    ok = false;
+  }
+  if (runtime) {
+    runtime->Workbench()->SetStatusMessage(
+        ok ? ("Copied " + feedback_label) : "Clipboard unavailable",
+        !ok
+    );
+  }
+}
+
+} // namespace detail_helpers
+
+/// Returns the local path for a `file://` URI, or the raw URI string otherwise.
+inline std::string DisplayPathForUri(std::string_view uri) {
+  if (const auto local = VfsRegistry::UriToLocalPath(uri)) {
+    return *local;
+  }
+  return std::string(uri);
+}
+
+/// Computes a workspace-relative path for `uri` when nested under the active workspace folder,
+/// falling back to `DisplayPathForUri(uri)` otherwise.
+inline std::string RelativePathForUri(const std::shared_ptr<IdeRuntime>& runtime, std::string_view uri) {
+  if (runtime) {
+    const WorkspaceSnapshot ws = runtime->Workspace()->Snapshot();
+    const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+    if (!ws.active_folder_uri.empty() && norm_uri.starts_with(ws.active_folder_uri)) {
+      std::string_view rel(norm_uri.data() + ws.active_folder_uri.size(),
+                           norm_uri.size() - ws.active_folder_uri.size());
+      while (!rel.empty() && rel.front() == '/') {
+        rel.remove_prefix(1);
+      }
+      if (!rel.empty()) {
+        return std::string(rel);
+      }
+    }
+  }
+  return DisplayPathForUri(uri);
+}
+
+/// Copies UTF-8 text to the system clipboard (sync on desktop/mobile, async TransferItem on Web)
+/// and posts subtle status feedback.
+inline void CopyTextWithFeedback(const std::shared_ptr<IdeRuntime>& runtime,
+                                 const std::shared_ptr<Clipboard>& clipboard,
+                                 std::string_view text,
+                                 std::string_view feedback_label) {
+  if (clipboard && clipboard->SupportsSynchronousText()) {
+    bool ok = false;
+    try {
+      ok = clipboard->WriteText(text);
+    } catch (...) {
+      ok = false;
+    }
+    if (runtime) {
+      runtime->Workbench()->SetStatusMessage(
+          ok ? ("Copied " + std::string(feedback_label)) : "Clipboard unavailable",
+          !ok
+      );
+    }
+    return;
+  }
+
+  if (clipboard && runtime) {
+    if (const auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+      try {
+        // Start WriteItemAsync directly inside the user action so Web preserves transient activation.
+        Task<bool> write_task = clipboard->WriteItemAsync(TransferItem{.text = std::string(text)});
+        scope->Launch(
+            detail_helpers::AwaitClipboardWriteAsync(runtime, std::move(write_task), std::string(feedback_label))
+        );
+        return;
+      } catch (...) {
+      }
+    }
+  }
+
+  if (runtime) {
+    runtime->Workbench()->SetStatusMessage("Clipboard unavailable", true);
+  }
+}
+
+/// Safely acquires the shared system Clipboard handle (returns nullptr in headless test contexts if unavailable).
+inline std::shared_ptr<Clipboard> TryUseClipboard() {
+  try {
+    return UseApplication().Clipboard();
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+/// Creates a `MenuItem` optionally decorated with a crisp 14dp Lucide icon when available.
+inline MenuItem MakeIdeMenuItem(std::string_view icon_id,
+                                std::string label,
+                                std::function<void()> on_click,
+                                bool enabled = true) {
+  if (!icon_id.empty()) {
+    if (auto icon = ResolveIdeIcon(icon_id, 14.0F)) {
+      return MenuItem(std::move(*icon), std::move(label), std::move(on_click)).Enabled(enabled);
+    }
+  }
+  return MenuItem(std::move(label), std::move(on_click)).Enabled(enabled);
+}
+
+} // namespace huxerui::ide::ui

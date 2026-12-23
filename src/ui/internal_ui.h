@@ -1,0 +1,85 @@
+#pragma once
+
+/// @file
+/// @brief Internal UI component declarations for panel docking hosts, built-in editors, views, panels, and chrome.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <huxerui/ide/app.h>
+#include <huxerui/view.h>
+
+namespace huxerui::ide::ui {
+
+// -- Panel Docking Host Helpers --------------------------------------------
+
+/// Returns panels effectively assigned to zone (accounting for user zone overrides).
+std::vector<PanelRegistration> PanelsForEffectiveZone(
+    const std::shared_ptr<IdeRuntime>& runtime,
+    PanelZone zone
+);
+
+/// Lazily mounts the active panel's View only when is_visible is true and panel_id is non-empty.
+/// When collapsed, returns an empty View without invoking the panel's factory.
+View LazyPanelSlot(std::shared_ptr<IdeRuntime> runtime, std::string panel_id, bool is_visible);
+
+/// Renders the thin activity icon rail for Left or Right docking zones.
+/// Returns an empty View (0 px) when no panels are registered in that zone.
+View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone);
+
+/// Renders a docked panel host container (header, tab switcher, close button, lazy content) for zone.
+/// Returns an empty View (0 px) when the zone is hidden or has no registered panels.
+View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone);
+
+/// Renders the drawer body for Compact/Medium viewports displaying all side panels.
+View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime);
+
+// -- Refined Micro-Icon Controls -------------------------------------------
+
+/// Descriptor for one icon option inside `IdeIconSegmentGroup`.
+struct IconSegmentOption {
+  std::string icon_id;
+  std::string tooltip;
+  std::string key;
+};
+
+/// Sleek 24x22dp rounded icon toggle button (used for Align, Collapse, Case/Word/Regex, Tree/List).
+View IdeIconToggle(std::string icon_id,
+                   bool active,
+                   std::string tooltip,
+                   std::function<void()> on_click,
+                   float icon_size_dp = 14.0F);
+
+/// Compact recessed pill segment group of pure icon toggles (replaces wide text SegmentedButtons).
+View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
+                         std::size_t active_index,
+                         std::function<void(std::size_t)> on_select,
+                         float icon_size_dp = 14.0F);
+
+// -- Editor, Platform Chrome, and Built-in M1 Modules ----------------------
+
+/// Renders the primary code editor surface for uri (`HuxerUI::CodeEditor` + SweetLine when enabled,
+/// falling back to a plain multiline TextField otherwise).
+View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+
+/// Renders the desktop window MenuBar bound to CommandRegistry.
+View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime);
+
+/// Renders the Compact mobile keyboard symbol accessory bar (`AvoidKeyboard` + `PreventFocusChange`).
+View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime);
+
+/// Registers built-in M1 panels (Explorer, Search, Git, Terminal) and document views (Markdown, Diff).
+void RegisterBuiltinM1Modules(IdeRuntime& runtime);
+
+/// Built-in panel and document view factories invoked by RegisterBuiltinM1Modules().
+View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime);
+View SearchPanelView(std::shared_ptr<IdeRuntime> runtime);
+View GitPanelView(std::shared_ptr<IdeRuntime> runtime);
+View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime);
+View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);
+View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+
+} // namespace huxerui::ide::ui
