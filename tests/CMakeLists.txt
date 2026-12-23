@@ -1,5 +1,7 @@
 if (NOT TARGET HuxerUI::testing)
-    if (HUXERUI_HOME)
+    if (HUXERUI_HOME AND EXISTS "${HUXERUI_HOME}/CMakeLists.txt")
+        message(FATAL_ERROR "Lib-IDE tests require HUXERUI_BUILD_TESTING_LIBRARY=ON when building against HuxerUI source")
+    elseif (HUXERUI_HOME)
         find_package(HuxerUI CONFIG REQUIRED COMPONENTS static testing
                 PATHS "${HUXERUI_HOME}"
                 NO_DEFAULT_PATH

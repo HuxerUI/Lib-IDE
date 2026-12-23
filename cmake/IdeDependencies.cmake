@@ -51,7 +51,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::Icons
                 PATH_VAR HUXERUI_IDE_ICONS_PATH
                 URL "https://github.com/HuxerUI/Lib-Icons.git"
-                COMMIT "ff4b0f2ff9f82b390caa6bd245e9b042dd2755c4"
+                COMMIT "a2fab7fc0cb7c9ada19758a66c3697f508a2e6af"
         )
     endif ()
 
@@ -63,7 +63,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::CodeEditor
                 PATH_VAR HUXERUI_IDE_CODEEDITOR_PATH
                 URL "https://github.com/HuxerUI/Lib-CodeEditor.git"
-                COMMIT "ba1b621e4e73b98bd7d72c38494907e40c9d8a6d"
+                COMMIT "4139116e3ffff322ca32f5e9d9d017f83c0db9bd"
         )
     endif ()
 
@@ -72,7 +72,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::Markdown
                 PATH_VAR HUXERUI_IDE_MARKDOWN_PATH
                 URL "https://github.com/HuxerUI/Lib-Markdown.git"
-                COMMIT "6c015783c5037db6b812d6bb34e58a6af6ce7c53"
+                COMMIT "f1984ad166b187d7c4911860d3dfb51413afd703"
         )
     endif ()
 
@@ -81,7 +81,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::Terminal
                 PATH_VAR HUXERUI_IDE_TERMINAL_PATH
                 URL "https://github.com/HuxerUI/Lib-Terminal.git"
-                COMMIT "b9268de09cc028a4110dfe8b90c1bce96dd5b0b2"
+                COMMIT "62d7b944f7f912f775e0737e901b65f50a33131a"
         )
     endif ()
 
@@ -90,7 +90,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::Git
                 PATH_VAR HUXERUI_IDE_GIT_PATH
                 URL "https://github.com/HuxerUI/Lib-Git.git"
-                COMMIT "dd3ca198aed1a92745c9685c36e986510a824f96"
+                COMMIT "47fc61e940149d04d41deff3f2d6fc1181953948"
         )
     endif ()
 
@@ -99,7 +99,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::SQLite
                 PATH_VAR HUXERUI_IDE_SQLITE_PATH
                 URL "https://github.com/HuxerUI/Lib-SQLite.git"
-                COMMIT "7d422db802b73f0bb5c66ff406ec88456d9ecf85"
+                COMMIT "71110ba92181cc20f25e273ed8ef0487c28f706a"
         )
     endif ()
 
@@ -108,7 +108,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::DataTable
                 PATH_VAR HUXERUI_IDE_DATATABLE_PATH
                 URL "https://github.com/HuxerUI/Lib-DataTable.git"
-                COMMIT "95a853dc4adc46b7b4befe2e0356e6edf3a0f7c5"
+                COMMIT "3b3ce8959e82283dc07f4293a68592fc15180f95"
         )
     endif ()
 
@@ -117,7 +117,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
                 TARGET HuxerUI::PluginKit
                 PATH_VAR HUXERUI_IDE_PLUGINKIT_PATH
                 URL "https://github.com/HuxerUI/Lib-PluginKit.git"
-                COMMIT "b1cc638c16303816642daac7d23b5eb187995c42"
+                COMMIT "911eb38982e770d63ceb13c42acaeadcb876cf05"
         )
     endif ()
 endfunction()

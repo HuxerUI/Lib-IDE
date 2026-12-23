@@ -10,6 +10,14 @@ endif ()
 
 project(ide VERSION 0.1.0 LANGUAGES NONE)
 
+# Top-level unit & windowless UI tests (never pulled into downstream app builds).
+# Declare before HuxerUIProject.cmake so local HuxerUI source checkouts enable HUXERUI_BUILD_TESTING_LIBRARY.
+set(_huxerui_ide_tests_default OFF)
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
+    set(_huxerui_ide_tests_default ON)
+endif ()
+option(HUXERUI_IDE_BUILD_TESTS "Build Lib-IDE unit and windowless UI tests" ${_huxerui_ide_tests_default})
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/IdeDependencies.cmake")
 
@@ -179,12 +187,6 @@ target_link_libraries(huxerui_ide PRIVATE
 
 huxerui_ide_register_third_party_libraries(huxerui_ide)
 
-# Top-level unit & windowless UI tests (never pulled into downstream app builds).
-set(_huxerui_ide_tests_default OFF)
-if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
-    set(_huxerui_ide_tests_default ON)
-endif ()
-option(HUXERUI_IDE_BUILD_TESTS "Build Lib-IDE unit and windowless UI tests" ${_huxerui_ide_tests_default})
 if (HUXERUI_IDE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
