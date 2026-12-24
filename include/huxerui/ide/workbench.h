@@ -264,15 +264,7 @@ public:
       DocumentViewMode fallback = DocumentViewMode::Source
   ) const;
 
-  // -- Theme, Overlays, Mobile Sheets, Cursor & Status ---------------------
-
-  /// @brief Reports whether the dark IDE theme is currently active.
-  /// @return `true` for dark theme, `false` for light theme.
-  bool IsDarkTheme() const;
-
-  /// @brief Switches between the dark and light IDE workbench themes.
-  /// @param dark `true` to enable dark theme, `false` for light theme.
-  void SetDarkTheme(bool dark);
+  // -- Overlays, Mobile Sheets, Cursor & Status ----------------------------
 
   /// @brief Reports whether the Quick Open file palette overlay is open.
   /// @return `true` when Quick Open is visible.
@@ -451,8 +443,6 @@ public:
   /// @brief Observable visibility of the Command Palette overlay (`Cmd+Shift+P` / `Ctrl+Shift+P`).
   State<bool> ObservableCommandPaletteVisible() const;
 
-  /// @brief Observable theme brightness flag (`true` = dark IDE theme, `false` = light IDE theme).
-  State<bool> ObservableDarkTheme() const;
   /// @brief Observable active editor cursor coordinate rendered in the status bar.
   State<TextPosition> ObservableActiveCursor() const;
   /// @brief Observable transient status bar message text.

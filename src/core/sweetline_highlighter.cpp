@@ -7,9 +7,11 @@
 #include <cctype>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -48,6 +50,36 @@ void RegisterEngineStyles(sl::Engine& engine) {
   bind("annotation", ce::EditorStyle::Annotation);
   bind("lifetime", ce::EditorStyle::Annotation);
   bind("url", ce::EditorStyle::Url);
+}
+
+// SweetLine links statically against libonig whose file-local StaticInitializer in sweetline/src/global.cpp
+// can be stripped by static archive linkers. Serializing grammar compilation through a process-wide cache
+// guarantees Oniguruma's one-time encoding/callout initialization completes safely on a single thread before
+// any concurrent DiffEditor/CodeEditor workers run, while reusing compiled immutable sl::Syntax across panes.
+struct SharedSyntaxCache {
+  std::mutex mutex;
+  std::unique_ptr<sl::Engine> engine;
+  std::unordered_map<std::string, sl::SharedPtr<const sl::Syntax>> compiled;
+};
+
+sl::SharedPtr<const sl::Syntax> CompileOrReuseSyntax(const std::string& syntax_json) {
+  static auto* cache = new SharedSyntaxCache();
+  std::lock_guard<std::mutex> lock(cache->mutex);
+  if (auto it = cache->compiled.find(syntax_json); it != cache->compiled.end()) {
+    return it->second;
+  }
+  if (!cache->engine) {
+    cache->engine = std::make_unique<sl::Engine>();
+    RegisterEngineStyles(*cache->engine);
+  }
+  sl::SharedPtr<const sl::Syntax> compiled;
+  try {
+    compiled = cache->engine->compileJson(syntax_json);
+  } catch (...) {
+    compiled.reset();
+  }
+  cache->compiled.emplace(syntax_json, compiled);
+  return compiled;
 }
 
 std::uint32_t CountLineBreaks(std::string_view text) {
@@ -303,7 +335,7 @@ std::vector<ce::FoldRegion> ExtractFoldRegions(const sl::IndentGuideResult& guid
 struct IdeSweetLineDecorationProvider::Analysis final {
   std::string syntax_json;
   Options options;
-  std::unique_ptr<sl::Engine> engine;
+  bool syntax_attempted = false;
   sl::SharedPtr<const sl::Syntax> syntax;
   std::shared_ptr<SnapshotLineSource> source;
   sl::UniquePtr<sl::Analyzer> analyzer;
@@ -336,15 +368,9 @@ struct IdeSweetLineDecorationProvider::Analysis final {
       return false;
     };
 
-    if (!engine) {
-      auto next = std::make_unique<sl::Engine>();
-      RegisterEngineStyles(*next);
-      try {
-        syntax = next->compileJson(syntax_json);
-      } catch (...) {
-        syntax.reset();
-      }
-      engine = std::move(next);
+    if (!syntax_attempted) {
+      syntax_attempted = true;
+      syntax = CompileOrReuseSyntax(syntax_json);
     }
     if (!syntax || is_cancelled()) {
       return;
@@ -380,7 +406,7 @@ struct IdeSweetLineDecorationProvider::Analysis final {
         config.approximate_lookback = 64;
         config.enable_indent_guides = true;
         config.enable_bracket_pairs = true;
-        analyzer = engine->createAnalyzer(syntax, source, config);
+        analyzer = std::make_unique<sl::Analyzer>(syntax, source, config);
       }
       document_generation = context.document_generation;
       revision = context.text_revision;

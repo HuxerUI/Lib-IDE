@@ -10,15 +10,6 @@
 namespace huxerui::ide::ui {
 namespace {
 
-std::string UpperAscii(std::string_view input) {
-  std::string out;
-  out.reserve(input.size());
-  for (const char ch : input) {
-    out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
-  }
-  return out;
-}
-
 bool ZoneAllowed(const PanelDescriptor& desc, PanelZone target) {
   if (desc.allowed_zones.empty()) {
     return true;
@@ -55,6 +46,45 @@ std::vector<MenuEntry> BuildPanelPositionMenu(const std::shared_ptr<WorkbenchCon
   return entries;
 }
 
+View BuildInsetAccentRailTile(View icon_view,
+                              float rail_w,
+                              PanelZone zone,
+                              bool selected,
+                              bool is_hover,
+                              bool dark,
+                              const ThemeSpec& theme,
+                              const IdePalette& pal) {
+  // Modern Classic IDE Activity Bar: subtle rounded tile with inset 3x16dp accent pill + dead-center icon.
+  const float tile_w = std::min(36.0F, std::max(28.0F, rail_w - 10.0F));
+  const Color tile_bg = selected ? WithAlpha(theme.colors.on_surface, dark ? 0.085F : 0.065F)
+                                 : (is_hover ? pal.hover_bg : Color::Transparent());
+  const HorizontalAlignment pill_side =
+      (zone == PanelZone::Right) ? HorizontalAlignment::End : HorizontalAlignment::Start;
+
+  View pill_layer = selected
+      ? View(Stack {
+          Column {}.With(
+              Frame{.width = 3.0F, .height = 16.0F},
+              Background{theme.colors.primary},
+              CornerRadius(1.5F)
+          ),
+        }.With(Align(pill_side, VerticalAlignment::Center)))
+      : View{};
+  View icon_layer = Stack {
+    std::move(icon_view),
+  }.With(Align(HorizontalAlignment::Center, VerticalAlignment::Center));
+
+  return Stack {
+    std::move(icon_layer),
+    std::move(pill_layer),
+  }.With(
+      Frame{.width = tile_w, .height = 34.0F},
+      Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch),
+      Background{tile_bg},
+      CornerRadius(6.0F)
+  );
+}
+
 [[huxerui::composable]]
 View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
                       PanelRegistration reg,
@@ -62,43 +92,65 @@ View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
                       bool selected,
                       std::size_t badge_count) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto icon = ResolveIdeIcon(reg.descriptor.icon_id, 17.0F);
-  const Color tint = (selected || static_cast<bool>(hovered))
-                         ? theme.colors.on_surface
-                         : theme.colors.on_surface_variant;
+  const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
+  const float rail_w = std::max(38.0F, wb_style.activity_rail_width);
+
+  Color tint = (selected || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant;
+  if (wb_style.rail_chrome == IdeRailChrome::MaterialPill && selected) {
+    tint = theme.colors.on_secondary_container;
+  }
 
   View icon_core =
       icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 17.0F, .height = 17.0F}))
            : View(Text(reg.descriptor.title.substr(0, 2))
                       .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold), .foreground = tint}));
 
-  // Neutral Elevated Silent Card (JetBrains New UI / macOS style): pure white/charcoal lift, zero blue chrome noise.
-  const Color pill_bg = selected
-                            ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
-                            : (static_cast<bool>(hovered)
-                                   ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.055F))
-                                   : Color::Transparent());
-  const Color pill_border =
-      selected ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
-
-  View pill = Row { std::move(icon_core) }.With(
-      Frame{.width = 32.0F, .height = 32.0F},
-      MainAlign(MainAxisAlignment::Center),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{pill_bg},
-      Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
-      CornerRadius(8.0F)
-  );
-  if (selected) {
-    pill = std::move(pill).With(Shadow{
-        .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
-        .offset = {0.0F, 1.0F},
-        .blur_radius = dark ? 4.0F : 3.0F,
-    });
+  View tile_body;
+  if (wb_style.rail_chrome == IdeRailChrome::MaterialPill) {
+    // True Material 3 NavigationRail indicator: compact 36x26dp stadium capsule centered inside the rail.
+    // Note: store as View so the outer Row does not invoke Row(Row&&) move-elision!
+    const Color pill_bg =
+        selected ? theme.colors.secondary_container
+                 : (is_hover ? WithAlpha(theme.colors.on_surface, dark ? 0.08F : 0.06F) : Color::Transparent());
+    View pill = Row { std::move(icon_core) }.With(
+        Frame{.width = 36.0F, .height = 26.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        CornerRadius(13.0F)
+    );
+    tile_body = Row { std::move(pill) }.With(MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center));
+  } else if (wb_style.rail_chrome == IdeRailChrome::EdgeAccentBar) {
+    tile_body = Row {
+      BuildInsetAccentRailTile(std::move(icon_core), rail_w, zone, selected, is_hover, dark, theme, pal),
+    }.With(MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center));
+  } else {
+    // Studio / Floating Islands Neutral Elevated Silent Card.
+    const Color pill_bg = selected ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
+    const Color pill_border = selected ? pal.hairline : Color::Transparent();
+    View pill = Row { std::move(icon_core) }.With(
+        Frame{.width = 32.0F, .height = 32.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+        CornerRadius(8.0F)
+    );
+    if (selected) {
+      pill = std::move(pill).With(Shadow{
+          .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
+          .offset = {0.0F, 1.0F},
+          .blur_radius = dark ? 4.0F : 3.0F,
+      });
+    }
+    tile_body = Row { std::move(pill) }.With(MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center));
   }
 
   View badge_overlay;
@@ -117,18 +169,13 @@ View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
     );
   }
 
-  // Symmetric 48x38 tile with 8dp horizontal breathing margin around the centered 32x32 neutral elevated card.
   View tile = Stack {
-    Row {
-      std::move(pill),
-    }.With(
-        MainAlign(MainAxisAlignment::Center),
-        CrossAlign(CrossAxisAlignment::Center)
-    ),
+    std::move(tile_body),
     std::move(badge_overlay),
   }.With(
-      Frame{.width = 48.0F, .height = 38.0F},
+      Frame{.width = rail_w, .height = 38.0F},
       Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch),
+      Indication{},
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(reg.descriptor.title)
   );
@@ -150,48 +197,65 @@ View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
 [[huxerui::composable]]
 View ActivityRailSettingsItem(std::shared_ptr<IdeRuntime> runtime, bool selected) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto settings_icon = ResolveIdeIcon("settings", 16.5F);
   if (!settings_icon) {
     return View{};
   }
 
-  const Color tint = (selected || static_cast<bool>(hovered))
-                         ? theme.colors.on_surface
-                         : theme.colors.on_surface_variant;
-  const Color pill_bg = selected
-                            ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
-                            : (static_cast<bool>(hovered)
-                                   ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.055F))
-                                   : Color::Transparent());
-  const Color pill_border =
-      selected ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
+  const bool is_hover = static_cast<bool>(hovered);
+  Color tint = (selected || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant;
+  if (wb_style.rail_chrome == IdeRailChrome::MaterialPill && selected) {
+    tint = theme.colors.on_secondary_container;
+  }
+  const float rail_w = std::max(38.0F, wb_style.activity_rail_width);
+  View icon_view = Image(*settings_icon).Tint(tint).With(Frame{.width = 16.5F, .height = 16.5F});
 
-  View pill = Row {
-    Image(*settings_icon).Tint(tint).With(Frame{.width = 16.5F, .height = 16.5F}),
-  }.With(
-      Frame{.width = 32.0F, .height = 32.0F},
-      MainAlign(MainAxisAlignment::Center),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{pill_bg},
-      Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
-      CornerRadius(8.0F)
-  );
-  if (selected) {
-    pill = std::move(pill).With(Shadow{
-        .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
-        .offset = {0.0F, 1.0F},
-        .blur_radius = dark ? 4.0F : 3.0F,
-    });
+  View inner;
+  if (wb_style.rail_chrome == IdeRailChrome::MaterialPill) {
+    const Color pill_bg =
+        selected ? theme.colors.secondary_container
+                 : (is_hover ? WithAlpha(theme.colors.on_surface, dark ? 0.08F : 0.06F) : Color::Transparent());
+    inner = Row { std::move(icon_view) }.With(
+        Frame{.width = 36.0F, .height = 26.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        CornerRadius(13.0F)
+    );
+  } else if (wb_style.rail_chrome == IdeRailChrome::EdgeAccentBar) {
+    inner = BuildInsetAccentRailTile(std::move(icon_view), rail_w, PanelZone::Left, selected, is_hover, dark, theme, pal);
+  } else {
+    const Color pill_bg = selected ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
+    const Color pill_border = selected ? pal.hairline : Color::Transparent();
+    View pill = Row { std::move(icon_view) }.With(
+        Frame{.width = 32.0F, .height = 32.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+        CornerRadius(8.0F)
+    );
+    if (selected) {
+      pill = std::move(pill).With(Shadow{
+          .color = dark ? Color::Rgb(0, 0, 0, 0.34F) : Color::Rgb(15, 23, 42, 0.08F),
+          .offset = {0.0F, 1.0F},
+          .blur_radius = dark ? 4.0F : 3.0F,
+      });
+    }
+    inner = std::move(pill);
   }
 
   return Row {
-    std::move(pill),
+    std::move(inner),
   }.With(
-      Frame{.width = 48.0F, .height = 38.0F},
+      Frame{.width = rail_w, .height = 38.0F},
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
+      Indication{},
       PointerCursor(PointerCursorKind::Hand),
       Tooltip("Settings")
   )
@@ -208,28 +272,99 @@ View ActivityRailSettingsItem(std::shared_ptr<IdeRuntime> runtime, bool selected
 [[huxerui::composable]]
 View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration reg, bool is_active) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
-  const Color text_color = is_active
-                               ? theme.colors.on_surface
-                               : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
 
-  return Column {
-    Row {
-      Text(UpperAscii(reg.descriptor.title))
-          .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold), .foreground = text_color})
+  View tab_view;
+  if (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator) {
+    const Color fg = is_active ? theme.colors.primary : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant);
+    const Color bg = is_hover ? WithAlpha(theme.colors.primary, dark ? 0.10F : 0.07F) : Color::Transparent();
+    tab_view = Column {
+      Row {
+        Text(reg.descriptor.title)
+            .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
+                             .foreground = fg})
+            .LineLimit(1),
+      }.With(
+          Grow(),
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          CrossAlign(CrossAxisAlignment::Center)
+      ),
+      Stack {
+        Column {}.With(
+            Frame{.height = 2.5F},
+            Background{is_active ? theme.colors.primary : Color::Transparent()},
+            CornerRadius(1.25F)
+        ),
+      }.With(
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          Align(HorizontalAlignment::Stretch, VerticalAlignment::Center)
+      ),
+    }.With(
+        Frame{.height = 30.0F},
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background{bg},
+        CornerRadius(4.0F),
+        PointerCursor(PointerCursorKind::Hand)
+    );
+  } else if (wb_style.tab_chrome == IdeTabChrome::AttachedTopAccent) {
+    const Color fg = (is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant;
+    tab_view = Column {
+      Row {
+        Text(reg.descriptor.title)
+            .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::SemiBold : FontWeight::Regular),
+                             .foreground = fg})
+            .LineLimit(1),
+      }.With(
+          Grow(),
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          CrossAlign(CrossAxisAlignment::Center)
+      ),
+      Column {}.With(
+          Frame{.height = 2.0F},
+          Background{is_active ? theme.colors.primary : Color::Transparent()}
+      ),
+    }.With(
+        Frame{.height = 30.0F},
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background{is_hover && !is_active ? pal.hover_bg : Color::Transparent()},
+        PointerCursor(PointerCursorKind::Hand)
+    );
+  } else {
+    const Color text_color = is_active ? theme.colors.on_surface
+                                       : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant);
+    const Color pill_bg = is_active ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
+    const Color pill_border = is_active ? pal.hairline : Color::Transparent();
+    View pill = Row {
+      Text(reg.descriptor.title)
+          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::SemiBold : FontWeight::Medium),
+                           .foreground = text_color})
           .LineLimit(1),
-    }.With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)),
-    Column {}.With(
-        Frame{.height = 2.0F},
-        Background{is_active ? theme.colors.primary : Color::Transparent()}
-    ),
-  }.With(
-      Frame{.height = 30.0F},
-      CrossAlign(CrossAxisAlignment::Stretch),
-      PointerCursor(PointerCursorKind::Hand)
-  )
+    }.With(
+        Frame{.height = 24.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        Border{.color = pill_border, .width = is_active ? 1.0F : 0.0F},
+        CornerRadius(6.0F),
+        PointerCursor(PointerCursorKind::Hand)
+    );
+    if (is_active) {
+      pill = std::move(pill).With(Shadow{
+          .color = dark ? Color::Rgb(0, 0, 0, 0.24F) : Color::Rgb(15, 23, 42, 0.06F),
+          .offset = {0.0F, 1.0F},
+          .blur_radius = 2.0F,
+      });
+    }
+    tab_view = std::move(pill);
+  }
+
+  return std::move(tab_view)
       .OnClick([wb, id] { wb->ShowPanel(id, false); })
       .On<ViewEvents::ContextMenuRequested>([menu, wb, reg](Point pt) {
         menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, PanelZone::Bottom));
@@ -300,8 +435,10 @@ View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const GitRepositorySummary git_status = runtime->Git()->ObservableStatus();
   const std::size_t git_dirty_count = git_status.is_repository ? git_status.changes.size() : 0U;
 
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const float rail_w = std::max(36.0F, wb_style.activity_rail_width);
 
   std::vector<View> items;
   items.reserve(panels.size() + 3);
@@ -319,13 +456,15 @@ View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   }
 
   View rail = Column(std::move(items)).With(
-      Frame{.width = 48.0F},
-      Padding(EdgeInsets::Symmetric(0.0F, 8.0F)),
+      Frame{.width = rail_w},
+      Padding(EdgeInsets::Symmetric(0.0F, 4.0F)),
       Spacing(4.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{pal.rail_bg}
   );
-
+  if (!wb_style.show_chrome_dividers) {
+    return rail;
+  }
   if (zone == PanelZone::Right) {
     return Row {
       Divider(Axis::Vertical),
@@ -374,8 +513,9 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   active_id = active_reg->descriptor.id;
   const PanelRegistration active_copy = *active_reg;
 
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto more_anchor = UseViewHandle();
   const auto more_icon = ResolveIdeIcon("ellipsis", 14.0F);
@@ -420,24 +560,25 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
     for (const auto& reg : panels) {
       tabs.push_back(BottomPanelTab(wb, reg, reg.descriptor.id == active_id).Key("tab-" + reg.descriptor.id));
     }
-    header_left = Row(std::move(tabs)).With(Spacing(6.0F), Grow(), CrossAlign(CrossAxisAlignment::Center));
+    header_left = Row(std::move(tabs)).With(Spacing(4.0F), Grow(), CrossAlign(CrossAxisAlignment::Center));
   } else {
-    header_left = Text(UpperAscii(active_copy.descriptor.title))
-                      .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                                       .foreground = theme.colors.on_surface_variant})
+    header_left = Text(active_copy.descriptor.title)
+                      .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                                       .foreground = theme.colors.on_surface})
                       .LineLimit(1)
                       .With(Grow());
   }
 
-  return Column {
+  // Panel surface adapts cleanly between classic flat (radius 0) and Floating Islands (radius > 0).
+  View panel = Column {
     Row {
       std::move(header_left),
       std::move(max_btn),
       std::move(more_btn),
       std::move(close_btn),
     }.With(
-        Frame{.height = is_bottom ? 30.0F : 32.0F},
-        Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 12.0F}),
+        Frame{.height = is_bottom ? 34.0F : 36.0F},
+        Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
         Spacing(2.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.sidebar_bg}
@@ -449,9 +590,24 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
       LazyPanelSlot(runtime, active_id, true).Key("panel-content-" + active_id),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
   }.With(
+      Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.sidebar_bg}
   );
+
+  if (wb_style.panel_corner_radius > 0.0F) {
+    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
+      panel = std::move(panel).With(Border{.color = pal.hairline, .width = 1.0F});
+    }
+    panel = std::move(panel).With(
+        CornerRadius(wb_style.panel_corner_radius),
+        ClipChildren()
+    );
+  }
+  if (wb_style.panel_shadow.has_value()) {
+    panel = std::move(panel).With(*wb_style.panel_shadow);
+  }
+  return panel;
 }
 
 [[huxerui::composable]]
@@ -466,7 +622,7 @@ View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto all_panels = runtime->Panels()->AllPanels();
   std::string active_id = static_cast<std::string>(wb->ObservableActiveLeftPanel());
   if (active_id.empty() && !all_panels.empty()) {

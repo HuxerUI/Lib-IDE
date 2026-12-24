@@ -36,6 +36,7 @@
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/theme.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/ui_contracts.h>
 #include <huxerui/ide/vfs.h>

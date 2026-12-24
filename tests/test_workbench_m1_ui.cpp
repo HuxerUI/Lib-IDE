@@ -51,7 +51,11 @@ private:
 };
 
 View TestM1App() {
-  return IdeWorkbench();
+  const auto runtime = UseService<IdeRuntime>();
+  if (auto def = runtime->Themes()->BuildActiveThemeDefinition()) {
+    return Theme(std::move(*def), IdeWorkbench(runtime));
+  }
+  return IdeWorkbench(runtime);
 }
 
 void WriteTextFile(const std::filesystem::path& path, const std::string& content) {
@@ -95,11 +99,43 @@ int main() {
               Install(IdeOptions{
                   .app_name = "NibM1Test",
                   .url_scheme = "nib",
-                  .dark_theme_default = true,
+                  .default_theme_id = "studio.dark",
                   .enable_builtin_panels = true,
                   .storage_directory_override = File((temp_dir / "storage").string()),
                   .modules = {[&](IdeRuntime& rt) {
                     runtime = rt.shared_from_this();
+                    rt.Themes()->RegisterTheme(
+                        IdeThemeDescriptor{
+                            .id = "studio.light",
+                            .label = "Studio Light",
+                            .family = "Studio",
+                            .brightness = ThemeBrightness::Light,
+                            .paired_theme_id = "studio.dark",
+                            .default_syntax_theme = "geist",
+                        },
+                        [] { return BuildStudioThemeDefinition(false); }
+                    );
+                    rt.Themes()->RegisterTheme(
+                        IdeThemeDescriptor{
+                            .id = "studio.dark",
+                            .label = "Studio Dark",
+                            .family = "Studio",
+                            .brightness = ThemeBrightness::Dark,
+                            .paired_theme_id = "studio.light",
+                            .default_syntax_theme = "geist",
+                        },
+                        [] { return BuildStudioThemeDefinition(true); }
+                    );
+                    rt.Themes()->RegisterTheme(
+                        IdeThemeDescriptor{
+                            .id = "material.light",
+                            .label = "Material Light",
+                            .family = "Material",
+                            .brightness = ThemeBrightness::Light,
+                            .default_syntax_theme = "geist",
+                        },
+                        [] { return MaterialThemeDefinition(); }
+                    );
                   }},
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
@@ -151,6 +187,12 @@ int main() {
       const auto file_row = ui.Find(testing::UiSelector::Text("alpha.cpp")).One();
       EXPECT(dir_row.bounds.y < file_row.bounds.y);
     }
+    // Explorer SDK TreeView expands folders on single click and reveals nested children.
+    ui.Find(testing::UiSelector::Text("z_folder")).Tap();
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("nested.h")).Exists(); }));
+    ui.Find(testing::UiSelector::Text("z_folder")).Tap();
+    ui.Pump();
+    EXPECT(!ui.Find(testing::UiSelector::Text("nested.h")).Exists());
     EXPECT(runtime->Commands()->ContextSnapshot().IsTruthy("hasWorkspace"));
     EXPECT(runtime->Paths()->Search("alpha").size() == 1);
 
@@ -165,12 +207,25 @@ int main() {
     EXPECT(runtime->Paths()->Search("beta").size() == 1);
   }
 
-  // 4. Open Search panel -> renders workspace search input and icon toggles.
+  // 4. Open Search panel -> renders workspace search input, icon toggles, and SDK TreeView results.
   runtime->Workbench()->ShowPanel("ide.search", false);
   ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Key("search-query-input")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-case")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-word")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("search-toggle-regex")).Exists());
+  auto search_box = ui.Find(testing::UiSelector::Key("search-query-input"));
+  search_box.Tap();
+  search_box.EnterText("beta");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("beta.cpp")).Exists(); }));
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("1 results in 1 files")).Exists(); }));
+  // Clicking the file node in Search TreeView collapses and re-expands its match lines.
+  ui.Find(testing::UiSelector::Text("beta.cpp")).Tap();
+  ui.Pump();
+  EXPECT(!ui.Find(testing::UiSelector::Text("int beta() { return 2; }")).Exists());
+  ui.Find(testing::UiSelector::Text("beta.cpp")).Tap();
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("int beta() { return 2; }")).Exists());
 
   // 5. Create a Markdown draft -> automatically matches Markdown split preview with icon view controls
   //    and sets `hasActiveDocument` via DocumentEventBus automatically.
@@ -227,6 +282,16 @@ int main() {
       .default_value = true,
       .plugin_id = "clice",
   });
+  // Verify modern editor defaults: auto syntax theme (follows active Color Theme), 1.48 line height, quiet brackets.
+  EXPECT(runtime->Settings()->GetString("editor.syntaxTheme") == "auto");
+  EXPECT(!runtime->Settings()->GetBool("editor.rainbowBrackets", true));
+  EXPECT(std::abs(runtime->Settings()->GetFloat("editor.lineHeight", 0.0) - 1.48) < 1e-4);
+  EXPECT(runtime->Settings()->Set("editor.syntaxTheme", SettingValue{std::string("geist")}));
+  EXPECT(runtime->Settings()->Set("editor.syntaxTheme", SettingValue{std::string("github")}));
+  EXPECT(runtime->Settings()->Set("editor.syntaxTheme", SettingValue{std::string("everforest")}));
+  EXPECT(runtime->Settings()->Reset("editor.syntaxTheme"));
+  EXPECT(runtime->Settings()->GetString("editor.syntaxTheme") == "auto");
+
   (void)runtime->Settings()->Set("editor.lineNumbers", SettingValue{false});
   (void)runtime->Commands()->Execute("ide.view.settings");
   ui.Pump();
@@ -252,6 +317,14 @@ int main() {
   EXPECT(ui.Find(testing::UiSelector::Text("Diff Viewer")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Text("Extensions")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Text("Plugin · clice")).Exists());
+  // Settings SDK TreeView filters by selected category without collapsing it on single click.
+  ui.Find(testing::UiSelector::Text("Extensions")).Tap();
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Inlay Type Hints")).Exists());
+  EXPECT(!ui.Find(testing::UiSelector::Text("Word Wrap")).Exists());
+  ui.Find(testing::UiSelector::Text("All Settings")).Tap();
+  ui.Pump();
+  EXPECT(ui.Find(testing::UiSelector::Text("Word Wrap")).Exists());
   EXPECT(runtime->Documents()->Close("settings://preferences"));
   ui.Pump();
   EXPECT(!ui.Find(testing::UiSelector::Key("settings-view")).Exists());
@@ -260,7 +333,7 @@ int main() {
   EXPECT(runtime->Panels()->Find("ide.output").has_value());
   runtime->Workbench()->ShowPanel("ide.output", false);
   ui.Pump();
-  EXPECT(ui.Find(testing::UiSelector::Text("OUTPUT")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Output")).Exists());
   runtime->Workbench()->HideZone(PanelZone::Bottom);
 
   // 5e. Verify Git panel renders cleanly even in a non-git workspace, shows indeterminate initial scan spinner when busy,
@@ -318,6 +391,27 @@ int main() {
     }
     // Single-child directory compaction merges `nested/sub` into one tree folder node!
     EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("nested/sub")).Exists(); }));
+    EXPECT(ui.Find(testing::UiSelector::Text("file.cpp")).Exists());
+
+    // Regression: clicking a folder row in Git TreeView collapses and expands cleanly.
+    ui.Find(testing::UiSelector::Text("nested/sub")).Tap();
+    ui.Pump();
+    EXPECT(!ui.Find(testing::UiSelector::Text("file.cpp")).Exists());
+    ui.Find(testing::UiSelector::Text("nested/sub")).Tap();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("file.cpp")).Exists());
+
+    // Regression: clicking a file row in Git TreeView opens Side-by-Side DiffView (two concurrent
+    // SweetLine highlight workers) and survives live multi-theme switches without crashing.
+    ui.Find(testing::UiSelector::Text("file.cpp")).Tap();
+    EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists(); }));
+    ui.PumpAndSettle();
+    EXPECT(runtime->Themes()->SetActiveTheme("material.light"));
+    ui.PumpAndSettle();
+    EXPECT(runtime->Themes()->SetActiveTheme("studio.dark"));
+    ui.PumpAndSettle();
+    EXPECT(runtime->Documents()->Close("diff://git/nested/sub/file.cpp"));
+    ui.Pump();
   }
 
   // 6. Open a Diff view -> default Align is ON, renders pure icon mode/align/collapse toolbar cleanly.
@@ -376,9 +470,9 @@ int main() {
   EXPECT(ui.Find(testing::UiSelector::Text("Tab")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Text("Undo")).Exists());
 
-  // 9. Toggle Light theme on Compact viewport and verify no crash or throw.
-  runtime->Workbench()->SetDarkTheme(false);
-  EXPECT(!runtime->Workbench()->IsDarkTheme());
+  // 9. Switch theme on Compact viewport and verify no crash or throw.
+  EXPECT(runtime->Themes()->SetActiveTheme("studio.light"));
+  EXPECT(runtime->Themes()->ActiveThemeId() == "studio.light");
   ui.Pump();
   EXPECT(ui.Find(testing::UiSelector::Text("README.md")).Exists());
 

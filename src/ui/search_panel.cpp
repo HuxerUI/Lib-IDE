@@ -23,6 +23,20 @@ struct SearchPanelState final {
   std::atomic<std::uint64_t> generation{0};
   std::set<std::string, std::less<>> collapsed_uris;
   std::set<std::string, std::less<>> dismissed_uris;
+  std::string selected_key;
+};
+
+struct SearchTreeItem final {
+  bool is_file = false;
+  std::string key;
+  std::string uri;
+  std::string relative_path;
+  std::string label;
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::string preview_line;
+  std::size_t match_count = 0;
+  std::vector<std::shared_ptr<SearchTreeItem>> children;
 };
 
 std::string LowerAscii(std::string_view input) {
@@ -73,12 +87,10 @@ View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
                          std::string uri,
                          std::string relative_path,
                          std::size_t match_count,
-                         bool collapsed,
-                         std::function<void()> on_toggle_collapse,
                          std::function<void()> on_dismiss) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
   auto tasks = UseTaskScope();
@@ -86,13 +98,11 @@ View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
   const std::size_t slash = relative_path.rfind('/');
   const std::string fname = slash == std::string::npos ? relative_path : relative_path.substr(slash + 1);
   const std::string dir = slash == std::string::npos ? std::string{} : relative_path.substr(0, slash);
-  const auto chev = ResolveIdeIcon(collapsed ? "chevron_right" : "chevron_down", 12.0F);
   const auto icon = ResolveFileIcon(fname, false, false, 13.5F);
   const Color tint = ResolveFileIconTint(fname, false, pal, theme.colors);
   const auto close_icon = ResolveIdeIcon("close", 12.0F);
 
   return Row {
-    chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 12.0F, .height = 12.0F})) : View{},
     icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
     Text(fname)
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
@@ -114,15 +124,10 @@ View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
         .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
         .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(8.0F)),
   }.With(
-      Frame{.height = 25.0F},
-      Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(4.0F),
-      PointerCursor(PointerCursorKind::Hand)
+      Tooltip(relative_path)
   )
-      .OnClick(std::move(on_toggle_collapse))
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, uri, relative_path](Point pt) {
         std::vector<MenuEntry> entries;
         entries.push_back(MakeIdeMenuItem("file", "Open File", [runtime, tasks, uri] {
@@ -153,11 +158,9 @@ View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
                     std::string preview,
                     std::string needle,
                     bool case_sensitive,
-                    bool use_regex,
-                    std::function<void()> on_open) {
-  const auto hovered = UseState(false);
+                    bool use_regex) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
 
@@ -167,23 +170,16 @@ View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
     Text(std::to_string(line_zero_based + 1))
         .Align(TextAlign::Trailing)
         .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
-        .With(Frame{.min_width = 28.0F}),
+        .With(Frame{.min_width = 26.0F}),
     Text(rich_preview)
-        .Style(TextStyle{.font = Font::Monospace(11.5F),
-                         .foreground = static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant})
+        .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = theme.colors.on_surface_variant})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .With(Grow()),
   }.With(
-      Frame{.height = 23.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 18.0F}),
       Spacing(8.0F),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(4.0F),
-      PointerCursor(PointerCursorKind::Hand)
+      CrossAlign(CrossAxisAlignment::Center)
   )
-      .OnClick(std::move(on_open))
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, uri, preview](Point pt) {
         std::vector<MenuEntry> entries;
         entries.push_back(MakeIdeMenuItem("copy", "Copy Line", [runtime, clipboard, preview] {
@@ -193,13 +189,6 @@ View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
           CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
         }));
         menu.ShowAt(pt, std::move(entries));
-      })
-      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
-        if (ev.type == HoverEventType::Enter) {
-          hovered = true;
-        } else if (ev.type == HoverEventType::Leave) {
-          hovered = false;
-        }
       });
 }
 
@@ -208,7 +197,7 @@ View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
 [[huxerui::composable]]
 View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
   const auto dialog = UseDialog();
 
@@ -306,7 +295,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
     match_count += f.matches.size();
   }
 
-  std::vector<View> result_views;
+  std::vector<std::shared_ptr<SearchTreeItem>> tree_roots;
   const std::string active_pattern = query->text;
   const bool cs_flag = case_sensitive;
   const bool rx_flag = use_regex;
@@ -315,50 +304,29 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
     if (state->dismissed_uris.count(file_res.uri) > 0) {
       continue;
     }
-    const std::string uri = file_res.uri;
-    const bool collapsed = state->collapsed_uris.count(uri) > 0;
-    result_views.push_back(
-        SearchFileHeaderRow(
-            runtime,
-            uri,
-            file_res.relative_path,
-            file_res.matches.size(),
-            collapsed,
-            [state, ui_rev, uri] {
-              if (state->collapsed_uris.count(uri) > 0) {
-                state->collapsed_uris.erase(uri);
-              } else {
-                state->collapsed_uris.insert(uri);
-              }
-              ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
-            },
-            [state, ui_rev, uri] {
-              state->dismissed_uris.insert(uri);
-              ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
-            }
-        ).Key("sr-file-" + uri)
-    );
-    if (!collapsed) {
-      for (const auto& m : file_res.matches) {
-        const TextPosition pos{m.line, m.column};
-        result_views.push_back(
-            SearchMatchRow(
-                runtime,
-                uri,
-                m.line,
-                m.preview_line,
-                active_pattern,
-                cs_flag,
-                rx_flag,
-                [runtime, tasks, uri, pos] {
-                  tasks.Launch([runtime, uri, pos]() -> Task<void> {
-                    (void)co_await runtime->OpenFileAtPositionAsync(uri, pos);
-                  });
-                }
-            ).Key("sr-hit-" + uri + "-" + std::to_string(m.line) + "-" + std::to_string(m.column))
-        );
-      }
+    auto file_node = std::make_shared<SearchTreeItem>();
+    file_node->is_file = true;
+    file_node->key = "sr-file-" + file_res.uri;
+    file_node->uri = file_res.uri;
+    file_node->relative_path = file_res.relative_path;
+    file_node->label = file_res.relative_path.empty() ? file_res.uri : file_res.relative_path;
+    file_node->match_count = file_res.matches.size();
+    file_node->children.reserve(file_res.matches.size());
+
+    std::size_t hit_idx = 0;
+    for (const auto& m : file_res.matches) {
+      auto hit_node = std::make_shared<SearchTreeItem>();
+      hit_node->is_file = false;
+      hit_node->key = "sr-hit-" + file_res.uri + "-" + std::to_string(m.line) + "-" +
+                      std::to_string(m.column) + "-" + std::to_string(hit_idx++);
+      hit_node->uri = file_res.uri;
+      hit_node->line = m.line;
+      hit_node->column = m.column;
+      hit_node->preview_line = m.preview_line;
+      hit_node->label = "Line " + std::to_string(m.line + 1);
+      file_node->children.push_back(std::move(hit_node));
     }
+    tree_roots.push_back(std::move(file_node));
   }
 
   const auto chev_icon = ResolveIdeIcon(static_cast<bool>(show_replace) ? "chevron_down" : "chevron_right", 13.0F);
@@ -479,7 +447,8 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
               trigger_search(next.text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
                              static_cast<bool>(use_regex), include_val->text, exclude_val->text);
             })
-            .With(Grow()),
+            .With(Grow())
+            .Key("search-query-input"),
       }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
       std::move(replace_row),
       Row {
@@ -562,11 +531,86 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
           }),
     }.With(Padding(EdgeInsets::Symmetric(8.0F, 8.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
     Divider(),
-    ScrollView(Column(std::move(result_views))
-                   .With(Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
-                         Spacing(1.0F),
-                         CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Grow(), ScrollBar()),
+    TreeView<std::shared_ptr<SearchTreeItem>>(
+        std::move(tree_roots),
+        [runtime, state, ui_rev, active_pattern, cs_flag, rx_flag](const std::shared_ptr<SearchTreeItem>& item) {
+          if (item->is_file) {
+            const std::string uri = item->uri;
+            return SearchFileHeaderRow(
+                       runtime,
+                       uri,
+                       item->relative_path,
+                       item->match_count,
+                       [state, ui_rev, uri] {
+                         state->dismissed_uris.insert(uri);
+                         ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+                       }
+                   )
+                .Key(item->key);
+          }
+          return SearchMatchRow(
+                     runtime,
+                     item->uri,
+                     item->line,
+                     item->preview_line,
+                     active_pattern,
+                     cs_flag,
+                     rx_flag
+                 )
+              .Key(item->key);
+        },
+        [state](const std::shared_ptr<SearchTreeItem>& item) {
+          const bool expandable = item->is_file && !item->children.empty();
+          return TreeItemInfo{
+              .label = item->label,
+              .expandable = expandable,
+              .expanded = expandable && (state->collapsed_uris.count(item->uri) == 0),
+              .selected = (state->selected_key == item->key),
+          };
+        }
+    )
+        .Children([](const std::shared_ptr<SearchTreeItem>& item) { return item->children; })
+        .OnExpandedChanged([state, ui_rev](const std::shared_ptr<SearchTreeItem>& item, bool expanded) {
+          if (!item || !item->is_file) {
+            return;
+          }
+          if (expanded) {
+            state->collapsed_uris.erase(item->uri);
+          } else {
+            state->collapsed_uris.insert(item->uri);
+          }
+          ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+        })
+        .OnSelectionChanged([runtime, tasks, state, ui_rev](const std::shared_ptr<SearchTreeItem>& item, bool selected) {
+          if (!item || !selected) {
+            return;
+          }
+          state->selected_key = item->key;
+          ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
+          if (!item->is_file) {
+            const std::string uri = item->uri;
+            const TextPosition pos{item->line, item->column};
+            tasks.Launch([runtime, uri, pos]() -> Task<void> {
+              (void)co_await runtime->OpenFileAtPositionAsync(uri, pos);
+            });
+          }
+        })
+        .OnActivated([runtime, tasks](const std::shared_ptr<SearchTreeItem>& item) {
+          if (!item || item->is_file) {
+            return;
+          }
+          const std::string uri = item->uri;
+          const TextPosition pos{item->line, item->column};
+          tasks.Launch([runtime, uri, pos]() -> Task<void> {
+            (void)co_await runtime->OpenFileAtPositionAsync(uri, pos);
+          });
+        })
+        .ShowFocusIndicator(false)
+        .ShowIndentGuides(true)
+        .ExpandOnSingleClick(true)
+        .ItemExtent(24.0F)
+        .Label("Search Results")
+        .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 

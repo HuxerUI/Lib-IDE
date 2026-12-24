@@ -52,19 +52,24 @@ View SettingsToolbarButton(std::string label,
                            std::string tooltip,
                            std::function<void()> on_click) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
   const Color bg = active
-                       ? WithAlpha(theme.colors.primary, dark ? 0.20F : 0.11F)
-                       : (static_cast<bool>(hovered)
-                              ? pal.hover_bg
-                              : (dark ? Color::Rgb(34, 34, 42) : Color::White()));
+                       ? (is_m3 ? theme.colors.secondary_container
+                                : WithAlpha(theme.colors.primary, dark ? 0.20F : 0.11F))
+                       : (static_cast<bool>(hovered) ? pal.hover_bg : (is_m3 ? Color::Transparent() : pal.elevated_bg));
   const Color border_c = active
-                             ? WithAlpha(theme.colors.primary, dark ? 0.45F : 0.35F)
+                             ? (is_m3 ? Color::Transparent() : WithAlpha(theme.colors.primary, dark ? 0.45F : 0.35F))
                              : pal.strong_border;
-  const Color fg = active ? theme.colors.primary : theme.colors.on_surface;
+  const Color fg = active
+                       ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.primary)
+                       : theme.colors.on_surface;
 
   View btn = Row {
     Text(std::move(label))
@@ -72,11 +77,11 @@ View SettingsToolbarButton(std::string label,
         .LineLimit(1),
   }.With(
       Frame{.height = 28.0F},
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Padding(EdgeInsets::Symmetric(is_m3 ? 12.0F : 10.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border_c, .width = 1.0F},
-      CornerRadius(6.0F),
+      Border{.color = border_c, .width = (is_m3 && active) ? 0.0F : 1.0F},
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
   if (!tooltip.empty()) {
@@ -98,11 +103,13 @@ View SettingsToolbarIconButton(VectorAsset icon,
                                std::string tooltip,
                                std::function<void()> on_click) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const Color fg = static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant;
-  const Color bg = static_cast<bool>(hovered) ? pal.hover_bg : (dark ? Color::Rgb(34, 34, 42) : Color::White());
+  const Color bg = static_cast<bool>(hovered) ? pal.hover_bg : (is_m3 ? Color::Transparent() : pal.elevated_bg);
 
   return Row {
     Image(std::move(icon)).Tint(fg).With(Frame{.width = 13.5F, .height = 13.5F}),
@@ -112,7 +119,7 @@ View SettingsToolbarIconButton(VectorAsset icon,
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
       Border{.color = pal.strong_border, .width = 1.0F},
-      CornerRadius(6.0F),
+      CornerRadius(is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F)),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(std::move(tooltip))
   )
@@ -126,91 +133,67 @@ View SettingsToolbarIconButton(VectorAsset icon,
       });
 }
 
+struct SettingsNavNode final {
+  std::string key;
+  std::string label;
+  std::string category;
+  std::string subcategory;
+  std::string icon_id;
+  std::size_t count = 0;
+  std::size_t modified_count = 0;
+  bool is_subcategory = false;
+  std::vector<std::shared_ptr<SettingsNavNode>> children;
+};
+
 [[huxerui::composable]]
-View CategoryNavItem(std::string label,
-                     std::string icon_id,
-                     std::size_t count,
-                     std::size_t modified_count,
-                     bool selected,
-                     bool expandable,
-                     bool expanded,
-                     int indent_level,
-                     std::function<void()> on_click,
-                     std::function<void()> on_toggle_expand = {}) {
-  const auto hovered = UseState(false);
+View SettingsNavRow(const std::shared_ptr<SettingsNavNode>& node, bool selected) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
-  const auto chev = expandable ? ResolveIdeIcon(expanded ? "chevron_down" : "chevron_right", 11.0F) : std::nullopt;
-  const auto icon = !icon_id.empty() ? ResolveIdeIcon(icon_id, 13.5F) : std::nullopt;
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const auto icon = !node->icon_id.empty() ? ResolveIdeIcon(node->icon_id, 13.5F) : std::nullopt;
 
-  const Color bg = selected
-                       ? WithAlpha(theme.colors.primary, dark ? 0.16F : 0.11F)
-                       : (static_cast<bool>(hovered)
-                              ? (dark ? Color::Rgb(255, 255, 255, 0.055F) : Color::Rgb(15, 23, 42, 0.045F))
-                              : Color::Transparent());
-  const Color fg = selected ? theme.colors.primary
-                            : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
-
-  View leading_chev;
-  if (expandable && chev) {
-    leading_chev = Row {
-      Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}),
-    }.With(
-        Frame{.width = 16.0F, .height = 20.0F},
-        MainAlign(MainAxisAlignment::Center),
-        CrossAlign(CrossAxisAlignment::Center)
-    ).OnClick(std::move(on_toggle_expand));
-  } else if (indent_level == 0) {
-    leading_chev = Column {}.With(Frame{.width = 16.0F, .height = 1.0F});
-  }
+  const Color icon_fg = selected
+                            ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.primary)
+                            : theme.colors.on_surface_variant;
+  const Color text_fg = selected
+                            ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.on_surface)
+                            : theme.colors.on_surface_variant;
 
   return Row {
-    std::move(leading_chev),
-    icon ? View(Image(*icon).Tint(fg).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
-    Text(std::move(label))
-        .Style(TextStyle{.font = Font::System(indent_level > 0 ? 11.5F : 12.0F)
+    icon ? View(Image(*icon).Tint(icon_fg).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+    Text(node->label)
+        .Style(TextStyle{.font = Font::System(node->is_subcategory ? 11.5F : 12.0F)
                                      .WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
-                         .foreground = selected ? theme.colors.on_surface : fg})
+                         .foreground = text_fg})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .With(Grow()),
-    modified_count > 0
+    node->modified_count > 0
         ? View(Column {}.With(Frame{.width = 6.0F, .height = 6.0F},
                               Background{theme.colors.primary},
                               CornerRadius(3.0F)))
         : View{},
-    count > 0
-        ? View(Text(std::to_string(count))
+    node->count > 0
+        ? View(Text(std::to_string(node->count))
                    .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
                    .LineLimit(1))
         : View{},
   }.With(
-      Frame{.height = indent_level > 0 ? 25.0F : 28.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 10.0F, .bottom = 0.0F,
-                         .left = indent_level > 0 ? 30.0F : 6.0F}),
       Spacing(6.0F),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{bg},
-      CornerRadius(6.0F),
-      PointerCursor(PointerCursorKind::Hand)
-  )
-      .OnClick(std::move(on_click))
-      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
-        if (ev.type == HoverEventType::Enter) {
-          hovered = true;
-        } else if (ev.type == HoverEventType::Leave) {
-          hovered = false;
-        }
-      });
+      CrossAlign(CrossAxisAlignment::Center)
+  );
 }
 
 [[huxerui::composable]]
 View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const auto menu = UseMenu();
   const auto enum_anchor = UseViewHandle();
 
@@ -259,8 +242,8 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
           Spacing(2.0F),
           CrossAlign(CrossAxisAlignment::Center),
           Background{pal.input_bg},
-          Border{.color = pal.hairline, .width = 1.0F},
-          CornerRadius(6.0F)
+          Border{.color = is_m3 ? pal.strong_border : pal.hairline, .width = 1.0F},
+          CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 6.0F))
       );
       break;
     }
@@ -294,14 +277,14 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
           chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 12.0F, .height = 12.0F})) : View{},
         }.With(
             enum_anchor,
-            Frame{.width = 180.0F, .height = 26.0F},
+            Frame{.width = 204.0F, .height = 26.0F},
             Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
             Spacing(8.0F),
             MainAlign(MainAxisAlignment::SpaceBetween),
             CrossAlign(CrossAxisAlignment::Center),
             Background{pal.input_bg},
             Border{.color = pal.strong_border, .width = 1.0F},
-            CornerRadius(5.0F),
+            CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 5.0F)),
             PointerCursor(PointerCursorKind::Hand)
         ).OnClick([registry, id, options = desc.enum_options, cur_val, menu, enum_anchor] {
           std::vector<MenuEntry> entries;
@@ -402,8 +385,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   (void)rev;
 
   const ThemeSpec& theme = UseTheme();
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = UseIdePalette(theme);
   const auto dialog = UseDialog();
   const bool compact = UseViewportClass() == ViewportClass::Compact;
 
@@ -467,76 +449,41 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     );
   }
 
-  // Build hierarchical category tree for left sidebar.
+  // Build hierarchical category tree for left sidebar using SDK TreeView.
   const auto collapsed_set = static_cast<std::set<std::string, std::less<>>>(collapsed_cats);
-  std::vector<View> nav_items;
-  nav_items.push_back(
-      CategoryNavItem(
-          "All Settings",
-          "settings",
-          registry->AllDescriptors().size(),
-          total_modified,
-          cur_cat.empty(),
-          false,
-          false,
-          0,
-          [selected_cat, selected_sub] {
-            selected_cat = std::string{};
-            selected_sub = std::string{};
-          }
-      ).Key("cat-all")
-  );
+  std::vector<std::shared_ptr<SettingsNavNode>> nav_roots;
+  {
+    auto all_node = std::make_shared<SettingsNavNode>();
+    all_node->key = "cat-all";
+    all_node->label = "All Settings";
+    all_node->icon_id = "settings";
+    all_node->count = registry->AllDescriptors().size();
+    all_node->modified_count = total_modified;
+    nav_roots.push_back(std::move(all_node));
+  }
   for (const auto& cat : categories) {
-    const std::string cname = cat.name;
+    auto cat_node = std::make_shared<SettingsNavNode>();
+    cat_node->key = "cat-" + cat.name;
+    cat_node->label = cat.name;
+    cat_node->category = cat.name;
+    cat_node->icon_id = CategoryIconId(cat.name);
+    cat_node->count = cat.total_count;
+    cat_node->modified_count = cat.modified_count;
+
     const bool has_subs = cat.subcategories.size() > 1 ||
                           (cat.subcategories.size() == 1 && cat.subcategories.front() != "General");
-    const bool is_exp = !collapsed_set.contains(cname);
-    nav_items.push_back(
-        CategoryNavItem(
-            cname,
-            CategoryIconId(cname),
-            cat.total_count,
-            cat.modified_count,
-            cur_cat == cname && cur_sub.empty(),
-            has_subs,
-            is_exp,
-            0,
-            [selected_cat, selected_sub, cname] {
-              selected_cat = cname;
-              selected_sub = std::string{};
-            },
-            [collapsed_cats, cname] {
-              auto next = static_cast<std::set<std::string, std::less<>>>(collapsed_cats);
-              if (next.contains(cname)) {
-                next.erase(cname);
-              } else {
-                next.insert(cname);
-              }
-              collapsed_cats = std::move(next);
-            }
-        ).Key("cat-" + cname)
-    );
-    if (has_subs && is_exp) {
+    if (has_subs) {
       for (const auto& sub : cat.subcategories) {
-        const std::string sname = sub;
-        nav_items.push_back(
-            CategoryNavItem(
-                sname,
-                {},
-                0,
-                0,
-                cur_cat == cname && cur_sub == sname,
-                false,
-                false,
-                1,
-                [selected_cat, selected_sub, cname, sname] {
-                  selected_cat = cname;
-                  selected_sub = sname;
-                }
-            ).Key("sub-" + cname + "-" + sname)
-        );
+        auto sub_node = std::make_shared<SettingsNavNode>();
+        sub_node->key = "sub-" + cat.name + "-" + sub;
+        sub_node->label = sub;
+        sub_node->category = cat.name;
+        sub_node->subcategory = sub;
+        sub_node->is_subcategory = true;
+        cat_node->children.push_back(std::move(sub_node));
       }
     }
+    nav_roots.push_back(std::move(cat_node));
   }
 
   const auto search_icon = ResolveIdeIcon("search", 14.0F);
@@ -551,6 +498,11 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     }
   }
 
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float search_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
+
   TextField search_field = TextField(query)
                                .Placeholder("Search settings by name, key, category, or plugin...")
                                .OnChanged([query](const TextEditingValue& v) { query = v; });
@@ -558,52 +510,70 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     search_field = std::move(search_field).LeadingIcon(*search_icon);
   }
 
+  View search_bar_view = std::move(search_field)
+                             .With(Frame{.height = 28.0F}, Grow(), CornerRadius(search_radius))
+                             .Key("settings-search-input");
+
   const bool show_cat_reset = (!cur_cat.empty() && current_cat_modified > 0 && reset_icon.has_value());
 
-  // Unified 28dp height & 6dp corner radius across the entire settings toolbar row.
+  // Unified 28dp height & matching curvature across the entire settings toolbar row.
+  View toolbar_row = Row {
+    std::move(search_bar_view),
+    SettingsToolbarButton(
+        total_modified > 0 ? ("Modified (" + std::to_string(total_modified) + ")") : "Modified",
+        mod_filter,
+        "Show Only Modified Settings",
+        [modified_only, mod_filter] { modified_only = !mod_filter; }
+    ).Key("settings-filter-modified"),
+    total_modified > 0
+        ? SettingsToolbarButton(
+              "Reset All",
+              false,
+              "Reset All Settings to Default",
+              [registry, dialog, total_modified] {
+                dialog.Show(
+                    "Reset All Settings?",
+                    "Restore " + std::to_string(total_modified) + " modified setting(s) back to defaults?",
+                    "Reset All",
+                    "Cancel",
+                    [registry] { (void)registry->ResetAll(); },
+                    [] {}
+                );
+              }
+          ).Key("settings-reset-all")
+        : View{},
+    show_cat_reset ? View(Divider(Axis::Vertical).With(Frame{.height = 16.0F})) : View{},
+    show_cat_reset
+        ? SettingsToolbarIconButton(
+              *reset_icon,
+              "Reset \"" + cur_cat + "\" (" + std::to_string(current_cat_modified) + ") to Defaults",
+              [registry, cur_cat] { (void)registry->ResetCategory(cur_cat); }
+          ).Key("settings-reset-category")
+        : View{},
+  }.With(
+      Frame{.height = 46.0F},
+      Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
+      Spacing(8.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pal.chrome_bg}
+  );
+  if (is_m3) {
+    // Authentic Material 3 Search Bar: full pill tonal fill with zero bottom underline.
+    TextFieldStyle m3_search = UseEnvironment<TextFieldStyle>();
+    m3_search.variant = TextFieldVariant::Outlined;
+    m3_search.outlined.background = pal.input_bg;
+    m3_search.outlined.border = Color::Transparent();
+    m3_search.outlined.hovered_border = WithAlpha(theme.colors.outline, 0.36F);
+    m3_search.outlined.focused_border = theme.colors.primary;
+    m3_search.outlined.corner_radii = CornerRadii{14.0F};
+    m3_search.padding = EdgeInsets::Symmetric(12.0F, 4.0F);
+    ThemeDefinition search_theme;
+    search_theme.Set(std::move(m3_search));
+    toolbar_row = Theme(std::move(search_theme), std::move(toolbar_row));
+  }
+
   View header_bar = Column {
-    Row {
-      std::move(search_field)
-          .With(Frame{.height = 28.0F}, Grow(), CornerRadius(6.0F))
-          .Key("settings-search-input"),
-      SettingsToolbarButton(
-          total_modified > 0 ? ("Modified (" + std::to_string(total_modified) + ")") : "Modified",
-          mod_filter,
-          "Show Only Modified Settings",
-          [modified_only, mod_filter] { modified_only = !mod_filter; }
-      ).Key("settings-filter-modified"),
-      total_modified > 0
-          ? SettingsToolbarButton(
-                "Reset All",
-                false,
-                "Reset All Settings to Default",
-                [registry, dialog, total_modified] {
-                  dialog.Show(
-                      "Reset All Settings?",
-                      "Restore " + std::to_string(total_modified) + " modified setting(s) back to defaults?",
-                      "Reset All",
-                      "Cancel",
-                      [registry] { (void)registry->ResetAll(); },
-                      [] {}
-                  );
-                }
-            ).Key("settings-reset-all")
-          : View{},
-      show_cat_reset ? View(Divider(Axis::Vertical).With(Frame{.height = 16.0F})) : View{},
-      show_cat_reset
-          ? SettingsToolbarIconButton(
-                *reset_icon,
-                "Reset \"" + cur_cat + "\" (" + std::to_string(current_cat_modified) + ") to Defaults",
-                [registry, cur_cat] { (void)registry->ResetCategory(cur_cat); }
-            ).Key("settings-reset-category")
-          : View{},
-    }.With(
-        Frame{.height = 46.0F},
-        Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
-        Spacing(8.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background{pal.chrome_bg}
-    ),
+    std::move(toolbar_row),
     Divider(),
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 
@@ -643,11 +613,59 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   return Column {
     std::move(header_bar),
     Row {
-      ScrollView(Column(std::move(nav_items))
-                     .With(Padding(EdgeInsets::All(8.0F)),
-                           Spacing(2.0F),
-                           CrossAlign(CrossAxisAlignment::Stretch)))
-          .With(Frame{.width = 216.0F}, ScrollBar(), Background{pal.sidebar_bg}),
+      Column {
+        TreeView<std::shared_ptr<SettingsNavNode>>(
+            std::move(nav_roots),
+            [cur_cat, cur_sub](const std::shared_ptr<SettingsNavNode>& node) {
+              const bool sel = (cur_cat == node->category && cur_sub == node->subcategory);
+              return SettingsNavRow(node, sel).Key(node->key);
+            },
+            [collapsed_set, cur_cat, cur_sub](const std::shared_ptr<SettingsNavNode>& node) {
+              const bool expandable = !node->children.empty();
+              return TreeItemInfo{
+                  .label = node->label,
+                  .expandable = expandable,
+                  .expanded = expandable && !collapsed_set.contains(node->category),
+                  .selected = (cur_cat == node->category && cur_sub == node->subcategory),
+              };
+            }
+        )
+            .Children([](const std::shared_ptr<SettingsNavNode>& node) { return node->children; })
+            .OnExpandedChanged([collapsed_cats, selected_cat, selected_sub](const std::shared_ptr<SettingsNavNode>& node,
+                                                                            bool expanded) {
+              if (!node || node->children.empty()) {
+                return;
+              }
+              auto next = static_cast<std::set<std::string, std::less<>>>(collapsed_cats);
+              if (expanded) {
+                next.erase(node->category);
+              } else {
+                next.insert(node->category);
+                if (static_cast<std::string>(selected_cat) == node->category &&
+                    !static_cast<std::string>(selected_sub).empty()) {
+                  selected_sub = std::string{};
+                }
+              }
+              collapsed_cats = std::move(next);
+            })
+            .OnSelectionChanged([selected_cat, selected_sub](const std::shared_ptr<SettingsNavNode>& node, bool selected) {
+              if (!node || !selected) {
+                return;
+              }
+              selected_cat = node->category;
+              selected_sub = node->subcategory;
+            })
+            .ShowFocusIndicator(false)
+            .ShowIndentGuides(false)
+            .ItemExtent(is_m3 ? 30.0F : 27.0F)
+            .ItemSpacing(2.0F)
+            .ItemInset(8.0F)
+            .Label("Settings Categories")
+            .With(Grow()),
+      }.With(Frame{.width = 216.0F},
+             Padding(EdgeInsets::Symmetric(0.0F, 6.0F)),
+             CrossAlign(CrossAxisAlignment::Stretch),
+             Background{pal.sidebar_bg}),
       Divider(Axis::Vertical),
       std::move(content_scroll),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),

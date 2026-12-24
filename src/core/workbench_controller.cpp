@@ -218,7 +218,6 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<bool> quick_open_visible{false};
   detail::ReactiveCell<bool> command_palette_visible{false};
 
-  detail::ReactiveCell<bool> dark_theme{false};
   detail::ReactiveCell<TextPosition> active_cursor{};
   detail::ReactiveCell<std::string> status_message{};
   detail::ReactiveCell<bool> status_is_error{false};
@@ -435,9 +434,6 @@ DocumentViewMode WorkbenchController::GetDocumentViewMode(std::string_view uri, 
   return it != impl_->doc_view_modes.end() ? it->second : fallback;
 }
 
-bool WorkbenchController::IsDarkTheme() const { return impl_->dark_theme.Get(); }
-void WorkbenchController::SetDarkTheme(bool dark) { impl_->dark_theme.Set(dark); }
-
 bool WorkbenchController::IsQuickOpenVisible() const { return impl_->quick_open_visible.Get(); }
 void WorkbenchController::SetQuickOpenVisible(bool visible) {
   if (visible) {
@@ -593,7 +589,6 @@ State<bool> WorkbenchController::ObservableCommandPaletteVisible() const {
   return impl_->command_palette_visible.Observable();
 }
 
-State<bool> WorkbenchController::ObservableDarkTheme() const { return impl_->dark_theme.Observable(); }
 State<TextPosition> WorkbenchController::ObservableActiveCursor() const { return impl_->active_cursor.Observable(); }
 State<std::string> WorkbenchController::ObservableStatusMessage() const { return impl_->status_message.Observable(); }
 State<bool> WorkbenchController::ObservableStatusIsError() const { return impl_->status_is_error.Observable(); }

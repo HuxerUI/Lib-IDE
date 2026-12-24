@@ -26,6 +26,7 @@
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/theme.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/ide/workbench.h>
 #include <huxerui/ide/workspace.h>
@@ -96,8 +97,8 @@ struct IdeOptions {
   std::string app_name = "IDE";
   /// Custom deep-link URL scheme handled by `HandleDeepLinkAsync()` (for example `"nib"` for `nib://`).
   std::string url_scheme;
-  /// Default theme brightness applied before persisted preferences load (`false` = light, `true` = dark).
-  bool dark_theme_default = false;
+  /// Preferred theme identifier activated once registered in `IdeRuntime::Themes()` (empty = first registered theme).
+  std::string default_theme_id;
   /// Byte and line thresholds activating automatic large-file mode.
   LargeFilePolicy large_file_policy{};
   /// When `true`, registers built-in core commands, Explorer/Search/Terminal/Git panels, and Markdown/Diff views.
@@ -190,6 +191,10 @@ public:
   /// @brief Returns the extensible, hierarchical Settings registry shared by core subsystems and plugins.
   /// @return Non-null shared pointer to `SettingsRegistry`.
   std::shared_ptr<SettingsRegistry> Settings() const noexcept;
+
+  /// @brief Returns the multi-design-system theme registry driving dynamic theme selection.
+  /// @return Non-null shared pointer to `IdeThemeRegistry`.
+  std::shared_ptr<IdeThemeRegistry> Themes() const noexcept;
 
   // -- High-Level Workspace, Document & Editor Actions ---------------------
 

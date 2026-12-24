@@ -302,6 +302,7 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "save") return ic::ToVectorAsset(ic::save, opts);
   if (icon_id == "sun") return ic::ToVectorAsset(ic::sun, opts);
   if (icon_id == "moon") return ic::ToVectorAsset(ic::moon, opts);
+  if (icon_id == "palette") return ic::ToVectorAsset(ic::palette, opts);
   if (icon_id == "command") return ic::ToVectorAsset(ic::command, opts);
   if (icon_id == "menu") return ic::ToVectorAsset(ic::menu, opts);
   if (icon_id == "ellipsis") return ic::ToVectorAsset(ic::ellipsis, opts);

@@ -120,16 +120,50 @@ terminal::TerminalCommandOptions BuildMobileWebCommands(std::shared_ptr<IdeRunti
   });
   opts.commands.push_back(terminal::TerminalCommand{
       .name = "theme",
-      .help = "Switch theme: theme dark | theme light",
+      .help = "List or switch themes: theme [list | toggle | <id>]",
       .handler = [runtime](terminal::TerminalCommandContext ctx) -> Task<int> {
-        if (!ctx.arguments.empty() && ctx.arguments[0] == "light") {
-          runtime->Workbench()->SetDarkTheme(false);
-          (void)co_await ctx.output.WriteAsync("Theme set to light\n");
+        const auto themes = runtime->Themes();
+        const auto all = themes->AllThemes();
+        if (all.empty()) {
+          (void)co_await ctx.output.WriteAsync("No switchable themes registered by host.\n");
           co_return 0;
         }
-        runtime->Workbench()->SetDarkTheme(true);
-        (void)co_await ctx.output.WriteAsync("Theme set to dark\n");
-        co_return 0;
+        if (ctx.arguments.empty() || ctx.arguments[0] == "list") {
+          const std::string cur = themes->ActiveThemeId();
+          std::string out;
+          for (const auto& t : all) {
+            out += (t.id == cur ? "* " : "  ") + t.id + " (" + t.label + ")\n";
+          }
+          (void)co_await ctx.output.WriteAsync(std::move(out));
+          co_return 0;
+        }
+        const std::string& arg = ctx.arguments[0];
+        if (arg == "toggle") {
+          if (themes->ToggleBrightness()) {
+            const std::string active = themes->ActiveThemeId();
+            (void)runtime->Settings()->Set("appearance.theme", active);
+            (void)co_await ctx.output.WriteAsync("Theme switched to " + active + "\n");
+          }
+          co_return 0;
+        }
+        if (themes->SetActiveTheme(arg)) {
+          (void)runtime->Settings()->Set("appearance.theme", arg);
+          (void)co_await ctx.output.WriteAsync("Theme set to " + arg + "\n");
+          co_return 0;
+        }
+        if (arg == "light" || arg == "dark") {
+          const ThemeBrightness want = (arg == "dark") ? ThemeBrightness::Dark : ThemeBrightness::Light;
+          for (const auto& t : all) {
+            if (t.brightness == want) {
+              (void)themes->SetActiveTheme(t.id);
+              (void)runtime->Settings()->Set("appearance.theme", t.id);
+              (void)co_await ctx.output.WriteAsync("Theme set to " + t.id + "\n");
+              co_return 0;
+            }
+          }
+        }
+        (void)co_await ctx.output.WriteAsync("Unknown theme: " + arg + " (run 'theme list')\n");
+        co_return 1;
       },
   });
   return opts;
@@ -208,8 +242,10 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const std::uint64_t rev = revision;
   (void)rev;
 
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const auto term_icon = ResolveIdeIcon("terminal", 12.5F);
   const auto close_icon = ResolveIdeIcon("close", 11.5F);
   const auto plus_icon = ResolveIdeIcon("plus", 14.0F);
@@ -240,26 +276,47 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
       active_tab = tab;
     }
     const std::uint64_t tid = tab->id;
+    // Restrained neutral chip for secondary terminal sessions so it doesn't compete with the parent Terminal tab.
+    const Color active_tab_bg =
+        is_m3 ? theme.colors.surface_container_high : (is_flat ? pal.hover_bg : pal.elevated_bg);
+    const Color active_tab_fg = theme.colors.on_surface;
+    const Color active_icon_tint = theme.colors.primary;
+    const Color active_border = (active && !is_m3) ? pal.hairline : Color::Transparent();
+    View close_pill;
+    if (close_icon) {
+      close_pill = Row {
+        Image(*close_icon)
+            .Tint(theme.colors.on_surface_variant)
+            .With(Frame{.width = 11.0F, .height = 11.0F}),
+      }.With(
+          Frame{.width = 18.0F, .height = 18.0F},
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          CornerRadius(is_m3 ? 9.0F : 4.0F),
+          PointerCursor(PointerCursorKind::Hand),
+          Tooltip("Close Terminal")
+      ).OnClick([close_tab, tab] { close_tab(tab); });
+    }
     tab_buttons.push_back(
         Row {
           term_icon
               ? View(Image(*term_icon)
-                         .Tint(active ? theme.colors.primary : theme.colors.on_surface_variant)
+                         .Tint(active ? active_icon_tint : theme.colors.on_surface_variant)
                          .With(Frame{.width = 12.5F, .height = 12.5F}))
               : View{},
           Text(tab->title)
               .Style(TextStyle{.font = Font::System(11.5F).WithWeight(active ? FontWeight::Medium : FontWeight::Regular),
-                               .foreground = active ? theme.colors.on_surface : theme.colors.on_surface_variant})
+                               .foreground = active ? active_tab_fg : theme.colors.on_surface_variant})
               .LineLimit(1),
-          close_icon ? View(IconButton(*close_icon, "Close Terminal").OnClick([close_tab, tab] { close_tab(tab); }))
-                     : View{},
+          std::move(close_pill),
         }.With(
             Frame{.height = 24.0F},
-            Padding(EdgeInsets{.top = 0.0F, .right = 2.0F, .bottom = 0.0F, .left = 8.0F}),
+            Padding(EdgeInsets{.top = 0.0F, .right = 4.0F, .bottom = 0.0F, .left = 8.0F}),
             Spacing(5.0F),
             CrossAlign(CrossAxisAlignment::Center),
-            Background{active ? pal.active_bg : Color::Transparent()},
-            CornerRadius(4.0F),
+            Background{active ? active_tab_bg : Color::Transparent()},
+            Border{.color = active_border, .width = (active && !is_m3) ? 1.0F : 0.0F},
+            CornerRadius(is_m3 ? 12.0F : (is_flat ? 4.0F : 6.0F)),
             PointerCursor(PointerCursorKind::Hand)
         )
             .OnClick([state, revision, tid] {
@@ -291,7 +348,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   View body;
   if (active_tab) {
-    body = terminal::Terminal(active_tab->session, BuildIdeTerminalStyle(dark, theme))
+    body = terminal::Terminal(active_tab->session, BuildIdeTerminalStyle(theme, pal))
                .On<terminal::TerminalEvents::LinkActivated>([runtime](const std::string& link) {
                  runtime->Workbench()->SetStatusMessage("Terminal link: " + link, false);
                })
@@ -307,7 +364,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),
                 Border{.color = Color::Transparent(), .width = 0.0F},
-                CornerRadius(6.0F))
+                CornerRadius(is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F)))
           .OnClick(spawn_new),
       Spacer(),
     }.With(Grow(), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));

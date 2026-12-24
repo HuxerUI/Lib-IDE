@@ -1,11 +1,45 @@
 #include <huxerui/huxerui.h>
 #include <huxerui/ide.h>
 
+#include <utility>
+
 using namespace huxerui;
 
-// Minimal domain-agnostic shell verifying that HuxerUI::IDE runs cleanly with zero Nib-specific code.
+namespace {
+
+void RegisterPreviewThemes(ide::IdeRuntime& runtime) {
+  runtime.Themes()->RegisterTheme(
+      ide::IdeThemeDescriptor{
+          .id = "huxer.light",
+          .label = "Huxer Light",
+          .family = "Huxer",
+          .brightness = ThemeBrightness::Light,
+          .paired_theme_id = "huxer.dark",
+      },
+      [] { return HuxerThemeDefinition(); }
+  );
+  runtime.Themes()->RegisterTheme(
+      ide::IdeThemeDescriptor{
+          .id = "huxer.dark",
+          .label = "Huxer Dark",
+          .family = "Huxer",
+          .brightness = ThemeBrightness::Dark,
+          .paired_theme_id = "huxer.light",
+      },
+      [] { return HuxerDarkThemeDefinition(); }
+  );
+}
+
+} // namespace
+
+// Minimal domain-agnostic shell verifying that HuxerUI::IDE runs cleanly with zero Nib-specific code
+// and inherits any host-supplied HuxerUI ThemeDefinition without forced preset lock-in.
 View App() {
-  return ide::IdeWorkbench();
+  const auto runtime = UseService<ide::IdeRuntime>();
+  if (auto def = runtime->Themes()->BuildActiveThemeDefinition()) {
+    return Theme(std::move(*def), ide::IdeWorkbench(runtime));
+  }
+  return ide::IdeWorkbench(runtime);
 }
 
 const Application application{
@@ -18,13 +52,14 @@ const Application application{
             .center_on_open = true,
             .content_mode = WindowContentMode::EdgeToEdge,
             .chrome_mode = WindowChromeMode::Custom,
-            .title_bar_height = 36.0F,
+            .title_bar_height = 38.0F,
         },
         .show_debug_overlay = false,
         .application_hooks = {ide::Install({
             .app_name = "Lib-IDE Preview",
-            .dark_theme_default = false,
+            .default_theme_id = "huxer.light",
             .enable_builtin_panels = false,
+            .modules = {RegisterPreviewThemes},
         })},
         .window_hooks = {ide::InstallWindow()},
     },

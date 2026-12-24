@@ -45,7 +45,9 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   const auto opts_anchor = UseViewHandle();
   auto tasks = UseTaskScope();
 
-  const bool dark = wb->ObservableDarkTheme();
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const bool word_wrap = wb->ObservableWordWrap();
   const std::uint32_t tab_size = wb->ObservableTabSize();
   const float font_size = wb->ObservableEditorFontSize();
@@ -53,6 +55,13 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   const bool show_lines = wb->ObservableShowLineNumbers();
   const bool default_aligned = wb->ObservableDiffAlignedByDefault();
   const auto reg = runtime->Settings();
+  const std::uint64_t settings_rev = reg->ObservableRevision();
+  (void)settings_rev;
+  const float line_height_mult = static_cast<float>(reg->GetFloat("editor.lineHeight", 1.48));
+  const std::string configured_syntax = reg->GetString("editor.syntaxTheme", "auto");
+  const bool use_theme_syntax = (configured_syntax.empty() || configured_syntax == "auto");
+  const std::string syntax_theme = ResolveEffectiveSyntaxTheme(configured_syntax, wb_style, runtime->Themes());
+  const bool rainbow_brackets = reg->GetBool("editor.rainbowBrackets", false);
   const bool default_unified = reg->GetString("diff.defaultViewMode", "side-by-side") == "unified";
   const bool default_collapse = reg->GetBool("diff.collapseUnchanged", false);
   const bool default_inline = reg->GetBool("diff.inlineWordDiff", true);
@@ -101,9 +110,10 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
                                            static_cast<bool>(collapse_unchanged), static_cast<bool>(inline_changes),
                                            static_cast<bool>(sync_scroll), static_cast<ce::DiffWhitespaceMode>(ws_mode),
                                            can_edit_modified);
-  opts.theme = BuildIdeEditorTheme(dark);
+  opts.theme = BuildIdeEditorTheme(
+      theme, pal, syntax_theme, rainbow_brackets, use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
   opts.editor_settings.editor_text_size = font_size;
-  opts.editor_settings.line_spacing_mult = 1.28F;
+  opts.editor_settings.line_spacing_mult = line_height_mult;
   opts.editor_settings.tab_size = tab_size;
   opts.editor_settings.wrap_mode = word_wrap ? ce::WrapMode::WORD_BREAK : ce::WrapMode::NONE;
   opts.editor_settings.render_whitespace = show_ws ? ce::WhitespaceRenderMode::ALL : ce::WhitespaceRenderMode::NONE;
@@ -132,7 +142,6 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
         build_diff_settings(is_unified, is_aligned, is_collapsed, show_inline, is_sync, whitespace, can_edit_modified));
   };
 
-  const auto pal = GetIdePalette(dark);
   const auto diff_icon = ResolveIdeIcon("diff", 14.0F);
   const auto prev_icon = ResolveIdeIcon("arrow_up", 13.5F);
   const auto next_icon = ResolveIdeIcon("arrow_down", 13.5F);

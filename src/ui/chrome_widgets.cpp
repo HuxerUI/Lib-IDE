@@ -20,31 +20,34 @@ View IdeIconToggle(std::string icon_id,
                    std::function<void()> on_click,
                    float icon_size_dp) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto icon = ResolveIdeIcon(icon_id, icon_size_dp);
+  const bool is_hover = static_cast<bool>(hovered);
+
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   const Color bg = active
-                       ? WithAlpha(theme.colors.primary, dark ? 0.22F : 0.13F)
-                       : (static_cast<bool>(hovered)
-                              ? (dark ? Color::Rgb(255, 255, 255, 0.08F) : Color::Rgb(15, 23, 42, 0.06F))
-                              : Color::Transparent());
+                       ? (is_m3 ? theme.colors.secondary_container
+                                : WithAlpha(theme.colors.primary, dark ? 0.18F : 0.12F))
+                       : (is_hover ? pal.hover_bg : Color::Transparent());
   const Color fg = active
-                       ? theme.colors.primary
-                       : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
-  const Color border_c = active ? WithAlpha(theme.colors.primary, dark ? 0.42F : 0.35F) : Color::Transparent();
+                       ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.primary)
+                       : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const float radius = is_m3 ? 12.0F : (is_flat ? 4.0F : 5.0F);
 
   View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size_dp, .height = icon_size_dp}))
                     : View(Text("•").Style(TextStyle{.font = Font::System(11.0F), .foreground = fg}));
 
   View pill = Row { std::move(glyph) }.With(
-      Frame{.width = 24.0F, .height = 22.0F},
+      Frame{.width = is_m3 ? 26.0F : 24.0F, .height = is_m3 ? 24.0F : 22.0F},
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border_c, .width = 1.0F},
-      CornerRadius(5.0F),
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
   if (!tooltip.empty()) {
@@ -69,34 +72,39 @@ View IconSegmentCell(IconSegmentOption opt,
                      float icon_size_dp,
                      std::function<void()> on_click) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto icon = ResolveIdeIcon(opt.icon_id, icon_size_dp);
+  const bool is_hover = static_cast<bool>(hovered);
+
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   const Color bg = active
-                       ? (dark ? Color::Rgb(42, 42, 50) : Color::White())
-                       : (static_cast<bool>(hovered)
-                              ? (dark ? Color::Rgb(255, 255, 255, 0.06F) : Color::Rgb(15, 23, 42, 0.05F))
-                              : Color::Transparent());
+                       ? (is_m3 ? theme.colors.secondary_container : (is_flat ? pal.active_bg : pal.elevated_bg))
+                       : (is_hover ? pal.hover_bg : Color::Transparent());
   const Color fg = active
-                       ? theme.colors.on_surface
-                       : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
-  const Color rim =
-      active ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
+                       ? (is_m3 ? theme.colors.on_secondary_container
+                                : (is_flat ? theme.colors.primary : theme.colors.on_surface))
+                       : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const Color rim = (active && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) ? pal.hairline : Color::Transparent();
+  const float radius = is_m3 ? 10.0F : (is_flat ? 3.0F : 5.0F);
 
   View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size_dp, .height = icon_size_dp}))
                     : View{};
 
   View cell = Row { std::move(glyph) }.With(
-      Frame{.width = 24.0F, .height = 20.0F},
+      Frame{.width = is_m3 ? 28.0F : 24.0F, .height = is_m3 ? 22.0F : 20.0F},
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = rim, .width = active ? 1.0F : 0.0F},
-      CornerRadius(5.0F),
+      Border{.color = rim, .width = (active && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) ? 1.0F : 0.0F},
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
-  if (active) {
+  if (active && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) {
     cell = std::move(cell).With(Shadow{
         .color = dark ? Color::Rgb(0, 0, 0, 0.28F) : Color::Rgb(15, 23, 42, 0.07F),
         .offset = {0.0F, 1.0F},
@@ -124,9 +132,12 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
                          std::size_t active_index,
                          std::function<void(std::size_t)> on_select,
                          float icon_size_dp) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   std::vector<View> cells;
   cells.reserve(options.size());
@@ -143,9 +154,9 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
       Padding(EdgeInsets::All(2.0F)),
       Spacing(2.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{dark ? pal.input_bg : Color::Rgb(231, 234, 240)},
-      Border{.color = pal.hairline, .width = 1.0F},
-      CornerRadius(7.0F)
+      Background{is_m3 ? Color::Transparent() : (dark ? pal.input_bg : pal.chrome_bg)},
+      Border{.color = is_m3 ? pal.strong_border : pal.hairline, .width = 1.0F},
+      CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 7.0F))
   );
 }
 
@@ -223,7 +234,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
 
   struct KeyChip {
     const char* label;
@@ -302,7 +313,7 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
   const auto logs = static_cast<std::vector<OutputLogEntry>>(wb->ObservableOutputLogs());
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   auto only_errors = UseState(false);
 
   const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);

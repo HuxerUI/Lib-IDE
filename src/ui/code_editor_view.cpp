@@ -95,9 +95,12 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
     return View{};
   }
 
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   auto find_val = UseState(TextEditingValue{});
   auto replace_val = UseState(TextEditingValue{});
@@ -292,9 +295,9 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = pal.strong_border, .width = 1.0F},
-      CornerRadius(8.0F),
-      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.50F : 0.16F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
+      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
+      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   )
       .Key("editor-find-bar")
       .On<ViewEvents::KeyIntercept>([wb, controller, find_val, update_match_summary](const KeyEvent& ev) {
@@ -337,7 +340,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const auto wb = runtime->Workbench();
   const auto clipboard = TryUseClipboard();
 
-  const bool dark = wb->ObservableDarkTheme();
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const bool word_wrap = wb->ObservableWordWrap();
   const std::uint32_t tab_size = wb->ObservableTabSize();
   const bool insert_spaces = wb->ObservableInsertSpaces();
@@ -346,8 +350,12 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const bool show_line_numbers = wb->ObservableShowLineNumbers();
   const std::uint64_t settings_rev = runtime->Settings()->ObservableRevision();
   (void)settings_rev;
-  const float line_height_mult = static_cast<float>(runtime->Settings()->GetFloat("editor.lineHeight", 1.28));
+  const float line_height_mult = static_cast<float>(runtime->Settings()->GetFloat("editor.lineHeight", 1.48));
   const bool sticky_gutter = runtime->Settings()->GetBool("editor.stickyGutter", true);
+  const std::string configured_syntax = runtime->Settings()->GetString("editor.syntaxTheme", "auto");
+  const bool use_theme_syntax = (configured_syntax.empty() || configured_syntax == "auto");
+  const std::string syntax_theme = ResolveEffectiveSyntaxTheme(configured_syntax, wb_style, runtime->Themes());
+  const bool rainbow_brackets = runtime->Settings()->GetBool("editor.rainbowBrackets", false);
 
   // Reuse per-URI cached CodeEditor document, syntax provider, and language config across tab switches.
   const auto cached = detail::RuntimeInternal::GetOrCreateEditorEntry(*runtime, doc);
@@ -429,7 +437,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   ce::EditorOptions options;
   options.document = cached->document;
-  options.theme = BuildIdeEditorTheme(dark);
+  options.theme = BuildIdeEditorTheme(
+      theme, pal, syntax_theme, rainbow_brackets, use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
   options.settings.read_only = doc->is_read_only;
   options.settings.editor_text_size = font_size;
   options.settings.line_spacing_mult = line_height_mult;
@@ -633,7 +642,6 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch));
 
   if (doc->is_large_file) {
-    const auto pal = GetIdePalette(dark);
     return Column {
       Row {
         Text(static_cast<bool>(loading_large)

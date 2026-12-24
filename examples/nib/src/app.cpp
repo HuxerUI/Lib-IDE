@@ -2,6 +2,7 @@
 #include <huxerui/ide.h>
 
 #include <app_resources.h>
+#include "nib_themes.h"
 
 #include <utility>
 
@@ -60,6 +61,7 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
 
 /// Nib registers its domain modules strictly through Lib-IDE's public API (<huxerui/ide.h>).
 void RegisterNibModules(ide::IdeRuntime& runtime) {
+  nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
 
   runtime.Commands()->RegisterCommand(
@@ -81,7 +83,11 @@ void RegisterNibModules(ide::IdeRuntime& runtime) {
 } // namespace
 
 View App() {
-  return ide::IdeWorkbench();
+  const auto runtime = UseService<ide::IdeRuntime>();
+  if (auto def = runtime->Themes()->BuildActiveThemeDefinition()) {
+    return Theme(std::move(*def), ide::IdeWorkbench(runtime));
+  }
+  return ide::IdeWorkbench(runtime);
 }
 
 const Application application{
@@ -94,7 +100,7 @@ const Application application{
             .center_on_open = true,
             .content_mode = WindowContentMode::EdgeToEdge,
             .chrome_mode = WindowChromeMode::Custom,
-            .title_bar_height = 36.0F,
+            .title_bar_height = 38.0F,
             .keyboard_avoidance = KeyboardAvoidance::Overlay,
         },
         .show_debug_overlay = false,
@@ -102,7 +108,7 @@ const Application application{
         .application_hooks = {ide::Install({
             .app_name = "Nib",
             .url_scheme = "nib",
-            .dark_theme_default = false,
+            .default_theme_id = "tokyo.day",
             .enable_builtin_panels = true,
             .modules = {RegisterNibModules},
         })},

@@ -141,10 +141,14 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<SyntaxRegistry> syntaxes;
   std::shared_ptr<IdeGitService> git;
   std::shared_ptr<SettingsRegistry> settings;
+  std::shared_ptr<IdeThemeRegistry> themes;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
   DocumentEventBus::Subscription doc_bus_subscription;
   SettingsRegistry::Subscription settings_subscription;
+  std::function<void()> themes_unsubscribe;
+  std::vector<std::string> registered_theme_commands;
+  std::atomic<bool> syncing_theme{false};
 
   mutable std::mutex runtime_mutex;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
@@ -301,9 +305,14 @@ IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->syntaxes = std::make_shared<SyntaxRegistry>();
   impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
   impl_->settings = std::make_shared<SettingsRegistry>();
+  impl_->themes = std::make_shared<IdeThemeRegistry>();
 }
 
-IdeRuntime::~IdeRuntime() = default;
+IdeRuntime::~IdeRuntime() {
+  if (impl_ && impl_->themes_unsubscribe) {
+    impl_->themes_unsubscribe();
+  }
+}
 
 const IdeOptions& IdeRuntime::Options() const noexcept { return impl_->options; }
 const IdeHostCapabilities& IdeRuntime::Capabilities() const noexcept { return impl_->capabilities; }
@@ -320,6 +329,7 @@ std::shared_ptr<IdeStateStore> IdeRuntime::StateStore() const noexcept { return 
 std::shared_ptr<SyntaxRegistry> IdeRuntime::Syntaxes() const noexcept { return impl_->syntaxes; }
 std::shared_ptr<IdeGitService> IdeRuntime::Git() const noexcept { return impl_->git; }
 std::shared_ptr<SettingsRegistry> IdeRuntime::Settings() const noexcept { return impl_->settings; }
+std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return impl_->themes; }
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   if (impl_->initialized) {
@@ -340,27 +350,30 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   impl_->commands->SetContext("hasWorkspace", false);
   impl_->commands->SetContext("hasActiveDocument", !impl_->documents->ActiveUri().empty());
 
-  // Apply initial configured theme brightness before settings store finishes async hydration.
-  impl_->workbench->SetDarkTheme(impl_->options.dark_theme_default);
+  // Apply preferred default theme ID before host modules register their themes.
+  if (!impl_->options.default_theme_id.empty()) {
+    impl_->themes->SetPreferredThemeId(impl_->options.default_theme_id);
+  }
 
   // Register core categorized & hierarchical built-in settings (plugins append via runtime->Settings()->Register()).
   {
     auto& s = *impl_->settings;
-    const std::string default_theme = impl_->options.dark_theme_default ? "dark" : "light";
     s.Register(SettingDescriptor{
-        .id = "appearance.theme",
-        .category = "Appearance",
-        .subcategory = "Theme",
-        .title = "Color Theme",
-        .description = "Select the workbench, editor, diff viewer, and terminal color palette.",
-        .keywords = {"dark", "light", "color", "obsidian", "porcelain"},
+        .id = "editor.syntaxTheme",
+        .category = "Editor",
+        .subcategory = "Appearance",
+        .title = "Syntax Theme",
+        .description = "Select the syntax highlighting palette used in the code editor and diff viewer.",
+        .keywords = {"syntax", "highlight", "auto", "geist", "github", "everforest", "color"},
         .kind = SettingKind::Enum,
-        .default_value = default_theme,
+        .default_value = std::string("auto"),
         .enum_options = {
-            {.value = "light", .label = "Porcelain Light"},
-            {.value = "dark", .label = "Obsidian Dark"},
+            {.value = "auto", .label = "Auto (Match Theme)"},
+            {.value = "geist", .label = "Geist Studio"},
+            {.value = "github", .label = "GitHub Modern"},
+            {.value = "everforest", .label = "Everforest"},
         },
-        .order = 10,
+        .order = 5,
     });
     s.Register(SettingDescriptor{
         .id = "editor.fontSize",
@@ -385,9 +398,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .description = "Vertical line spacing multiplier applied to editor lines.",
         .keywords = {"spacing", "leading"},
         .kind = SettingKind::Float,
-        .default_value = 1.28,
-        .min_value = 1.05,
-        .max_value = 1.80,
+        .default_value = 1.48,
+        .min_value = 1.12,
+        .max_value = 1.90,
         .step = 0.04,
         .unit = "x",
         .order = 20,
@@ -461,6 +474,17 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .kind = SettingKind::Bool,
         .default_value = true,
         .order = 40,
+    });
+    s.Register(SettingDescriptor{
+        .id = "editor.rainbowBrackets",
+        .category = "Editor",
+        .subcategory = "Display",
+        .title = "Bracket Pair Colorization",
+        .description = "Colorize nested brackets by depth instead of using a calm monochrome punctuation tone.",
+        .keywords = {"rainbow", "brackets", "pairs", "delimiters"},
+        .kind = SettingKind::Bool,
+        .default_value = false,
+        .order = 50,
     });
     s.Register(SettingDescriptor{
         .id = "diff.defaultViewMode",
@@ -587,15 +611,113 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     });
   }
 
-  // Keep WorkbenchController observables live-synced whenever a core setting changes.
+  // Keep WorkbenchController and IdeThemeRegistry live-synced whenever a core setting changes.
   std::weak_ptr<Impl> weak_impl = impl_;
+  std::weak_ptr<IdeRuntime> weak_runtime_for_themes = weak_from_this();
+
+  auto sync_themes_to_settings_and_commands = [weak_impl, weak_runtime_for_themes] {
+    auto impl = weak_impl.lock();
+    if (!impl || !impl->themes || !impl->settings || !impl->commands) {
+      return;
+    }
+    if (impl->syncing_theme.exchange(true)) {
+      return;
+    }
+    struct Guard {
+      std::atomic<bool>& flag;
+      ~Guard() { flag.store(false); }
+    } guard{impl->syncing_theme};
+
+    const auto all = impl->themes->AllThemes();
+    const std::string active_id = impl->themes->ActiveThemeId();
+
+    std::vector<std::string> old_cmds;
+    {
+      std::lock_guard lock(impl->runtime_mutex);
+      old_cmds.swap(impl->registered_theme_commands);
+    }
+    for (const auto& cmd_id : old_cmds) {
+      (void)impl->commands->UnregisterCommand(cmd_id);
+    }
+
+    if (all.size() >= 2) {
+      std::vector<SettingEnumOption> opts;
+      opts.reserve(all.size());
+      std::vector<std::string> keywords = {"theme", "color", "appearance", "light", "dark"};
+      std::string default_id = all.front().id;
+      for (const auto& t : all) {
+        opts.push_back(SettingEnumOption{
+            .value = t.id,
+            .label = t.label,
+            .description = t.description,
+        });
+        keywords.push_back(t.label);
+        if (!t.family.empty()) {
+          keywords.push_back(t.family);
+        }
+        if (!impl->options.default_theme_id.empty() && t.id == impl->options.default_theme_id) {
+          default_id = t.id;
+        }
+      }
+
+      impl->settings->Register(SettingDescriptor{
+          .id = "appearance.theme",
+          .category = "Appearance",
+          .subcategory = "Theme",
+          .title = "Color Theme",
+          .description = "Select the design system and color theme for the workbench, editor, diff viewer, and terminal.",
+          .keywords = std::move(keywords),
+          .kind = SettingKind::Enum,
+          .default_value = default_id,
+          .enum_options = std::move(opts),
+          .order = 10,
+      });
+
+      if (!active_id.empty() && impl->settings->GetString("appearance.theme") != active_id) {
+        (void)impl->settings->Set("appearance.theme", active_id);
+      }
+
+      std::vector<std::string> new_cmds;
+      new_cmds.reserve(all.size());
+      for (const auto& t : all) {
+        const std::string cmd_id = "ide.theme." + t.id;
+        const std::string target_id = t.id;
+        impl->commands->RegisterCommand(
+            CommandDescriptor{
+                .id = cmd_id,
+                .title = "Color Theme: " + t.label,
+                .category = "Appearance",
+            },
+            [weak_runtime_for_themes, target_id](std::string_view) {
+              if (auto self = weak_runtime_for_themes.lock()) {
+                if (self->Themes()->SetActiveTheme(target_id)) {
+                  (void)self->Settings()->Set("appearance.theme", target_id);
+                }
+              }
+            }
+        );
+        new_cmds.push_back(cmd_id);
+      }
+      {
+        std::lock_guard lock(impl->runtime_mutex);
+        impl->registered_theme_commands = std::move(new_cmds);
+      }
+    } else {
+      (void)impl->settings->Unregister("appearance.theme");
+    }
+  };
+
+  impl_->themes_unsubscribe = impl_->themes->Subscribe(sync_themes_to_settings_and_commands);
+
   impl_->settings_subscription =
       impl_->settings->Subscribe("", [weak_impl](const std::string& id, const SettingValue& value) {
         auto impl = weak_impl.lock();
         if (!impl || !impl->workbench) return;
         if (id == "appearance.theme") {
           if (const auto* s = std::get_if<std::string>(&value)) {
-            impl->workbench->SetDarkTheme(*s != "light");
+            if (!impl->syncing_theme.load()) {
+              (void)impl->themes->SetActiveTheme(*s);
+            }
           }
         } else if (id == "editor.fontSize") {
           if (const auto* d = std::get_if<double>(&value)) {
@@ -819,9 +941,12 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const bool next_dark = !self->Workbench()->IsDarkTheme();
-          (void)self->Settings()->Set("appearance.theme", std::string(next_dark ? "dark" : "light"));
-          self->Workbench()->SetDarkTheme(next_dark);
+          if (self->Themes()->ToggleBrightness()) {
+            const std::string active = self->Themes()->ActiveThemeId();
+            if (!active.empty()) {
+              (void)self->Settings()->Set("appearance.theme", active);
+            }
+          }
         }
       }
   );
@@ -1365,7 +1490,6 @@ ApplicationHook Install(IdeOptions options) {
       // Windowless test runtimes may not expose platform storage directories.
     }
     runtime->Initialize(data_dir);
-    runtime->Workbench()->SetDarkTheme(opts.dark_theme_default);
 
     auto app_scope = UseApplicationTaskScope();
     runtime->BindApplicationTaskScope(app_scope);

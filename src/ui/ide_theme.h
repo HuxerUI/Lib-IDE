@@ -1,14 +1,16 @@
 #pragma once
 
 /// @file
-/// @brief High-craft Obsidian Carbon Dark & Porcelain Light IDE ThemeDefinition, harmonized
-///        CodeEditor/DiffEditor theme builder, and Terminal ANSI palette.
+/// @brief Internal UI theme helpers resolving ambient `IdeWorkbenchStyle`, `IdeWorkbenchPalette`,
+///        harmonized `CodeEditor`/`DiffEditor` themes, and `Terminal` ANSI palettes.
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
 
 #include <huxerui/huxerui.h>
+#include <huxerui/ide/theme.h>
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 #include <huxerui/codeeditor/theme.h>
@@ -20,46 +22,7 @@
 
 namespace huxerui::ide::ui {
 
-/// Semantic IDE color system with clear architectural luminance steps:
-/// `rail_bg` / `chrome_bg` (frame) < `sidebar_bg` (panels) < `editor_bg` (canvas) < `elevated_bg` (overlays/menus).
-struct IdePalette {
-  /// Recessed activity bar background (`#141416` dark / `#EFEFF2` light).
-  Color rail_bg;
-  /// Title bar, tab strip well, and status bar background (`#161619` dark / `#F3F4F6` light).
-  Color chrome_bg;
-  /// Docked sidebars and bottom tool panels (`#19191D` dark / `#F7F8FA` light).
-  Color sidebar_bg;
-  /// Primary code editor canvas, active tab, and terminal canvas (`#1E1E22` dark / `#FFFFFF` light).
-  Color editor_bg;
-  /// Floating surfaces: context menus, Quick Open, Command Palette, Find bar (`#24242A` dark / `#FFFFFF` light).
-  Color elevated_bg;
-  /// Recessed input box surface (`#131317` dark / `#FFFFFF` light).
-  Color input_bg;
-  /// Subtle hover state for rows, tabs, and icon targets.
-  Color hover_bg;
-  /// Active / selected row or focused pill surface.
-  Color active_bg;
-  /// Subtle 1dp architectural hairline divider.
-  Color hairline;
-  /// Crisp rim border for elevated popups, menus, and floating bars.
-  Color strong_border;
-  /// Tertiary muted ink (shortcut hints, directory paths, line numbers).
-  Color muted_text;
-  /// Search match highlight fill and foreground.
-  Color match_highlight_bg;
-  Color match_highlight_fg;
-  /// Git semantic accents.
-  Color git_added;
-  Color git_modified;
-  Color git_deleted;
-  Color git_warning;
-  /// File-type iconography accents.
-  Color icon_code_blue;
-  Color icon_data_amber;
-  Color icon_doc_violet;
-  Color icon_build_green;
-  Color icon_accent_coral;
-};
+using IdePalette = IdeWorkbenchPalette;
 
 /// Returns a color with an adjusted alpha channel in `[0, 1]`.
 inline Color WithAlpha(Color color, float alpha) noexcept {
@@ -67,422 +30,257 @@ inline Color WithAlpha(Color color, float alpha) noexcept {
   return color;
 }
 
-/// Returns the semantic Obsidian Carbon Dark or Porcelain Light IDE palette.
-inline IdePalette GetIdePalette(bool dark) noexcept {
-  if (dark) {
-    return IdePalette{
-        .rail_bg = Color::Rgb(20, 20, 22),
-        .chrome_bg = Color::Rgb(22, 22, 25),
-        .sidebar_bg = Color::Rgb(25, 25, 29),
-        .editor_bg = Color::Rgb(30, 30, 34),
-        .elevated_bg = Color::Rgb(36, 36, 42),
-        .input_bg = Color::Rgb(19, 19, 23),
-        .hover_bg = Color::Rgb(40, 40, 48),
-        .active_bg = Color::Rgb(42, 52, 74),
-        .hairline = Color::Rgb(42, 42, 50),
-        .strong_border = Color::Rgb(58, 58, 70),
-        .muted_text = Color::Rgb(106, 106, 120),
-        .match_highlight_bg = Color::Rgb(251, 191, 36, 0.24F),
-        .match_highlight_fg = Color::Rgb(253, 230, 138),
-        .git_added = Color::Rgb(74, 222, 128),
-        .git_modified = Color::Rgb(96, 165, 250),
-        .git_deleted = Color::Rgb(248, 113, 113),
-        .git_warning = Color::Rgb(251, 191, 36),
-        .icon_code_blue = Color::Rgb(96, 165, 250),
-        .icon_data_amber = Color::Rgb(245, 197, 108),
-        .icon_doc_violet = Color::Rgb(192, 132, 252),
-        .icon_build_green = Color::Rgb(74, 222, 128),
-        .icon_accent_coral = Color::Rgb(251, 146, 60),
-    };
-  }
-  return IdePalette{
-      .rail_bg = Color::Rgb(239, 240, 244),
-      .chrome_bg = Color::Rgb(243, 244, 246),
-      .sidebar_bg = Color::Rgb(247, 248, 250),
-      .editor_bg = Color::Rgb(255, 255, 255),
-      .elevated_bg = Color::Rgb(255, 255, 255),
-      .input_bg = Color::Rgb(255, 255, 255),
-      .hover_bg = Color::Rgb(233, 235, 240),
-      .active_bg = Color::Rgb(219, 232, 253),
-      .hairline = Color::Rgb(226, 229, 235),
-      .strong_border = Color::Rgb(206, 211, 222),
-      .muted_text = Color::Rgb(138, 145, 160),
-      .match_highlight_bg = Color::Rgb(245, 158, 11, 0.24F),
-      .match_highlight_fg = Color::Rgb(146, 64, 14),
-      .git_added = Color::Rgb(22, 163, 74),
-      .git_modified = Color::Rgb(37, 99, 235),
-      .git_deleted = Color::Rgb(220, 38, 38),
-      .git_warning = Color::Rgb(217, 119, 6),
-      .icon_code_blue = Color::Rgb(37, 99, 235),
-      .icon_data_amber = Color::Rgb(180, 105, 14),
-      .icon_doc_violet = Color::Rgb(124, 58, 237),
-      .icon_build_green = Color::Rgb(21, 128, 61),
-      .icon_accent_coral = Color::Rgb(234, 88, 12),
-  };
+/// Reads the active `IdeWorkbenchStyle` from the ambient HuxerUI Environment.
+inline const IdeWorkbenchStyle& UseIdeWorkbenchStyle() {
+  return UseEnvironment<IdeWorkbenchStyle>();
 }
 
-/// Builds a dense, crisp native IDE ThemeDefinition with harmonized surfaces, menus, tooltips, dialogs, and controls.
-inline ThemeDefinition BuildIdeThemeDefinition(bool dark) {
-  ThemeSpec theme = dark ? HuxerDarkThemeSpec() : HuxerLightThemeSpec();
-  const IdePalette pal = GetIdePalette(dark);
-  auto& colors = theme.colors;
-
-  if (dark) {
-    colors.primary = Color::Rgb(91, 141, 249);
-    colors.on_primary = Color::Rgb(255, 255, 255);
-    colors.primary_container = Color::Rgb(35, 50, 82);
-    colors.on_primary_container = Color::Rgb(219, 231, 255);
-    colors.secondary = Color::Rgb(152, 152, 166);
-    colors.on_secondary = Color::Rgb(18, 18, 21);
-    colors.secondary_container = Color::Rgb(36, 36, 44);
-    colors.on_secondary_container = Color::Rgb(226, 226, 232);
-    colors.background = pal.sidebar_bg;
-    colors.surface = pal.editor_bg;
-    colors.surface_container_low = pal.sidebar_bg;
-    colors.surface_container = pal.chrome_bg;
-    colors.surface_container_high = pal.hover_bg;
-    colors.surface_container_highest = pal.active_bg;
-    colors.on_surface = Color::Rgb(230, 230, 235);
-    colors.on_surface_variant = Color::Rgb(152, 152, 166);
-    colors.outline = pal.hairline;
-    colors.error = pal.git_deleted;
-  } else {
-    colors.primary = Color::Rgb(37, 99, 235);
-    colors.on_primary = Color::White();
-    colors.primary_container = Color::Rgb(224, 235, 254);
-    colors.on_primary_container = Color::Rgb(29, 78, 216);
-    colors.secondary = Color::Rgb(99, 104, 116);
-    colors.on_secondary = Color::White();
-    colors.secondary_container = Color::Rgb(235, 237, 242);
-    colors.on_secondary_container = Color::Rgb(24, 24, 27);
-    colors.background = pal.sidebar_bg;
-    colors.surface = pal.editor_bg;
-    colors.surface_container_low = pal.sidebar_bg;
-    colors.surface_container = pal.chrome_bg;
-    colors.surface_container_high = pal.hover_bg;
-    colors.surface_container_highest = pal.active_bg;
-    colors.on_surface = Color::Rgb(24, 24, 27);
-    colors.on_surface_variant = Color::Rgb(91, 97, 110);
-    colors.outline = pal.hairline;
-    colors.error = pal.git_deleted;
+/// Resolves the effective `IdeWorkbenchPalette` from `style` (falling back to `ThemeSpec` derivation).
+inline IdeWorkbenchPalette ResolveIdePalette(const IdeWorkbenchStyle& style, const ThemeSpec& theme) {
+  if (style.palette.has_value()) {
+    return *style.palette;
   }
+  return IdeWorkbenchStyle::PaletteFromThemeSpec(theme);
+}
 
-  theme.typography.title_large = 15.0F;
-  theme.typography.body_large = 13.5F;
-  theme.typography.body_medium = 12.5F;
-  theme.typography.body_small = 11.5F;
-  theme.typography.label_large = 12.0F;
-  theme.shapes.extra_small = 4.0F;
-  theme.shapes.small = 6.0F;
-  theme.shapes.medium = 8.0F;
-  theme.shapes.large = 10.0F;
-  theme.interactions.focus_ring.color = colors.primary;
+/// Reads the active `IdeWorkbenchPalette` from the ambient `IdeWorkbenchStyle` using a pre-fetched `ThemeSpec`.
+inline IdeWorkbenchPalette UseIdePalette(const ThemeSpec& theme) {
+  return ResolveIdePalette(UseEnvironment<IdeWorkbenchStyle>(), theme);
+}
 
-  // Translucent state layers painted behind content so icons and labels stay 100% crisp on hover/press.
-  const Color hover_overlay = dark ? Color::Rgb(255, 255, 255, 0.09F) : Color::Rgb(15, 23, 42, 0.07F);
-  const Color press_overlay = dark ? Color::Rgb(255, 255, 255, 0.16F) : Color::Rgb(15, 23, 42, 0.13F);
-  const Color accent_hover = WithAlpha(colors.primary, dark ? 0.22F : 0.13F);
-  const Color accent_press = WithAlpha(colors.primary, dark ? 0.32F : 0.20F);
-  theme.interactions.indication = Indication{
-      .hover = IndicationLayer{.fill = hover_overlay, .placement = IndicationPlacement::BehindContent},
-      .press = IndicationLayer{.fill = press_overlay, .placement = IndicationPlacement::BehindContent},
+/// Reads the active `IdeWorkbenchPalette` from the ambient `IdeWorkbenchStyle` and `ThemeSpec`.
+inline IdeWorkbenchPalette UseIdePalette() {
+  return ResolveIdePalette(UseEnvironment<IdeWorkbenchStyle>(), UseTheme());
+}
+
+/// Resolves the effective syntax preset (`"geist"`, `"github"`, `"everforest"`) when `configured` is `"auto"`.
+inline std::string ResolveEffectiveSyntaxTheme(std::string_view configured,
+                                               const IdeWorkbenchStyle& wb_style,
+                                               const std::shared_ptr<IdeThemeRegistry>& themes) {
+  if (!configured.empty() && configured != "auto") {
+    return std::string(configured);
+  }
+  if (!wb_style.default_syntax_theme.empty()) {
+    return wb_style.default_syntax_theme;
+  }
+  if (themes) {
+    if (const auto active = themes->ActiveTheme(); active && !active->default_syntax_theme.empty()) {
+      return active->default_syntax_theme;
+    }
+  }
+  return "geist";
+}
+
+/// Builds a non-destructive IDE-density Environment overlay from the host's active control styles.
+/// Preserves the host design system's colors, borders, shadows, and ripple indications (Material 3,
+/// Huxer, Studio, or custom), while harmonizing oversized mobile controls (48dp IconButton, 56dp
+/// TextField) and ensuring menus, trees, and inputs stay proportionate to `theme.typography` and
+/// `wb_style.control_chrome`.
+inline Environment BuildCompactIdeControlEnvironment(const ThemeSpec& theme, const IdeWorkbenchStyle& wb_style) {
+  auto clamp_font = [](const Font& f, float max_size) -> Font {
+    return f.Size() > max_size ? f.WithSize(max_size) : f;
+  };
+  auto clamp_insets = [](const EdgeInsets& e, float max_h, float max_v) -> EdgeInsets {
+    return EdgeInsets{
+        .top = std::min(e.top, max_v),
+        .right = std::min(e.right, max_h),
+        .bottom = std::min(e.bottom, max_v),
+        .left = std::min(e.left, max_h),
+    };
   };
 
-  auto definition = HuxerThemeDefinition(theme, {.glass = false});
-  definition.Set(DividerStyle{.color = pal.hairline});
-  definition.Set(SystemBarsAppearance{
-      .status_bar_background = pal.chrome_bg,
-      .navigation_bar_background = pal.chrome_bg,
-      .status_bar_content = dark ? SystemBarContentBrightness::Light : SystemBarContentBrightness::Dark,
-      .navigation_bar_content = dark ? SystemBarContentBrightness::Light : SystemBarContentBrightness::Dark,
-  });
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float body_px = std::clamp(theme.typography.body_medium, 12.0F, 14.5F);
 
-  definition.Set(ScrollBarStyle{
-      .thickness = 6.0F,
-      .minimum_thumb_extent = 24.0F,
-      .margin = 2.0F,
-      .corner_radius = 3.0F,
-      .track_color = Color::Transparent(),
-      .thumb_color = dark ? Color::Rgb(255, 255, 255, 0.16F) : Color::Rgb(0, 0, 0, 0.18F),
-  });
+  Environment env;
 
-  definition.Set(ProgressBarStyle{
-      .height = 2.0F,
-      .track_color = WithAlpha(colors.primary, dark ? 0.16F : 0.12F),
-      .indicator = colors.primary,
-      .corner_radius = 1.0F,
-      .indeterminate_motion = ProgressBarIndeterminateMotion::Sweep,
-      .indeterminate_fraction = 0.34F,
-      .animation_duration = 1.05,
-  });
+  IconButtonStyle icon_btn = UseEnvironment<IconButtonStyle>();
+  icon_btn.icon_size = std::min(icon_btn.icon_size, 15.0F);
+  icon_btn.minimum_interactive_size = std::min(icon_btn.minimum_interactive_size, 26.0F);
+  icon_btn.state_layer_size = std::min(icon_btn.state_layer_size, 26.0F);
+  if (is_flat) {
+    icon_btn.normal.corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(icon_btn));
 
-  definition.Set(ProgressCircleStyle{
-      .size = 18.0F,
-      .stroke_width = 2.0F,
-      .track_color = WithAlpha(colors.primary, dark ? 0.16F : 0.12F),
-      .indeterminate_track_color = WithAlpha(colors.primary, dark ? 0.14F : 0.10F),
-      .indicator_color = colors.primary,
-      .animation_duration = 0.85,
-  });
+  ButtonStyle btn = UseEnvironment<ButtonStyle>();
+  btn.label_style.font = clamp_font(btn.label_style.font, 12.5F);
+  btn.padding = clamp_insets(btn.padding, 14.0F, 5.0F);
+  btn.minimum_width = 0.0F;
+  btn.minimum_height = std::min(btn.minimum_height, 28.0F);
+  if (is_flat) {
+    btn.normal.corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(btn));
 
-  // Compact IDE secondary button (clean neutral surface; primary CTA overrides Background/Foreground).
-  definition.Set(ButtonStyle{
-      .normal = {
-          .background = pal.hover_bg,
-          .foreground = colors.on_surface,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
-          .corner_radii = CornerRadii{5.0F},
-      },
-      .disabled = {
-          .background = colors.surface_container,
-          .foreground = WithAlpha(colors.on_surface_variant, 0.45F),
-      },
-      .label_style = TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), colors.on_surface},
-      .padding = EdgeInsets::Symmetric(10.0F, 4.0F),
-      .minimum_width = 0.0F,
-      .minimum_height = 26.0F,
-      .indication = Indication{
-          .hover = IndicationLayer{.fill = hover_overlay,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-          .press = IndicationLayer{.fill = press_overlay,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-      },
-  });
+  ChipStyle chip = UseEnvironment<ChipStyle>();
+  chip.label_style.font = clamp_font(chip.label_style.font, 11.5F);
+  chip.padding = clamp_insets(chip.padding, 9.0F, 3.0F);
+  chip.icon_size = std::min(chip.icon_size, 13.5F);
+  chip.icon_spacing = std::min(chip.icon_spacing, 5.0F);
+  chip.minimum_height = std::min(chip.minimum_height, 24.0F);
+  if (is_flat) {
+    chip.normal.corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(chip));
 
-  // Compact toolbar icon button.
-  definition.Set(IconButtonStyle{
-      .normal = {
-          .foreground = colors.on_surface_variant,
-          .corner_radii = CornerRadii{5.0F},
-      },
-      .disabled = {
-          .foreground = WithAlpha(colors.on_surface_variant, 0.35F),
-      },
-      .icon_size = 14.5F,
-      .minimum_interactive_size = 24.0F,
-      .state_layer_size = 24.0F,
-      .indication = Indication{
-          .hover = IndicationLayer{.fill = hover_overlay,
-                                   .foreground = colors.on_surface,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-          .press = IndicationLayer{.fill = press_overlay,
-                                   .foreground = colors.on_surface,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-      },
-  });
+  SegmentedButtonStyle seg = UseEnvironment<SegmentedButtonStyle>();
+  seg.label_style.font = clamp_font(seg.label_style.font, 11.5F);
+  seg.padding = clamp_insets(seg.padding, 10.0F, 3.0F);
+  seg.icon_size = std::min(seg.icon_size, 14.0F);
+  seg.icon_spacing = std::min(seg.icon_spacing, 5.0F);
+  seg.minimum_segment_width = std::min(seg.minimum_segment_width, 44.0F);
+  seg.minimum_height = std::min(seg.minimum_height, 26.0F);
+  if (is_flat) {
+    seg.corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(seg));
 
-  // Crisp toggle chip (Aa / ab / .* / Amend).
-  definition.Set(ChipStyle{
-      .normal = {
-          .background = Color::Transparent(),
-          .foreground = colors.on_surface_variant,
-          .border = Border{.color = pal.hairline, .width = 1.0F},
-          .corner_radii = CornerRadii{4.0F},
-      },
-      .selected = {
-          .background = colors.primary_container,
-          .foreground = colors.on_primary_container,
-          .border = Border{.color = WithAlpha(colors.primary, 0.65F), .width = 1.0F},
-      },
-      .label_style = TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium), colors.on_surface_variant},
-      .padding = EdgeInsets::Symmetric(6.0F, 2.0F),
-      .icon_size = 12.5F,
-      .icon_spacing = 4.0F,
-      .minimum_height = 22.0F,
-      .indication = theme.interactions.indication,
-      .selected_indication = theme.interactions.indication,
-  });
+  TreeViewStyle tree = UseEnvironment<TreeViewStyle>();
+  tree.show_focus_indicator = false;
+  tree.indent_guide = WithAlpha(theme.colors.on_surface, theme.brightness == ThemeBrightness::Dark ? 0.085F : 0.075F);
+  tree.item_extent = std::min(tree.item_extent, is_m3 ? 28.0F : 25.0F);
+  tree.item_spacing = is_m3 ? 2.0F : 1.0F;
+  tree.item_inset = is_flat ? 4.0F : 6.0F;
+  tree.indentation = std::min(tree.indentation, 15.0F);
+  tree.indicator_size = std::min(tree.indicator_size, 11.5F);
+  tree.item_padding = std::min(tree.item_padding, 6.0F);
+  if (is_m3) {
+    tree.selected_background = theme.colors.secondary_container;
+    tree.item_corner_radii = CornerRadii{8.0F};
+  } else if (is_flat) {
+    tree.item_corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(tree));
 
-  // Sleek segmented toggle for Code/Split/Preview and Side-by-Side/Unified Diff.
-  definition.Set(SegmentedButtonStyle{
-      .corner_radii = CornerRadii{5.0F},
-      .background = pal.input_bg,
-      .selected_background = pal.active_bg,
-      .label_style = TextStyle{Font::System(11.5F), colors.on_surface_variant},
-      .selected_label = colors.on_surface,
-      .border = Border{.color = pal.hairline, .width = 1.0F},
-      .selected_border = Border{.color = WithAlpha(colors.primary, 0.45F), .width = 1.0F},
-      .padding = EdgeInsets::Symmetric(9.0F, 2.0F),
-      .icon_size = 13.0F,
-      .icon_spacing = 4.0F,
-      .minimum_segment_width = 46.0F,
-      .minimum_height = 23.0F,
-      .indication = theme.interactions.indication,
-      .selected_indication = theme.interactions.indication,
-  });
+  TextFieldStyle field = UseEnvironment<TextFieldStyle>();
+  field.label_placement = TextFieldLabelPlacement::Hidden;
+  field.standard.minimum_height = std::min(field.standard.minimum_height, 28.0F);
+  field.filled.minimum_height = std::min(field.filled.minimum_height, 28.0F);
+  field.outlined.minimum_height = std::min(field.outlined.minimum_height, 28.0F);
+  if (is_m3) {
+    // Desktop Material 3 uses Outlined 8dp fields for compact IDE inputs instead of 56dp mobile underline Filled fields.
+    const bool dark = theme.brightness == ThemeBrightness::Dark;
+    field.variant = TextFieldVariant::Outlined;
+    field.outlined.background = theme.colors.surface;
+    field.outlined.border = WithAlpha(theme.colors.outline, dark ? 0.50F : 0.42F);
+    field.outlined.hovered_border = WithAlpha(theme.colors.on_surface, dark ? 0.54F : 0.45F);
+    field.outlined.focused_border = theme.colors.primary;
+    field.outlined.corner_radii = CornerRadii{8.0F};
+    field.focused_border_width = 1.5F;
+    field.placeholder_style.foreground = WithAlpha(theme.colors.on_surface_variant, 0.70F);
+  } else if (is_flat) {
+    field.outlined.corner_radii = CornerRadii{4.0F};
+    field.filled.corner_radii = CornerRadii::Top(4.0F);
+  }
+  field.text_style.font = clamp_font(field.text_style.font, 12.5F);
+  field.placeholder_style.font = clamp_font(field.placeholder_style.font, 12.5F);
+  field.padding = clamp_insets(field.padding, is_m3 ? 10.0F : 9.0F, 4.0F);
+  field.leading_icon_size = std::min(field.leading_icon_size, 14.5F);
+  field.trailing_icon_size = std::min(field.trailing_icon_size, 14.5F);
+  env.Set(std::move(field));
 
-  // Dense IDE Explorer TreeView rows (23dp height, crisp 14dp indent, subtle selection highlight).
-  definition.Set(TreeViewStyle{
-      .background = Color::Transparent(),
-      .foreground = colors.on_surface,
-      .disabled_foreground = WithAlpha(colors.on_surface_variant, 0.45F),
-      .selected_background = pal.active_bg,
-      .active_background = pal.hover_bg,
-      .focus_indicator = colors.primary,
-      .item_extent = 23.0F,
-      .indentation = 14.0F,
-      .indicator_size = 11.0F,
-      .item_padding = 6.0F,
-      .item_corner_radii = CornerRadii{4.0F},
-      .indication = Indication{
-          .hover = IndicationLayer{.fill = hover_overlay,
-                                   .corner_radii = CornerRadii{4.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-          .press = IndicationLayer{.fill = press_overlay,
-                                   .corner_radii = CornerRadii{4.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-      },
-  });
-
-  // Native macOS / Zed style Context & Dropdown Menu.
-  definition.Set(MenuStyle{
-      .surface = {
-          .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
-          .corner_radii = CornerRadii{8.0F},
-          .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.56F : 0.16F), {0.0F, 6.0F}, 22.0F, 0.0F},
-      },
-      .foreground = colors.on_surface,
-      .shortcut_foreground = pal.muted_text,
-      .icon_tint = colors.on_surface_variant,
-      .item_indication = Indication{
-          .hover = IndicationLayer{.fill = accent_hover,
-                                   .foreground = colors.on_surface,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-          .press = IndicationLayer{.fill = accent_press,
-                                   .foreground = colors.on_surface,
-                                   .corner_radii = CornerRadii{5.0F},
-                                   .placement = IndicationPlacement::BehindContent},
-      },
-      .separator_color = pal.hairline,
-      .separator_mode = MenuSeparatorMode::BetweenSections,
-      .separator_thickness = 1.0F,
-      .separator_padding = EdgeInsets::Symmetric(6.0F, 3.0F),
-      .content_padding = EdgeInsets::All(4.0F),
-      .item_padding = EdgeInsets::Symmetric(10.0F, 4.0F),
-      .item_corner_radii = CornerRadii{5.0F},
-      .item_content_spacing = 8.0F,
-      .shortcut_spacing = 24.0F,
-      .icon_size = 14.0F,
-      .minimum_width = 196.0F,
-      .minimum_item_height = 26.0F,
-      .motion = theme.motion.reduced_motion
-                    ? std::nullopt
-                    : std::optional{PresentationMotion{
-                          .enter = PresentationEffect{TweenSpec{0.15, theme.motion.enter}}
-                                       .Opacity(0.0F, TweenSpec{0.09, theme.motion.enter})
-                                       .Scale(0.97F),
-                          .exit = PresentationEffect{TweenSpec{0.09, theme.motion.exit}}.Opacity(0.0F).Scale(0.985F),
-                      }},
-  });
-
-  // Crisp compact Tooltip.
-  definition.Set(TooltipStyle{
-      .surface = {
-          .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
-          .corner_radii = CornerRadii{5.0F},
-          .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.45F : 0.14F), {0.0F, 3.0F}, 10.0F, 0.0F},
-      },
-      .text_style = TextStyle{Font::System(11.5F), colors.on_surface},
-      .padding = EdgeInsets::Symmetric(8.0F, 4.0F),
-      .minimum_height = 22.0F,
-      .hover_delay = 0.45,
-  });
-
-  // Harmonized modal Dialog for confirmations (Delete, Discard Changes, Replace All).
-  definition.Set(DialogStyle{
-      .scrim = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.28F),
-      .surface = {
-          .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
-          .corner_radii = CornerRadii{10.0F},
-          .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.60F : 0.22F), {0.0F, 12.0F}, 32.0F, 0.0F},
-      },
-      .title_style = TextStyle{Font::System(15.0F).WithWeight(FontWeight::SemiBold), colors.on_surface},
-      .message_style = TextStyle{Font::System(12.5F), colors.on_surface_variant},
-      .positive_action_style = TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_primary},
-      .negative_action_style = TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_surface},
-      .positive_action_background = colors.primary,
-      .negative_action_background = pal.hover_bg,
-      .negative_action_border = Border{.color = pal.strong_border, .width = 1.0F},
-      .content_padding = EdgeInsets::All(20.0F),
-      .action_padding = EdgeInsets::Symmetric(14.0F, 6.0F),
-      .content_spacing = 10.0F,
-      .action_spacing = 8.0F,
-      .action_corner_radii = CornerRadii{6.0F},
-      .minimum_action_height = 30.0F,
-      .maximum_width = 420.0F,
-      .motion = theme.motion.reduced_motion
-                    ? std::nullopt
-                    : std::optional{PresentationMotion{
-                          .enter = PresentationEffect{theme.motion.responsive}
-                                       .Opacity(0.0F, TweenSpec{0.12, theme.motion.enter})
-                                       .Offset({0.0F, 6.0F})
-                                       .Scale(0.96F),
-                          .exit = PresentationEffect{TweenSpec{0.12, theme.motion.exit}}
-                                      .Opacity(0.0F, TweenSpec{0.09, theme.motion.exit})
-                                      .Offset({0.0F, 4.0F})
-                                      .Scale(0.98F),
-                      }},
-      .scrim_motion = theme.motion.reduced_motion
-                          ? std::nullopt
-                          : std::optional{ScrimMotion{
-                                TweenSpec{0.16, theme.motion.enter},
-                                TweenSpec{0.12, theme.motion.exit},
-                            }},
-  });
-
-  definition.Set(DrawerStyle{
-      .surface = {
-          .background = pal.sidebar_bg,
-          .shadow = Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.52F : 0.16F), .blur_radius = 20.0F},
-      },
-      .scrim = Color::Rgb(0, 0, 0, dark ? 0.55F : 0.24F),
-      .preferred_width = 276.0F,
-      .minimum_width = 232.0F,
-      .minimum_content_width = 480.0F,
-      .modal_content_reveal = 56.0F,
-      .edge_drag_width = 20.0F,
-      .corner_radius = 10.0F,
-  });
-
-  auto fields = TextFieldStyle::Default();
-  fields.label_placement = TextFieldLabelPlacement::Hidden;
-  fields.standard = {
-      .background = pal.input_bg,
-      .border = pal.hairline,
-      .hovered_border = pal.strong_border,
-      .focused_border = colors.primary,
-      .corner_radii = CornerRadii{5.0F},
-      .minimum_height = 26.0F,
+  // Scale menu item heights proportionally to the active theme's body font size so menus never feel squished,
+  // and guarantee section separators render cleanly across every design system (including Material 3).
+  MenuStyle menu = UseEnvironment<MenuStyle>();
+  const float target_menu_item_h = is_m3 ? std::max(34.0F, body_px * 2.45F) : std::max(30.0F, body_px * 2.35F);
+  menu.minimum_item_height = std::clamp(menu.minimum_item_height, target_menu_item_h, target_menu_item_h + 2.0F);
+  menu.item_padding = EdgeInsets{
+      .top = std::clamp(menu.item_padding.top, is_m3 ? 6.0F : 5.0F, 8.0F),
+      .right = std::clamp(menu.item_padding.right, 10.0F, 14.0F),
+      .bottom = std::clamp(menu.item_padding.bottom, is_m3 ? 6.0F : 5.0F, 8.0F),
+      .left = std::clamp(menu.item_padding.left, 10.0F, 14.0F),
   };
-  fields.outlined = fields.standard;
-  fields.filled = fields.standard;
-  fields.text_style = TextStyle{Font::System(12.0F), colors.on_surface};
-  fields.placeholder_style = TextStyle{Font::System(12.0F), pal.muted_text};
-  fields.padding = EdgeInsets::Symmetric(8.0F, 3.0F);
-  fields.leading_icon_size = 14.0F;
-  fields.trailing_icon_size = 14.0F;
-  fields.caret = colors.primary;
-  fields.selection = WithAlpha(colors.primary, 0.28F);
-  fields.composition = colors.primary;
-  definition.Set(fields);
+  menu.content_padding = EdgeInsets{
+      .top = std::max(menu.content_padding.top, is_m3 ? 6.0F : 4.0F),
+      .right = std::max(menu.content_padding.right, is_m3 ? 4.0F : 4.0F),
+      .bottom = std::max(menu.content_padding.bottom, is_m3 ? 6.0F : 4.0F),
+      .left = std::max(menu.content_padding.left, is_m3 ? 4.0F : 4.0F),
+  };
+  menu.icon_size = std::clamp(menu.icon_size, 14.0F, is_m3 ? 16.0F : 15.0F);
+  menu.minimum_width = std::clamp(menu.minimum_width, 180.0F, 210.0F);
+  if (menu.separator_mode == MenuSeparatorMode::None) {
+    menu.separator_mode = MenuSeparatorMode::BetweenSections;
+  }
+  if (menu.separator_padding.top < 2.0F && menu.separator_padding.bottom < 2.0F) {
+    menu.separator_padding = EdgeInsets::Symmetric(is_m3 ? 8.0F : 6.0F, 4.0F);
+  }
+  if (is_m3) {
+    menu.surface.corner_radii = CornerRadii{8.0F};
+    menu.item_corner_radii = CornerRadii{6.0F};
+  } else if (is_flat) {
+    menu.surface.corner_radii = CornerRadii{6.0F};
+    menu.item_corner_radii = CornerRadii{4.0F};
+  }
+  env.Set(std::move(menu));
 
-  return definition;
+  TooltipStyle tip = UseEnvironment<TooltipStyle>();
+  tip.text_style.font = clamp_font(tip.text_style.font, 11.5F);
+  tip.padding = clamp_insets(tip.padding, 8.0F, 4.0F);
+  tip.minimum_height = std::min(tip.minimum_height, 22.0F);
+  env.Set(std::move(tip));
+
+  SwitchStyle sw = UseEnvironment<SwitchStyle>();
+  if (sw.height > 22.0F) {
+    const float k = 22.0F / sw.height;
+    sw.width *= k;
+    sw.height = 22.0F;
+    sw.minimum_interactive_height = std::min(sw.minimum_interactive_height, 24.0F);
+    sw.state_layer_size *= k;
+    sw.corner_radius *= k;
+    sw.unchecked_thumb_radius *= k;
+    sw.checked_thumb_radius *= k;
+    sw.pressed_thumb_extension *= k;
+  }
+  env.Set(std::move(sw));
+
+  ProgressBarStyle pbar = UseEnvironment<ProgressBarStyle>();
+  pbar.height = std::min(pbar.height, 2.5F);
+  env.Set(std::move(pbar));
+
+  ProgressCircleStyle pcirc = UseEnvironment<ProgressCircleStyle>();
+  pcirc.size = std::min(pcirc.size, 20.0F);
+  pcirc.stroke_width = std::min(pcirc.stroke_width, 2.2F);
+  env.Set(std::move(pcirc));
+
+  ScrollBarStyle sb = UseEnvironment<ScrollBarStyle>();
+  sb.thickness = std::min(sb.thickness, 6.5F);
+  env.Set(std::move(sb));
+
+  return env;
 }
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-/// Builds a bespoke `EditorTheme` harmonized 1:1 with Obsidian Carbon Dark / Porcelain Light surfaces.
-/// Uses balanced editorial pigments (desaturated, high-legibility inks with clear semantic separation)
-/// and a calm 3-tone architectural bracket cycle instead of high-chroma neon rainbows.
-inline codeeditor::EditorTheme BuildIdeEditorTheme(bool dark) {
-  const IdePalette pal = GetIdePalette(dark);
+/// Builds a modern `EditorTheme` harmonized with the ambient `ThemeSpec`, `IdeWorkbenchPalette`,
+/// and optional theme-provided `IdeSyntaxPalette` (used automatically when `syntax_theme == "auto"`).
+inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
+                                                   const IdeWorkbenchPalette& pal,
+                                                   std::string_view syntax_theme = "geist",
+                                                   bool rainbow_brackets = false,
+                                                   const std::optional<IdeSyntaxPalette>& custom_syntax = std::nullopt) {
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  using ES = codeeditor::EditorStyle;
+  using ETS = codeeditor::EditorTextStyle;
+
+  if (!custom_syntax.has_value() && syntax_theme == "everforest" && dark) {
+    codeeditor::EditorTheme ed = codeeditor::EditorTheme::Everforest();
+    ed.background_color = pal.editor_bg;
+    ed.gutter_background = pal.editor_bg;
+    ed.caret_width = 1.6F;
+    ed.selection_text_color = Color::Transparent();
+    ed.scrollbar_track_color = Color::Transparent();
+    ed.split_line_color = Color::Rgb(255, 255, 255, 0.055F);
+    ed.guide_color = Color::Rgb(255, 255, 255, 0.060F);
+    if (!rainbow_brackets) {
+      const Color quiet = Color::Rgb(157, 169, 160);
+      for (std::uint32_t i = 0; i < 8; ++i) {
+        ed.DefineTextStyle(static_cast<std::uint32_t>(ES::RainbowFirst) + i, ETS{.foreground = quiet});
+      }
+    }
+    return ed;
+  }
+
   codeeditor::EditorTheme ed = dark ? codeeditor::EditorTheme::Dark() : codeeditor::EditorTheme::Light();
   ed.background_color = pal.editor_bg;
   ed.gutter_background = pal.editor_bg;
@@ -490,156 +288,243 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(bool dark) {
   ed.selection_text_color = Color::Transparent();
   ed.scrollbar_track_color = Color::Transparent();
 
-  using ES = codeeditor::EditorStyle;
-  using ETS = codeeditor::EditorTextStyle;
+  const bool is_github = (syntax_theme == "github");
+  const bool is_everforest_light = (syntax_theme == "everforest" && !dark);
+  const Color accent = theme.colors.primary;
 
   if (dark) {
-    // Obsidian Carbon Dark — Editorial Dusk palette (calm tonal harmony on #1E1E22 canvas).
-    ed.text_color = Color::Rgb(216, 220, 230);
-    ed.cursor_color = Color::Rgb(114, 168, 232);
-    ed.selection_color = Color::Rgb(114, 168, 232, 0.22F);
-    ed.current_line_color = Color::Rgb(255, 255, 255, 0.035F);
-    ed.line_number_color = Color::Rgb(90, 93, 110);
-    ed.current_line_number_color = Color::Rgb(186, 191, 206);
-    ed.split_line_color = Color::Rgb(255, 255, 255, 0.055F);
-    ed.guide_color = Color::Rgb(255, 255, 255, 0.065F);
-    ed.link_color = Color::Rgb(114, 168, 232);
-    ed.link_active_color = Color::Rgb(147, 192, 245);
-    ed.bracket_highlight_bg_color = Color::Rgb(114, 168, 232, 0.14F);
-    ed.bracket_highlight_border_color = Color::Rgb(114, 168, 232, 0.44F);
-    ed.document_highlight_text_bg_color = Color::Rgb(255, 255, 255, 0.075F);
-    ed.document_highlight_read_bg_color = Color::Rgb(114, 168, 232, 0.14F);
-    ed.document_highlight_write_bg_color = Color::Rgb(217, 148, 100, 0.16F);
-    ed.inlay_hint_bg_color = Color::Rgb(255, 255, 255, 0.055F);
-    ed.inlay_hint_text_color = Color::Rgb(142, 148, 166);
-    ed.inlay_hint_icon_color = Color::Rgb(142, 148, 166);
-    ed.gutter_icon_color = Color::Rgb(136, 142, 160);
-    ed.fold_placeholder_bg_color = Color::Rgb(255, 255, 255, 0.075F);
-    ed.fold_placeholder_text_color = Color::Rgb(170, 176, 192);
-    ed.scrollbar_thumb_color = Color::Rgb(255, 255, 255, 0.14F);
-    ed.scrollbar_thumb_active_color = Color::Rgb(255, 255, 255, 0.28F);
+    ed.text_color = theme.colors.on_surface;
+    ed.cursor_color = accent;
+    ed.selection_color = WithAlpha(accent, 0.22F);
+    ed.current_line_color = Color::Rgb(255, 255, 255, 0.030F);
+    ed.line_number_color = WithAlpha(pal.muted_text, 0.85F);
+    ed.current_line_number_color = WithAlpha(theme.colors.on_surface, 0.88F);
+    ed.split_line_color = Color::Rgb(255, 255, 255, 0.050F);
+    ed.guide_color = Color::Rgb(255, 255, 255, 0.055F);
+    ed.link_color = accent;
+    ed.link_active_color = Color::Rgb(130, 194, 255);
+    ed.bracket_highlight_bg_color = WithAlpha(accent, 0.14F);
+    ed.bracket_highlight_border_color = WithAlpha(accent, 0.42F);
+    ed.document_highlight_text_bg_color = Color::Rgb(255, 255, 255, 0.070F);
+    ed.document_highlight_read_bg_color = WithAlpha(accent, 0.14F);
+    ed.document_highlight_write_bg_color = Color::Rgb(242, 163, 101, 0.16F);
+    ed.inlay_hint_bg_color = Color::Rgb(255, 255, 255, 0.052F);
+    ed.inlay_hint_text_color = Color::Rgb(138, 144, 162);
+    ed.inlay_hint_icon_color = Color::Rgb(138, 144, 162);
+    ed.gutter_icon_color = Color::Rgb(128, 134, 152);
+    ed.fold_placeholder_bg_color = Color::Rgb(255, 255, 255, 0.070F);
+    ed.fold_placeholder_text_color = Color::Rgb(172, 178, 194);
+    ed.scrollbar_thumb_color = Color::Rgb(255, 255, 255, 0.13F);
+    ed.scrollbar_thumb_active_color = Color::Rgb(255, 255, 255, 0.27F);
     ed.diff_divider_background = pal.sidebar_bg;
     ed.diff_divider_border_color = pal.hairline;
     ed.completion_bg_color = pal.elevated_bg;
     ed.completion_border_color = pal.strong_border;
     ed.completion_selected_bg_color = pal.active_bg;
-    ed.completion_label_color = Color::Rgb(226, 229, 238);
-    ed.completion_detail_color = Color::Rgb(138, 142, 158);
-    ed.search_match_bg_color = Color::Rgb(223, 184, 120, 0.22F);
-    ed.search_current_bg_color = Color::Rgb(223, 184, 120, 0.42F);
-    ed.search_current_border_color = Color::Rgb(223, 184, 120);
-    ed.diff_added_background = Color::Rgb(148, 196, 124, 0.11F);
-    ed.diff_removed_background = Color::Rgb(222, 120, 132, 0.12F);
-    ed.diff_modified_background = Color::Rgb(114, 168, 232, 0.12F);
-    ed.diff_added_gutter = Color::Rgb(148, 196, 124, 0.22F);
-    ed.diff_removed_gutter = Color::Rgb(222, 120, 132, 0.24F);
-    ed.diff_modified_gutter = Color::Rgb(114, 168, 232, 0.22F);
-    ed.diff_added_word_background = Color::Rgb(148, 196, 124, 0.26F);
-    ed.diff_removed_word_background = Color::Rgb(222, 120, 132, 0.28F);
-    ed.diff_modified_word_background = Color::Rgb(114, 168, 232, 0.26F);
+    ed.completion_label_color = theme.colors.on_surface;
+    ed.completion_detail_color = pal.muted_text;
+    ed.search_match_bg_color = Color::Rgb(232, 188, 104, 0.22F);
+    ed.search_current_bg_color = Color::Rgb(232, 188, 104, 0.42F);
+    ed.search_current_border_color = Color::Rgb(232, 188, 104);
+    ed.diff_added_background = WithAlpha(pal.git_added, 0.10F);
+    ed.diff_removed_background = WithAlpha(pal.git_deleted, 0.11F);
+    ed.diff_modified_background = WithAlpha(pal.git_modified, 0.11F);
+    ed.diff_added_gutter = WithAlpha(pal.git_added, 0.20F);
+    ed.diff_removed_gutter = WithAlpha(pal.git_deleted, 0.22F);
+    ed.diff_modified_gutter = WithAlpha(pal.git_modified, 0.20F);
+    ed.diff_added_word_background = WithAlpha(pal.git_added, 0.25F);
+    ed.diff_removed_word_background = WithAlpha(pal.git_deleted, 0.26F);
+    ed.diff_modified_word_background = WithAlpha(pal.git_modified, 0.25F);
 
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(196, 140, 224)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(148, 196, 124)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                       ETS{.foreground = Color::Rgb(107, 114, 132), .font_style = codeeditor::FONT_STYLE_ITALIC});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(217, 148, 100)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(222, 120, 132)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(107, 185, 181)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(223, 184, 120)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(114, 168, 232)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(216, 220, 230)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(127, 134, 152)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(217, 176, 108)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(222, 120, 132)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(114, 168, 232)});
+    if (custom_syntax.has_value()) {
+      const auto& s = *custom_syntax;
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = s.keyword});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = s.string_literal});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = s.number});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = s.builtin});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = s.type_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = s.class_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = s.function_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = s.variable});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = s.punctuation});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = s.annotation});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = s.preprocessor});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = s.url});
+    } else if (is_github) {
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(255, 123, 114)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(165, 214, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = Color::Rgb(126, 134, 148), .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(121, 192, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(121, 192, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(121, 192, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(255, 166, 87)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(210, 168, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(230, 237, 243)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(128, 136, 150)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(255, 166, 87)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(255, 123, 114)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(121, 192, 255)});
+    } else {
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(247, 95, 143)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(88, 213, 163)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = Color::Rgb(104, 110, 126), .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(242, 163, 101)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(242, 163, 101)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(82, 168, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(82, 168, 255)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(191, 122, 240)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(234, 236, 239)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(110, 116, 133)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(232, 188, 104)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(247, 95, 143)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(82, 168, 255)});
+    }
 
-    // Calm 3-tone architectural bracket hierarchy (dusk blue / champagne brass / soft orchid).
+    const Color quiet_punct = ed.text_styles.at(static_cast<std::uint32_t>(ES::Punctuation)).foreground;
     const std::array<Color, 3> bracket_tones = {
-        Color::Rgb(122, 153, 191),
-        Color::Rgb(189, 160, 107),
-        Color::Rgb(164, 132, 184),
+        Color::Rgb(118, 168, 224),
+        Color::Rgb(210, 178, 118),
+        Color::Rgb(178, 138, 214),
     };
     for (std::uint32_t i = 0; i < 8; ++i) {
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::RainbowFirst) + i,
-                         ETS{.foreground = bracket_tones[i % bracket_tones.size()]});
+                         ETS{.foreground = rainbow_brackets ? bracket_tones[i % bracket_tones.size()] : quiet_punct});
     }
+    const Color heading_fg = ed.text_styles.at(static_cast<std::uint32_t>(ES::Class)).foreground;
     for (std::uint32_t i = 0; i < 6; ++i) {
       ed.DefineTextStyle(codeeditor::markdown_heading_style_base + i,
-                         ETS{.foreground = Color::Rgb(114, 168, 232), .font_style = codeeditor::FONT_STYLE_BOLD});
+                         ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
     }
   } else {
-    // Porcelain Light — Editorial Ink palette (refined low-glare pigments on pure #FFFFFF canvas).
-    ed.text_color = Color::Rgb(36, 41, 47);
-    ed.cursor_color = Color::Rgb(31, 86, 176);
-    ed.selection_color = Color::Rgb(37, 99, 235, 0.14F);
-    ed.current_line_color = Color::Rgb(15, 23, 42, 0.030F);
-    ed.line_number_color = Color::Rgb(158, 166, 180);
-    ed.current_line_number_color = Color::Rgb(51, 65, 85);
-    ed.split_line_color = Color::Rgb(15, 23, 42, 0.060F);
-    ed.guide_color = Color::Rgb(15, 23, 42, 0.065F);
-    ed.link_color = Color::Rgb(31, 86, 176);
-    ed.link_active_color = Color::Rgb(29, 78, 216);
-    ed.bracket_highlight_bg_color = Color::Rgb(37, 99, 235, 0.09F);
-    ed.bracket_highlight_border_color = Color::Rgb(37, 99, 235, 0.34F);
-    ed.document_highlight_text_bg_color = Color::Rgb(15, 23, 42, 0.065F);
-    ed.document_highlight_read_bg_color = Color::Rgb(37, 99, 235, 0.09F);
-    ed.document_highlight_write_bg_color = Color::Rgb(174, 78, 25, 0.12F);
-    ed.inlay_hint_bg_color = Color::Rgb(15, 23, 42, 0.048F);
-    ed.inlay_hint_text_color = Color::Rgb(100, 110, 126);
-    ed.inlay_hint_icon_color = Color::Rgb(110, 120, 136);
-    ed.gutter_icon_color = Color::Rgb(120, 130, 146);
-    ed.fold_placeholder_bg_color = Color::Rgb(15, 23, 42, 0.060F);
-    ed.fold_placeholder_text_color = Color::Rgb(82, 92, 108);
-    ed.scrollbar_thumb_color = Color::Rgb(15, 23, 42, 0.14F);
-    ed.scrollbar_thumb_active_color = Color::Rgb(15, 23, 42, 0.28F);
+    if (is_everforest_light) {
+      ed.background_color = pal.editor_bg;
+      ed.gutter_background = pal.editor_bg;
+    }
+    ed.text_color = theme.colors.on_surface;
+    ed.cursor_color = accent;
+    ed.selection_color = WithAlpha(accent, 0.14F);
+    ed.current_line_color = Color::Rgb(15, 23, 42, 0.028F);
+    ed.line_number_color = WithAlpha(pal.muted_text, 0.78F);
+    ed.current_line_number_color = WithAlpha(theme.colors.on_surface, 0.85F);
+    ed.split_line_color = Color::Rgb(15, 23, 42, 0.055F);
+    ed.guide_color = Color::Rgb(15, 23, 42, 0.055F);
+    ed.link_color = accent;
+    ed.link_active_color = accent;
+    ed.bracket_highlight_bg_color = WithAlpha(accent, 0.09F);
+    ed.bracket_highlight_border_color = WithAlpha(accent, 0.34F);
+    ed.document_highlight_text_bg_color = Color::Rgb(15, 23, 42, 0.060F);
+    ed.document_highlight_read_bg_color = WithAlpha(accent, 0.09F);
+    ed.document_highlight_write_bg_color = Color::Rgb(194, 87, 10, 0.12F);
+    ed.inlay_hint_bg_color = Color::Rgb(15, 23, 42, 0.045F);
+    ed.inlay_hint_text_color = Color::Rgb(106, 115, 130);
+    ed.inlay_hint_icon_color = Color::Rgb(118, 126, 140);
+    ed.gutter_icon_color = Color::Rgb(126, 134, 148);
+    ed.fold_placeholder_bg_color = Color::Rgb(15, 23, 42, 0.055F);
+    ed.fold_placeholder_text_color = Color::Rgb(86, 95, 110);
+    ed.scrollbar_thumb_color = Color::Rgb(15, 23, 42, 0.13F);
+    ed.scrollbar_thumb_active_color = Color::Rgb(15, 23, 42, 0.27F);
     ed.diff_divider_background = pal.sidebar_bg;
     ed.diff_divider_border_color = pal.hairline;
     ed.completion_bg_color = pal.elevated_bg;
     ed.completion_border_color = pal.strong_border;
     ed.completion_selected_bg_color = pal.active_bg;
-    ed.completion_label_color = Color::Rgb(36, 41, 47);
-    ed.completion_detail_color = Color::Rgb(118, 128, 143);
-    ed.search_match_bg_color = Color::Rgb(217, 150, 38, 0.22F);
-    ed.search_current_bg_color = Color::Rgb(217, 150, 38, 0.42F);
-    ed.search_current_border_color = Color::Rgb(180, 105, 14);
-    ed.diff_added_background = Color::Rgb(38, 115, 71, 0.095F);
-    ed.diff_removed_background = Color::Rgb(190, 48, 72, 0.095F);
-    ed.diff_modified_background = Color::Rgb(31, 86, 176, 0.085F);
-    ed.diff_added_gutter = Color::Rgb(38, 115, 71, 0.18F);
-    ed.diff_removed_gutter = Color::Rgb(190, 48, 72, 0.18F);
-    ed.diff_modified_gutter = Color::Rgb(31, 86, 176, 0.16F);
-    ed.diff_added_word_background = Color::Rgb(38, 115, 71, 0.21F);
-    ed.diff_removed_word_background = Color::Rgb(190, 48, 72, 0.21F);
-    ed.diff_modified_word_background = Color::Rgb(31, 86, 176, 0.19F);
+    ed.completion_label_color = theme.colors.on_surface;
+    ed.completion_detail_color = pal.muted_text;
+    ed.search_match_bg_color = Color::Rgb(234, 168, 42, 0.22F);
+    ed.search_current_bg_color = Color::Rgb(234, 168, 42, 0.42F);
+    ed.search_current_border_color = Color::Rgb(194, 87, 10);
+    ed.diff_added_background = WithAlpha(pal.git_added, 0.090F);
+    ed.diff_removed_background = WithAlpha(pal.git_deleted, 0.090F);
+    ed.diff_modified_background = WithAlpha(pal.git_modified, 0.080F);
+    ed.diff_added_gutter = WithAlpha(pal.git_added, 0.17F);
+    ed.diff_removed_gutter = WithAlpha(pal.git_deleted, 0.17F);
+    ed.diff_modified_gutter = WithAlpha(pal.git_modified, 0.15F);
+    ed.diff_added_word_background = WithAlpha(pal.git_added, 0.20F);
+    ed.diff_removed_word_background = WithAlpha(pal.git_deleted, 0.20F);
+    ed.diff_modified_word_background = WithAlpha(pal.git_modified, 0.18F);
 
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(139, 58, 158)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(38, 115, 71)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                       ETS{.foreground = Color::Rgb(138, 148, 163), .font_style = codeeditor::FONT_STYLE_ITALIC});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(174, 78, 25)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(176, 46, 79)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(12, 106, 130)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(15, 107, 117)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(31, 86, 176)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(36, 41, 47)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(118, 128, 143)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(150, 96, 20)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(176, 46, 79)});
-    ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(31, 86, 176)});
+    if (custom_syntax.has_value()) {
+      const auto& s = *custom_syntax;
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = s.keyword});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = s.string_literal});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = s.number});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = s.builtin});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = s.type_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = s.class_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = s.function_name});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = s.variable});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = s.punctuation});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = s.annotation});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = s.preprocessor});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = s.url});
+    } else if (is_github) {
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(207, 34, 46)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(10, 48, 105)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = Color::Rgb(110, 119, 129), .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(5, 80, 174)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(5, 80, 174)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(5, 80, 174)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(149, 56, 0)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(102, 57, 186)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(31, 35, 40)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(110, 119, 129)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(149, 56, 0)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(207, 34, 46)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(9, 105, 218)});
+    } else if (is_everforest_light) {
+      ed.text_color = Color::Rgb(92, 106, 114);
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(218, 98, 99)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(112, 148, 56)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = Color::Rgb(147, 159, 145), .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(214, 114, 62)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(58, 148, 197)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(53, 167, 124)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(205, 148, 32)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(58, 148, 197)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(92, 106, 114)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(138, 148, 140)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(191, 105, 154)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(214, 114, 62)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(58, 148, 197)});
+    } else {
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(214, 31, 105)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(14, 124, 91)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
+                         ETS{.foreground = Color::Rgb(142, 149, 162), .font_style = codeeditor::FONT_STYLE_ITALIC});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(194, 87, 10)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(0, 104, 214)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(0, 104, 214)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Class), ETS{.foreground = Color::Rgb(0, 104, 214)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Function), ETS{.foreground = Color::Rgb(115, 57, 216)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Variable), ETS{.foreground = Color::Rgb(23, 23, 23)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Punctuation), ETS{.foreground = Color::Rgb(138, 146, 160)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Annotation), ETS{.foreground = Color::Rgb(194, 87, 10)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Preprocessor), ETS{.foreground = Color::Rgb(214, 31, 105)});
+      ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Url), ETS{.foreground = Color::Rgb(0, 104, 214)});
+    }
 
-    // Calm 3-tone architectural bracket hierarchy (steel sapphire / antique brass / dusty plum).
+    const Color quiet_punct = ed.text_styles.at(static_cast<std::uint32_t>(ES::Punctuation)).foreground;
     const std::array<Color, 3> bracket_tones = {
-        Color::Rgb(92, 120, 158),
-        Color::Rgb(156, 122, 66),
-        Color::Rgb(131, 100, 154),
+        Color::Rgb(56, 114, 184),
+        Color::Rgb(166, 114, 42),
+        Color::Rgb(126, 86, 178),
     };
     for (std::uint32_t i = 0; i < 8; ++i) {
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::RainbowFirst) + i,
-                         ETS{.foreground = bracket_tones[i % bracket_tones.size()]});
+                         ETS{.foreground = rainbow_brackets ? bracket_tones[i % bracket_tones.size()] : quiet_punct});
     }
+    const Color heading_fg = ed.text_styles.at(static_cast<std::uint32_t>(ES::Class)).foreground;
     for (std::uint32_t i = 0; i < 6; ++i) {
       ed.DefineTextStyle(codeeditor::markdown_heading_style_base + i,
-                         ETS{.foreground = Color::Rgb(31, 86, 176), .font_style = codeeditor::FONT_STYLE_BOLD});
+                         ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
     }
   }
   return ed;
@@ -647,9 +532,9 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(bool dark) {
 #endif
 
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
-/// Builds a harmonized `TerminalStyle` with a curated 16-color ANSI palette for Dark and Light themes.
-inline terminal::TerminalStyle BuildIdeTerminalStyle(bool dark, const ThemeSpec& theme) {
-  const IdePalette pal = GetIdePalette(dark);
+/// Builds a harmonized `TerminalStyle` with a curated 16-color ANSI palette aligned with the ambient theme.
+inline terminal::TerminalStyle BuildIdeTerminalStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal) {
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
   terminal::TerminalStyle style;
   style.font = Font::Monospace(12.5F);
   style.line_height_scale = 1.28F;

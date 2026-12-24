@@ -116,16 +116,19 @@ std::vector<BreadcrumbSegment> BuildBreadcrumbSegments(const std::shared_ptr<Ide
 
 [[huxerui::composable]]
 View ShortcutKeycap(std::string text) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   return Text(std::move(text))
       .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
       .LineLimit(1)
       .With(
           Padding(EdgeInsets::Symmetric(6.0F, 1.5F)),
-          Background{pal.hover_bg},
-          Border{.color = pal.strong_border, .width = 1.0F},
-          CornerRadius(4.0F)
+          Background{is_m3 ? theme.colors.surface_container_highest : pal.hover_bg},
+          Border{.color = is_m3 ? Color::Transparent() : pal.strong_border, .width = is_m3 ? 0.0F : 1.0F},
+          CornerRadius(is_m3 ? 6.0F : (is_flat ? 3.0F : 4.0F))
       );
 }
 
@@ -140,7 +143,7 @@ View StatusActionItem(std::string label,
                       std::optional<View> leading_override = std::nullopt) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const Color text_color = static_cast<bool>(hovered) ? theme.colors.on_surface : foreground;
   const bool interactive = static_cast<bool>(on_click);
 
@@ -365,7 +368,7 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
   const bool insert_spaces = wb->ObservableInsertSpaces();
 
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto indent_anchor = UseViewHandle();
   const auto eol_anchor = UseViewHandle();
@@ -469,67 +472,153 @@ View StatusMessageLeaf(State<std::string> message_state, State<bool> is_error_st
 
 [[huxerui::composable]]
 View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
   const bool compact = UseViewportClass() == ViewportClass::Compact;
   const float font_size = wb->ObservableEditorFontSize();
   const bool custom_zoom = std::abs(font_size - 13.5F) >= 0.25F;
 
-  return Column {
-    Divider(),
-    Row {
-      StatusWorkspaceBadge(runtime, runtime->Workspace()->ObservableSnapshot()),
-      StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
-      StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
-      StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
-      !compact && custom_zoom
-          ? StatusActionItem(
-                std::to_string(static_cast<int>(font_size + 0.5F)) + "px",
-                std::nullopt,
-                theme.colors.primary,
-                "Reset Font Size (" + PrimaryShortcutHint("0") + ")",
-                [runtime] { (void)runtime->Commands()->Execute("ide.view.zoomReset"); },
-                true
-            )
-          : View{},
-      compact ? View{} : StatusDocumentMeta(runtime),
-    }.With(
-        Frame{.height = 24.0F},
-        Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-        Spacing(6.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background{pal.chrome_bg},
-        SafeAreaPadding{.top = false, .right = true, .bottom = true, .left = true}
-    ),
-  }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  View bar = Row {
+    StatusWorkspaceBadge(runtime, runtime->Workspace()->ObservableSnapshot()),
+    StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
+    StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
+    StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
+    !compact && custom_zoom
+        ? StatusActionItem(
+              std::to_string(static_cast<int>(font_size + 0.5F)) + "px",
+              std::nullopt,
+              theme.colors.primary,
+              "Reset Font Size (" + PrimaryShortcutHint("0") + ")",
+              [runtime] { (void)runtime->Commands()->Execute("ide.view.zoomReset"); },
+              true
+          )
+        : View{},
+    compact ? View{} : StatusDocumentMeta(runtime),
+  }.With(
+      Frame{.height = std::max(22.0F, wb_style.status_bar_height)},
+      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Spacing(6.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pal.rail_bg},
+      SafeAreaPadding{.top = false, .right = true, .bottom = true, .left = true}
+  );
+  if (wb_style.show_chrome_dividers) {
+    return Column {
+      Divider(),
+      std::move(bar),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  }
+  return bar;
 }
 
 // ---------------------------------------------------------------------------
-// Editorial Welcome Surface with Live Recent Workspaces & Files
+// Modern Studio Welcome Surface with Quick-Action Cards & Recent Workspace Card
 // ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
-View WelcomeActionRow(std::string label, std::string icon_id, std::string shortcut, std::function<void()> on_click) {
+View WelcomeQuickCard(std::string title,
+                      std::string subtitle,
+                      std::string icon_id,
+                      std::string shortcut,
+                      std::function<void()> on_click) {
+  const auto hovered = UseState(false);
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const auto icon = ui::ResolveIdeIcon(icon_id, 17.0F);
+  const bool lit = static_cast<bool>(hovered);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+
+  const Color card_bg = lit ? pal.elevated_bg : pal.sidebar_bg;
+  const Color card_border = is_m3
+                                ? (lit ? theme.colors.primary : Color::Transparent())
+                                : (lit ? ui::WithAlpha(theme.colors.primary, dark ? 0.42F : 0.30F) : pal.hairline);
+  const Color icon_badge_bg = is_m3
+                                  ? (lit ? theme.colors.primary_container : theme.colors.secondary_container)
+                                  : (lit ? ui::WithAlpha(theme.colors.primary, dark ? 0.22F : 0.12F) : pal.hover_bg);
+  const Color icon_tint = is_m3
+                              ? (lit ? theme.colors.on_primary_container : theme.colors.on_secondary_container)
+                              : (lit ? theme.colors.primary : theme.colors.on_surface_variant);
+
+  View card = Column {
+    Row {
+      Row {
+        icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 16.0F, .height = 16.0F})) : View{},
+      }.With(
+          Frame{.width = 30.0F, .height = 30.0F},
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background{icon_badge_bg},
+          CornerRadius(is_m3 ? 15.0F : (is_flat ? 5.0F : 8.0F))
+      ),
+      Spacer().With(Grow()),
+      shortcut.empty() ? View{} : ShortcutKeycap(std::move(shortcut)),
+    }.With(CrossAlign(CrossAxisAlignment::Center)),
+    Column {
+      Text(std::move(title))
+          .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1),
+      Text(std::move(subtitle))
+          .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+          .LineLimit(1),
+    }.With(Spacing(2.0F)),
+  }.With(
+      Grow(),
+      Padding(EdgeInsets::All(12.0F)),
+      Spacing(12.0F),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{card_bg},
+      Border{.color = card_border, .width = (is_m3 && !lit) ? 0.0F : 1.0F},
+      CornerRadius(is_m3 ? 12.0F : (is_flat ? 6.0F : 10.0F)),
+      PointerCursor(PointerCursorKind::Hand)
+  );
+  if (lit && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) {
+    card = std::move(card).With(Shadow{
+        .color = dark ? Color::Rgb(0, 0, 0, 0.32F) : Color::Rgb(15, 23, 42, 0.08F),
+        .offset = {0.0F, 3.0F},
+        .blur_radius = 10.0F,
+    });
+  }
+
+  return std::move(card)
+      .OnClick(std::move(on_click))
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View WelcomeSecondaryLink(std::string label, std::string icon_id, std::string shortcut, std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
-  const auto icon = ui::ResolveIdeIcon(icon_id, 15.0F);
-  const Color tint = static_cast<bool>(hovered) ? theme.colors.primary : theme.colors.on_surface_variant;
+  const auto pal = ui::UseIdePalette(theme);
+  const auto icon = ui::ResolveIdeIcon(icon_id, 13.5F);
+  const Color fg = static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant;
 
   return Row {
-    icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 15.0F, .height = 15.0F})) : View{},
+    icon ? View(Image(*icon).Tint(static_cast<bool>(hovered) ? theme.colors.primary : pal.muted_text)
+                    .With(Frame{.width = 13.5F, .height = 13.5F}))
+         : View{},
     Text(std::move(label))
-        .Style(TextStyle{.font = Font::System(12.5F), .foreground = theme.colors.on_surface})
-        .With(Grow()),
+        .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium), .foreground = fg})
+        .LineLimit(1),
     shortcut.empty() ? View{} : ShortcutKeycap(std::move(shortcut)),
   }.With(
-      Frame{.height = 32.0F},
+      Frame{.height = 28.0F},
       Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-      Spacing(10.0F),
+      Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(6.0F),
+      CornerRadius(7.0F),
       PointerCursor(PointerCursorKind::Hand)
   )
       .OnClick(std::move(on_click))
@@ -546,7 +635,7 @@ View WelcomeActionRow(std::string label, std::string icon_id, std::string shortc
 View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const auto icon = ui::ResolveFileIcon(entry.display_name, entry.is_directory, false, 14.0F);
   const Color tint = ui::ResolveFileIconTint(entry.display_name, entry.is_directory, pal, theme.colors);
   const std::string full_path = ui::DisplayPathForUri(entry.uri);
@@ -569,12 +658,12 @@ View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
                    .Overflow(TextOverflow::StartEllipsis)
                    .With(Grow())),
   }.With(
-      Frame{.height = 28.0F},
+      Frame{.height = 30.0F},
       Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
       Spacing(8.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(6.0F),
+      CornerRadius(7.0F),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(full_path)
   )
@@ -590,8 +679,13 @@ View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
 
 [[huxerui::composable]]
 View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3_welcome = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat_welcome = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const bool compact = UseViewportClass() == ViewportClass::Compact;
   auto tasks = UseTaskScope();
   auto recents = UseState<std::vector<RecentEntry>>({});
 
@@ -604,7 +698,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   Lifecycle([runtime, tasks, recents] {
     if (auto store = runtime->StateStore()) {
       tasks.Launch([store, recents]() -> Task<void> {
-        auto loaded = co_await store->LoadRecentsAsync(7);
+        auto loaded = co_await store->LoadRecentsAsync(6);
         if (loaded.Succeeded()) {
           recents = std::move(loaded).Value();
         }
@@ -612,10 +706,29 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
     }
   });
 
-  const auto nib_icon = ui::ResolveIdeIcon("nib", 44.0F);
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto nib_icon = ui::ResolveIdeIcon("nib", 46.0F);
   const auto grammar_count = runtime->Syntaxes()->RegisteredLanguages().size();
   const auto recent_list = static_cast<std::vector<RecentEntry>>(recents);
+
+  auto open_folder = [runtime, tasks, picker] {
+    if (!picker) return;
+    tasks.Launch([runtime, picker]() -> Task<void> {
+      auto picked = co_await picker->OpenDirectoryAsync(false);
+      if (picked.has_value()) {
+        co_await runtime->OpenFileReferencesAsync({std::move(*picked)});
+      }
+    });
+  };
+
+  auto open_file = [runtime, tasks, picker] {
+    if (!picker) return;
+    tasks.Launch([runtime, picker]() -> Task<void> {
+      auto picked = co_await picker->OpenFilesAsync();
+      if (!picked.empty()) {
+        co_await runtime->OpenFileReferencesAsync(std::move(picked));
+      }
+    });
+  };
 
   std::vector<View> recent_rows;
   for (const auto& entry : recent_list) {
@@ -633,49 +746,47 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
                           }).Key("recent-" + entry.uri));
   }
 
-  View start_col = Column {
-    Text("START")
-        .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                         .foreground = pal.muted_text})
-        .With(Padding(EdgeInsets{.top = 0.0F, .right = 10.0F, .bottom = 4.0F, .left = 10.0F})),
-    WelcomeActionRow("New File", "file_plus", PrimaryShortcutHint("N"), [runtime] {
-      (void)runtime->Commands()->Execute("ide.file.newDraft");
-    }),
-    WelcomeActionRow("Open File...", "folder_open", {}, [runtime, tasks, picker] {
-      if (!picker) return;
-      tasks.Launch([runtime, picker]() -> Task<void> {
-        auto picked = co_await picker->OpenFilesAsync();
-        if (!picked.empty()) {
-          co_await runtime->OpenFileReferencesAsync(std::move(picked));
-        }
-      });
-    }),
-    WelcomeActionRow("Open Folder...", "folder_plus", {}, [runtime, tasks, picker] {
-      if (!picker) return;
-      tasks.Launch([runtime, picker]() -> Task<void> {
-        auto picked = co_await picker->OpenDirectoryAsync(false);
-        if (picked.has_value()) {
-          co_await runtime->OpenFileReferencesAsync({std::move(*picked)});
-        }
-      });
-    }),
-    WelcomeActionRow("Quick Open...", "search", PrimaryShortcutHint("P"), [runtime] {
-      (void)runtime->Commands()->Execute("ide.quickOpen");
-    }),
-    WelcomeActionRow("Command Palette...", "command", ShiftPrimaryShortcutHint("P"), [runtime] {
-      (void)runtime->Commands()->Execute("ide.commandPalette");
-    }),
-  }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  View quick_cards;
+  if (compact) {
+    quick_cards = Column {
+      WelcomeSecondaryLink("Open Folder...", "folder_plus", {}, open_folder),
+      WelcomeSecondaryLink("New File", "file_plus", PrimaryShortcutHint("N"),
+                           [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
+      WelcomeSecondaryLink("Quick Open...", "search", PrimaryShortcutHint("P"),
+                           [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  } else {
+    quick_cards = Row {
+      WelcomeQuickCard("Open Folder", "Browse workspace", "folder_plus", {}, open_folder),
+      WelcomeQuickCard("New File", "Start clean draft", "file_plus", PrimaryShortcutHint("N"),
+                       [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
+      WelcomeQuickCard("Quick Open", "Jump to any file", "search", PrimaryShortcutHint("P"),
+                       [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
+    }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  View secondary_row = Row {
+    WelcomeSecondaryLink("Open File...", "folder_open", {}, open_file),
+    WelcomeSecondaryLink("Command Palette...", "command", ShiftPrimaryShortcutHint("P"),
+                         [runtime] { (void)runtime->Commands()->Execute("ide.commandPalette"); }),
+    Spacer().With(Grow()),
+  }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
 
   View recents_block;
   if (!recent_rows.empty()) {
     recents_block = Column {
-      Divider(),
-      Text("RECENT")
-          .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                           .foreground = pal.muted_text})
-          .With(Padding(EdgeInsets{.top = 6.0F, .right = 10.0F, .bottom = 4.0F, .left = 10.0F})),
-      Column(std::move(recent_rows)).With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      Text("Recent")
+          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface_variant})
+          .With(Padding(EdgeInsets{.top = 0.0F, .right = 4.0F, .bottom = 4.0F, .left = 4.0F})),
+      Column(std::move(recent_rows)).With(
+          Padding(EdgeInsets::All(6.0F)),
+          Spacing(2.0F),
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Background{pal.sidebar_bg},
+          Border{.color = is_m3_welcome ? Color::Transparent() : pal.hairline, .width = is_m3_welcome ? 0.0F : 1.0F},
+          CornerRadius(is_m3_welcome ? 12.0F : (is_flat_welcome ? 6.0F : 10.0F))
+      ),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
@@ -685,35 +796,35 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
       Row {
         nib_icon
             ? View(Row {
-                Image(*nib_icon).With(Frame{.width = 44.0F, .height = 44.0F}),
+                Image(*nib_icon).With(Frame{.width = 46.0F, .height = 46.0F}),
               }.With(
-                  CornerRadius(11.0F),
+                  CornerRadius(12.0F),
                   Shadow{
-                      .color = Color::Rgb(37, 74, 210, dark ? 0.36F : 0.24F),
-                      .offset = {0.0F, 4.0F},
-                      .blur_radius = 12.0F,
+                      .color = ui::WithAlpha(theme.colors.primary, dark ? 0.34F : 0.20F),
+                      .offset = {0.0F, 5.0F},
+                      .blur_radius = 14.0F,
                   }
               ))
             : View{},
         Column {
           Text(runtime->Options().app_name)
-              .Style(TextStyle{.font = Font::System(22.0F).WithWeight(FontWeight::SemiBold),
+              .Style(TextStyle{.font = Font::System(24.0F).WithWeight(FontWeight::SemiBold),
                                .foreground = theme.colors.on_surface}),
           Text("Fast, native cross-platform code editor")
-              .Style(TextStyle{.font = Font::System(12.5F), .foreground = theme.colors.on_surface_variant}),
+              .Style(TextStyle{.font = Font::System(13.0F), .foreground = theme.colors.on_surface_variant}),
         }.With(Spacing(2.0F)),
       }.With(Spacing(14.0F), CrossAlign(CrossAxisAlignment::Center)),
-      Divider(),
-      std::move(start_col),
+      std::move(quick_cards),
+      std::move(secondary_row),
       std::move(recents_block),
       Text("Drop any file or folder here · " + runtime->Capabilities().platform_name +
            (grammar_count > 0 ? (" · " + std::to_string(grammar_count) + " grammars") : std::string{}))
           .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
-          .With(Padding(EdgeInsets{.top = 4.0F, .right = 10.0F, .bottom = 0.0F, .left = 10.0F})),
+          .With(Padding(EdgeInsets{.top = 2.0F, .right = 4.0F, .bottom = 0.0F, .left = 4.0F})),
     }.With(
-        Frame{.width = 430.0F, .max_width = 460.0F},
-        Padding(EdgeInsets::Symmetric(20.0F, 16.0F)),
-        Spacing(12.0F),
+        Frame{.width = compact ? std::optional<float>{} : std::optional<float>{540.0F}, .max_width = 560.0F},
+        Padding(EdgeInsets::Symmetric(24.0F, 18.0F)),
+        Spacing(14.0F),
         CrossAlign(CrossAxisAlignment::Stretch)
     ),
     Spacer(),
@@ -732,38 +843,37 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
 View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, bool is_active) {
   const auto hovered = UseState(false);
   const auto close_hovered = UseState(false);
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = ui::GetIdePalette(dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto clipboard = ui::TryUseClipboard();
   auto tasks = UseTaskScope();
+  const bool is_hover = static_cast<bool>(hovered);
 
-  // Unified Neutral Elevated Silent Card language shared with the Activity Rail.
-  const Color pill_bg = is_active
-                            ? (dark ? Color::Rgb(40, 40, 48) : Color::White())
-                            : (static_cast<bool>(hovered)
-                                   ? (dark ? Color::Rgb(255, 255, 255, 0.055F) : Color::Rgb(15, 23, 42, 0.048F))
-                                   : Color::Transparent());
-  const Color pill_border =
-      is_active ? (dark ? Color::Rgb(255, 255, 255, 0.085F) : Color::Rgb(15, 23, 42, 0.085F)) : Color::Transparent();
   const Color label_color =
-      (is_active || static_cast<bool>(hovered)) ? theme.colors.on_surface : theme.colors.on_surface_variant;
+      wb_style.tab_chrome == IdeTabChrome::MaterialIndicator
+          ? (is_active ? theme.colors.primary : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant))
+          : ((is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant);
   const std::string scheme = VfsRegistry::ExtractScheme(tab.uri);
   const auto file_icon = scheme == "settings"
                              ? ui::ResolveIdeIcon("settings", 13.0F)
                              : (scheme == "diff" ? ui::ResolveIdeIcon("diff", 13.0F)
                                                  : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F));
-  const Color file_tint = scheme == "settings" || scheme == "diff"
-                              ? theme.colors.primary
-                              : ui::ResolveFileIconTint(tab.display_name, false, pal, theme.colors);
+  const Color file_tint =
+      (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_active)
+          ? theme.colors.primary
+          : (scheme == "settings" || scheme == "diff"
+                 ? theme.colors.primary
+                 : ui::ResolveFileIconTint(tab.display_name, false, pal, theme.colors));
   const auto close_icon = ui::ResolveIdeIcon("close", 11.5F);
   const auto pin_icon = ui::ResolveIdeIcon("pin", 11.0F);
   const std::string uri = tab.uri;
-  const bool show_close = is_active || static_cast<bool>(hovered);
+  const bool show_close = is_active || is_hover;
 
   View trailing;
-  if (tab.is_pinned && !static_cast<bool>(hovered)) {
+  if (tab.is_pinned && !is_hover) {
     trailing = Row {
       pin_icon ? View(Image(*pin_icon)
                           .Tint(theme.colors.primary)
@@ -774,7 +884,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         MainAlign(MainAxisAlignment::Center),
         CrossAlign(CrossAxisAlignment::Center)
     );
-  } else if (tab.is_dirty && !static_cast<bool>(hovered)) {
+  } else if (tab.is_dirty && !is_hover) {
     trailing = Row {
       Column {}.With(
           Frame{.width = 6.5F, .height = 6.5F},
@@ -797,10 +907,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         Frame{.width = 16.0F, .height = 16.0F},
         MainAlign(MainAxisAlignment::Center),
         CrossAlign(CrossAxisAlignment::Center),
-        Background{static_cast<bool>(close_hovered)
-                       ? (dark ? Color::Rgb(255, 255, 255, 0.10F) : Color::Rgb(15, 23, 42, 0.08F))
-                       : Color::Transparent()},
-        CornerRadius(4.0F),
+        Background{static_cast<bool>(close_hovered) ? pal.hover_bg : Color::Transparent()},
+        CornerRadius(wb_style.tab_chrome == IdeTabChrome::MaterialIndicator ? 8.0F : 4.0F),
         PointerCursor(PointerCursorKind::Hand),
         Tooltip(tab.is_pinned ? "Unpin Tab" : "Close Tab")
     )
@@ -832,7 +940,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     tab_tooltip = "Settings";
   }
 
-  View pill = Row {
+  View content_row = Row {
     file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
     Text(tab.display_name)
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
@@ -842,25 +950,89 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         .With(Frame{.max_width = 210.0F}),
     std::move(trailing),
   }.With(
-      Frame{.height = 26.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 9.0F}),
       Spacing(6.0F),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{pill_bg},
-      Border{.color = pill_border, .width = is_active ? 1.0F : 0.0F},
-      CornerRadius(7.0F),
-      PointerCursor(PointerCursorKind::Hand),
-      Tooltip(std::move(tab_tooltip))
+      CrossAlign(CrossAxisAlignment::Center)
   );
-  if (is_active) {
-    pill = std::move(pill).With(Shadow{
-        .color = dark ? Color::Rgb(0, 0, 0, 0.30F) : Color::Rgb(15, 23, 42, 0.075F),
-        .offset = {0.0F, 1.0F},
-        .blur_radius = dark ? 4.0F : 3.0F,
-    });
+
+  View tab_root;
+  if (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator) {
+    // Authentic Material 3 Tab: flat surface, primary active text/icon, 3dp rounded bottom indicator bar, zero border/shadow.
+    const Color hover_wash = is_hover ? ui::WithAlpha(theme.colors.primary, dark ? 0.10F : 0.065F) : Color::Transparent();
+    tab_root = Column {
+      Row {
+        std::move(content_row),
+      }.With(
+          Grow(),
+          Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
+          CrossAlign(CrossAxisAlignment::Center)
+      ),
+      Stack {
+        Column {}.With(
+            Frame{.height = 2.5F},
+            Background{is_active ? theme.colors.primary : Color::Transparent()},
+            CornerRadius(1.25F)
+        ),
+      }.With(
+          Padding(EdgeInsets{.top = 0.0F, .right = 10.0F, .bottom = 0.0F, .left = 12.0F}),
+          Align(HorizontalAlignment::Stretch, VerticalAlignment::Center)
+      ),
+    }.With(
+        Frame{.height = 38.0F},
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background{hover_wash},
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(std::move(tab_tooltip))
+    );
+  } else if (wb_style.tab_chrome == IdeTabChrome::AttachedTopAccent) {
+    // Classic flush attached IDE tab (VS Code / Xcode style): merges into editor_bg with 2dp top accent bar.
+    const Color tab_bg = is_active ? pal.editor_bg : (is_hover ? pal.hover_bg : pal.chrome_bg);
+    tab_root = Row {
+      Column {
+        Column {}.With(
+            Frame{.height = 2.0F},
+            Background{is_active ? theme.colors.primary : Color::Transparent()}
+        ),
+        Row {
+          std::move(content_row),
+        }.With(
+            Grow(),
+            Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 11.0F}),
+            CrossAlign(CrossAxisAlignment::Center)
+        ),
+      }.With(CrossAlign(CrossAxisAlignment::Stretch)),
+      Column {}.With(Frame{.width = 1.0F, .height = 35.0F}, Background{pal.hairline}),
+    }.With(
+        Frame{.height = 35.0F},
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background{tab_bg},
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(std::move(tab_tooltip))
+    );
+  } else {
+    // Studio / Floating Islands elevated rounded pill tab.
+    const Color pill_bg = is_active ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
+    const Color pill_border = is_active ? pal.hairline : Color::Transparent();
+    View pill = Row { std::move(content_row) }.With(
+        Frame{.height = 26.0F},
+        Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 9.0F}),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        Border{.color = pill_border, .width = is_active ? 1.0F : 0.0F},
+        CornerRadius(7.0F),
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(std::move(tab_tooltip))
+    );
+    if (is_active) {
+      pill = std::move(pill).With(Shadow{
+          .color = dark ? Color::Rgb(0, 0, 0, 0.30F) : Color::Rgb(15, 23, 42, 0.075F),
+          .offset = {0.0F, 1.0F},
+          .blur_radius = dark ? 4.0F : 3.0F,
+      });
+    }
+    tab_root = std::move(pill);
   }
 
-  return std::move(pill)
+  return std::move(tab_root)
       .OnClick([runtime, uri] { (void)runtime->Documents()->SetActive(uri); })
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, tab](Point pt) {
         const std::string u = tab.uri;
@@ -932,8 +1104,9 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
   const std::string active_uri = runtime->Documents()->ObservableActiveUri();
   const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
   (void)vm_rev;
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto more_anchor = UseViewHandle();
 
@@ -1033,20 +1206,30 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
                    });
   }
 
+  const bool is_attached = wb_style.tab_chrome == IdeTabChrome::AttachedTopAccent;
+  const bool is_m3_tabs = wb_style.tab_chrome == IdeTabChrome::MaterialIndicator;
+  const float bar_h = is_attached ? 35.0F : 38.0F;
+  const Color strip_bg = is_m3_tabs ? pal.editor_bg : pal.chrome_bg;
+
   return Column {
     Row {
       Row {
         ScrollView(
             Row(std::move(items)).With(
-                Frame{.height = 36.0F},
-                Padding(EdgeInsets{.top = 0.0F, .right = 4.0F, .bottom = 0.0F, .left = 6.0F}),
-                Spacing(4.0F),
+                Frame{.height = bar_h},
+                Padding(EdgeInsets{
+                    .top = 0.0F,
+                    .right = is_attached ? 0.0F : 4.0F,
+                    .bottom = 0.0F,
+                    .left = is_attached ? 0.0F : (is_m3_tabs ? 4.0F : 8.0F),
+                }),
+                Spacing(is_attached ? 0.0F : (is_m3_tabs ? 2.0F : 4.0F)),
                 CrossAlign(CrossAxisAlignment::Center)
             )
         )
             .ScrollAxis(Axis::Horizontal)
-            .With(Grow(), Frame{.height = 36.0F}),
-      }.With(Grow(), Frame{.height = 36.0F}, CrossAlign(CrossAxisAlignment::Center))
+            .With(Grow(), Frame{.height = bar_h}),
+      }.With(Grow(), Frame{.height = bar_h}, CrossAlign(CrossAxisAlignment::Center))
           .On<ViewEvents::ContextMenuRequested>([runtime, menu](Point pt) {
             std::vector<MenuEntry> entries;
             entries.push_back(ui::MakeIdeMenuItem("file_plus", "New File", [runtime] {
@@ -1068,15 +1251,15 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
         std::move(new_btn),
         std::move(more_btn),
       }.With(
-          Frame{.height = 36.0F},
+          Frame{.height = bar_h},
           Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
           Spacing(4.0F),
           CrossAlign(CrossAxisAlignment::Center)
       ),
     }.With(
-        Frame{.height = 36.0F},
+        Frame{.height = bar_h},
         CrossAlign(CrossAxisAlignment::Center),
-        Background{pal.chrome_bg}
+        Background{strip_bg}
     ),
     Divider(),
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
@@ -1094,7 +1277,7 @@ View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime,
                              Color file_tint) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto anchor = UseViewHandle();
   const auto clipboard = ui::TryUseClipboard();
@@ -1189,7 +1372,7 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const auto segments = BuildBreadcrumbSegments(runtime, doc);
   const auto chev = ui::ResolveIdeIcon("chevron_right", 11.0F);
   const auto file_icon = ui::ResolveFileIcon(doc->display_name, false, false, 12.5F);
@@ -1227,12 +1410,13 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
 }
 
 [[huxerui::composable]]
-View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime) {
+View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_island = false) {
   const std::string active_uri = runtime->Documents()->ObservableActiveUri();
   const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
   (void)vm_rev;
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   auto tasks = UseTaskScope();
   auto split_ratio = UseState(0.5F);
 
@@ -1279,7 +1463,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime) {
     }
   }
 
-  return Column {
+  View region = Column {
     EditorTabBar(runtime),
     active_uri.empty() ? View{} : EditorBreadcrumbBar(runtime, active_uri),
     std::move(body),
@@ -1293,11 +1477,47 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime) {
       co_await runtime->OpenFileReferencesAsync(std::move(dropped));
     });
   });
+
+  if (floating_island && wb_style.panel_corner_radius > 0.0F) {
+    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
+      region = std::move(region).With(Border{.color = pal.hairline, .width = 1.0F});
+    }
+    region = std::move(region).With(
+        CornerRadius(wb_style.panel_corner_radius),
+        ClipChildren()
+    );
+    if (wb_style.panel_shadow.has_value()) {
+      region = std::move(region).With(*wb_style.panel_shadow);
+    }
+  }
+  return region;
 }
 
 // ---------------------------------------------------------------------------
 // Keyboard-Driven Spotlight Overlays: Quick Open, Command Palette, Go to Line
 // ---------------------------------------------------------------------------
+
+ThemeDefinition BuildChromelessOverlayFieldTheme(const ThemeSpec& theme, TextFieldStyle field) {
+  field.variant = TextFieldVariant::Outlined;
+  field.label_placement = TextFieldLabelPlacement::Hidden;
+  field.outlined.background = Color::Transparent();
+  field.outlined.border = Color::Transparent();
+  field.outlined.hovered_border = Color::Transparent();
+  field.outlined.focused_border = Color::Transparent();
+  field.outlined.disabled_border = Color::Transparent();
+  field.outlined.focused_shadow = std::nullopt;
+  field.outlined.corner_radii = CornerRadii{0.0F};
+  field.outlined.minimum_height = 28.0F;
+  field.border_width = 0.0F;
+  field.focused_border_width = 0.0F;
+  field.padding = EdgeInsets::Symmetric(2.0F, 4.0F);
+  field.text_style = TextStyle{.font = Font::System(13.5F), .foreground = theme.colors.on_surface};
+  field.placeholder_style = TextStyle{.font = Font::System(13.5F),
+                                      .foreground = ui::WithAlpha(theme.colors.on_surface_variant, 0.72F)};
+  ThemeDefinition def;
+  def.Set(std::move(field));
+  return def;
+}
 
 [[huxerui::composable]]
 View PaletteRowItem(std::string primary,
@@ -1309,36 +1529,45 @@ View PaletteRowItem(std::string primary,
                     std::function<void()> on_click,
                     std::function<void()> on_hover) {
   const auto hovered = UseState(false);
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const bool lit = selected || static_cast<bool>(hovered);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+
+  const Color sel_bg = is_m3 ? theme.colors.secondary_container : pal.active_bg;
+  const Color fg = (selected && is_m3) ? theme.colors.on_secondary_container : theme.colors.on_surface;
 
   return Row {
-    Column {}.With(
-        Frame{.width = 2.0F, .height = 18.0F},
-        Background{selected ? theme.colors.primary : Color::Transparent()},
-        CornerRadius(1.0F)
-    ),
-    icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 14.0F, .height = 14.0F})) : View{},
+    is_m3
+        ? View{}
+        : View(Column {}.With(
+              Frame{.width = 2.0F, .height = 18.0F},
+              Background{selected ? theme.colors.primary : Color::Transparent()},
+              CornerRadius(1.0F)
+          )),
+    icon ? View(Image(*icon).Tint((selected && is_m3) ? fg : icon_tint).With(Frame{.width = 14.0F, .height = 14.0F}))
+         : View{},
     Text(std::move(primary))
         .Style(TextStyle{.font = Font::System(12.5F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Medium),
-                         .foreground = theme.colors.on_surface})
+                         .foreground = fg})
         .LineLimit(1),
     secondary.empty()
         ? Spacer().With(Grow())
         : View(Text(std::move(secondary))
-                   .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
+                   .Style(TextStyle{.font = Font::System(11.5F), .foreground = (selected && is_m3) ? fg : pal.muted_text})
                    .LineLimit(1)
                    .Overflow(TextOverflow::StartEllipsis)
                    .With(Grow())),
     shortcut.empty() ? View{} : ShortcutKeycap(std::move(shortcut)),
   }.With(
-      Frame{.height = 30.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 10.0F, .bottom = 0.0F, .left = 6.0F}),
+      Frame{.height = is_m3 ? 32.0F : 30.0F},
+      Padding(EdgeInsets{.top = 0.0F, .right = 10.0F, .bottom = 0.0F, .left = is_m3 ? 12.0F : 6.0F}),
       Spacing(8.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{selected ? pal.active_bg : (lit ? pal.hover_bg : Color::Transparent())},
-      CornerRadius(5.0F),
+      Background{selected ? sel_bg : (lit ? pal.hover_bg : Color::Transparent())},
+      CornerRadius(is_m3 ? 12.0F : (is_flat ? 4.0F : 5.0F)),
       PointerCursor(PointerCursorKind::Hand)
   )
       .OnClick(std::move(on_click))
@@ -1359,9 +1588,12 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
   if (!visible) {
     return View{};
   }
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = ui::GetIdePalette(dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
   auto focus = UseViewHandle();
@@ -1421,23 +1653,26 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
         .OnClick([wb] { wb->SetQuickOpenVisible(false); }),
     Stack {
       Column {
-        Row {
-          search_icon
-              ? View(Image(*search_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
-              : View{},
-          TextField(query)
-              .Placeholder("Go to file by name...")
-              .OnChanged([query, selected_idx](const TextEditingValue& next) {
-                query = next;
-                selected_idx = 0U;
-              })
-              .OnSubmitted(open_selected)
-              .With(focus, Grow()),
-          ShortcutKeycap("Esc"),
-        }.With(
-            Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
-            Spacing(8.0F),
-            CrossAlign(CrossAxisAlignment::Center)
+        Theme(
+            BuildChromelessOverlayFieldTheme(theme, UseEnvironment<TextFieldStyle>()),
+            Row {
+              search_icon
+                  ? View(Image(*search_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
+                  : View{},
+              TextField(query)
+                  .Placeholder("Go to file by name...")
+                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                    query = next;
+                    selected_idx = 0U;
+                  })
+                  .OnSubmitted(open_selected)
+                  .With(focus, Grow()),
+              ShortcutKeycap("Esc"),
+            }.With(
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
         ),
         Divider(),
         rows.empty()
@@ -1461,9 +1696,10 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
           Frame{.width = 560.0F, .max_width = 600.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = pal.strong_border, .width = 1.0F},
-          CornerRadius(10.0F),
-          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.62F : 0.22F), .offset = {0.0F, 10.0F}, .blur_radius = 30.0F}
+          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+          CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
+          ClipChildren(),
+          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
       ).Key("quick-open-card"),
     }.With(
         Padding(EdgeInsets{.top = 48.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
@@ -1502,9 +1738,12 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   if (!visible) {
     return View{};
   }
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = ui::GetIdePalette(dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
   auto focus = UseViewHandle();
@@ -1560,23 +1799,26 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
         .OnClick([wb] { wb->SetCommandPaletteVisible(false); }),
     Stack {
       Column {
-        Row {
-          cmd_icon
-              ? View(Image(*cmd_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
-              : View{},
-          TextField(query)
-              .Placeholder("Type a command...")
-              .OnChanged([query, selected_idx](const TextEditingValue& next) {
-                query = next;
-                selected_idx = 0U;
-              })
-              .OnSubmitted(run_selected)
-              .With(focus, Grow()),
-          ShortcutKeycap("Esc"),
-        }.With(
-            Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
-            Spacing(8.0F),
-            CrossAlign(CrossAxisAlignment::Center)
+        Theme(
+            BuildChromelessOverlayFieldTheme(theme, UseEnvironment<TextFieldStyle>()),
+            Row {
+              cmd_icon
+                  ? View(Image(*cmd_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
+                  : View{},
+              TextField(query)
+                  .Placeholder("Type a command...")
+                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                    query = next;
+                    selected_idx = 0U;
+                  })
+                  .OnSubmitted(run_selected)
+                  .With(focus, Grow()),
+              ShortcutKeycap("Esc"),
+            }.With(
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
         ),
         Divider(),
         ScrollView(Column(std::move(rows))
@@ -1596,9 +1838,10 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
           Frame{.width = 560.0F, .max_width = 600.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = pal.strong_border, .width = 1.0F},
-          CornerRadius(10.0F),
-          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.62F : 0.22F), .offset = {0.0F, 10.0F}, .blur_radius = 30.0F}
+          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+          CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
+          ClipChildren(),
+          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
       ).Key("command-palette-card"),
     }.With(
         Padding(EdgeInsets{.top = 48.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
@@ -1637,9 +1880,12 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
   if (!visible) {
     return View{};
   }
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = ui::GetIdePalette(dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   auto input = UseState(TextEditingValue{});
   auto focus = UseViewHandle();
   auto tasks = UseTaskScope();
@@ -1676,28 +1922,32 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
         .OnClick([wb] { wb->SetGotoLineVisible(false); }),
     Stack {
       Column {
-        Row {
-          Text(":")
-              .Style(TextStyle{.font = Font::Monospace(14.0F).WithWeight(FontWeight::Bold),
-                               .foreground = theme.colors.primary}),
-          TextField(input)
-              .Placeholder("Go to line (e.g. 42 or 42:10)...")
-              .OnChanged([input](const TextEditingValue& v) { input = v; })
-              .OnSubmitted(commit_goto)
-              .With(focus, Grow()),
-          ShortcutKeycap("↵"),
-        }.With(
-            Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
-            Spacing(8.0F),
-            CrossAlign(CrossAxisAlignment::Center)
+        Theme(
+            BuildChromelessOverlayFieldTheme(theme, UseEnvironment<TextFieldStyle>()),
+            Row {
+              Text(":")
+                  .Style(TextStyle{.font = Font::Monospace(14.0F).WithWeight(FontWeight::Bold),
+                                   .foreground = theme.colors.primary}),
+              TextField(input)
+                  .Placeholder("Go to line (e.g. 42 or 42:10)...")
+                  .OnChanged([input](const TextEditingValue& v) { input = v; })
+                  .OnSubmitted(commit_goto)
+                  .With(focus, Grow()),
+              ShortcutKeycap("↵"),
+            }.With(
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
         ),
       }.With(
           Frame{.width = 380.0F, .max_width = 420.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = pal.strong_border, .width = 1.0F},
-          CornerRadius(10.0F),
-          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 8.0F}, .blur_radius = 24.0F}
+          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+          CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
+          ClipChildren(),
+          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.52F : 0.18F), .offset = {0.0F, 8.0F}, .blur_radius = 24.0F}
       ).Key("goto-line-card"),
     }.With(
         Padding(EdgeInsets{.top = 48.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
@@ -1720,39 +1970,63 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
   const auto hovered = UseState(false);
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const WorkspaceSnapshot ws = runtime->Workspace()->ObservableSnapshot();
   const auto search_icon = ui::ResolveIdeIcon("search", 13.0F);
+  const bool is_hover = static_cast<bool>(hovered);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   std::string caption = runtime->Options().app_name;
   if (!ws.folders.empty()) {
     caption = ws.folders.front().name;
   }
 
-  return Row {
+  const Color pill_bg = is_m3
+                            ? (is_hover ? theme.colors.surface_container_highest : theme.colors.surface_container_high)
+                            : (is_flat ? (is_hover ? pal.hover_bg : pal.input_bg)
+                                       : (is_hover ? pal.elevated_bg : pal.chrome_bg));
+  const float pill_h = is_m3 ? 28.0F : (is_flat ? 24.0F : 26.0F);
+  const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 8.0F);
+
+  View pill = Row {
     search_icon
         ? View(Image(*search_icon).Tint(pal.muted_text).With(Frame{.width = 13.0F, .height = 13.0F}))
         : View{},
     Text(caption + " — Quick Open")
         .Style(TextStyle{.font = Font::System(12.0F),
-                         .foreground = static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant})
+                         .foreground = is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .With(Grow()),
     Text(PrimaryShortcutHint("P"))
-        .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text}),
+        .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
+        .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
+              Background{pal.hover_bg},
+              CornerRadius(is_m3 ? 8.0F : 4.0F)),
   }.With(
-      Frame{.width = 340.0F, .height = 24.0F, .max_width = 420.0F},
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Frame{.width = 360.0F, .height = pill_h, .max_width = 440.0F},
+      Padding(EdgeInsets{.top = 0.0F, .right = is_m3 ? 10.0F : 6.0F, .bottom = 0.0F, .left = is_m3 ? 12.0F : 10.0F}),
       Spacing(7.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{static_cast<bool>(hovered) ? pal.hover_bg : pal.input_bg},
-      Border{.color = pal.hairline, .width = 1.0F},
-      CornerRadius(6.0F),
+      Background{pill_bg},
+      Border{.color = is_m3 ? Color::Transparent() : (is_hover ? pal.strong_border : pal.hairline),
+             .width = is_m3 ? 0.0F : 1.0F},
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip("Quick Open File (" + PrimaryShortcutHint("P") + ")")
-  )
+  );
+  if (wb_style.control_chrome == IdeControlChrome::ElevatedSoft) {
+    pill = std::move(pill).With(Shadow{
+        .color = dark ? Color::Rgb(0, 0, 0, 0.22F) : Color::Rgb(15, 23, 42, 0.05F),
+        .offset = {0.0F, 1.0F},
+        .blur_radius = 3.0F,
+    });
+  }
+  return std::move(pill)
       .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); })
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
         if (ev.type == HoverEventType::Enter) {
@@ -1764,11 +2038,80 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
-View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
+View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 14.0F) {
+  const auto themes_reg = runtime->Themes();
+  const std::string active_id = themes_reg->ObservableActiveThemeId();
+  const std::uint64_t rev = themes_reg->ObservableRevision();
+  (void)rev;
+
+  const auto all = themes_reg->AllThemes();
+  if (all.size() < 2) {
+    return View{};
+  }
+
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto menu = UseMenu();
+  const auto anchor = UseViewHandle();
+
+  if (all.size() == 2) {
+    const auto icon = ui::ResolveIdeIcon(dark ? "sun" : "moon", icon_size);
+    if (!icon) {
+      return View{};
+    }
+    return IconButton(*icon, "Toggle Theme")
+        .With(Tooltip(dark ? "Switch to Light Theme" : "Switch to Dark Theme"))
+        .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.view.toggleTheme"); })
+        .Key("titlebar-theme-picker");
+  }
+
+  std::string active_label = active_id;
+  for (const auto& t : all) {
+    if (t.id == active_id) {
+      active_label = t.label;
+      break;
+    }
+  }
+  const auto palette_icon = ui::ResolveIdeIcon("palette", icon_size);
+  const auto fallback_icon = palette_icon ? palette_icon : ui::ResolveIdeIcon(dark ? "sun" : "moon", icon_size);
+  if (!fallback_icon) {
+    return View{};
+  }
+
+  return IconButton(*fallback_icon, "Color Theme")
+      .With(anchor, Tooltip("Color Theme: " + active_label))
+      .OnClick([runtime, themes_reg, menu, anchor, all, active_id] {
+        std::vector<MenuEntry> entries;
+        std::string prev_family;
+        bool first = true;
+        for (const auto& t : all) {
+          if (!first && !t.family.empty() && !prev_family.empty() && t.family != prev_family) {
+            entries.push_back(MenuSection{});
+          }
+          first = false;
+          prev_family = t.family;
+          const std::string tid = t.id;
+          const char* icon_id = (t.brightness == ThemeBrightness::Dark) ? "moon" : "sun";
+          entries.push_back(
+              ui::MakeIdeMenuItem(icon_id, t.label, [runtime, themes_reg, tid] {
+                if (themes_reg->SetActiveTheme(tid)) {
+                  (void)runtime->Settings()->Set("appearance.theme", tid);
+                }
+              }).Checked(t.id == active_id)
+          );
+        }
+        menu.Show(anchor, std::move(entries),
+                  MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
+      })
+      .Key("titlebar-theme-picker");
+}
+
+[[huxerui::composable]]
+View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
-  const bool dark = wb->ObservableDarkTheme();
   const bool left_open = wb->ObservableLeftVisible();
   const bool bottom_open = wb->ObservableBottomVisible();
   const bool right_open = wb->ObservableRightVisible();
@@ -1785,12 +2128,12 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto left_icon = ui::ResolveIdeIcon(left_open ? "panel_left_active" : "panel_left", 15.0F);
   const auto bottom_icon = ui::ResolveIdeIcon(bottom_open ? "panel_bottom_active" : "panel_bottom", 15.0F);
   const auto right_icon = ui::ResolveIdeIcon(right_open ? "panel_right_active" : "panel_right", 15.0F);
-  const auto theme_icon = ui::ResolveIdeIcon(dark ? "sun" : "moon", 14.0F);
 
   auto zone_toggle = [&](const std::optional<VectorAsset>& icon, const char* label, bool active, PanelZone zone) -> View {
     if (!icon) {
       return View{};
     }
+    // Persistent layout toggles rely on filled vs outlined glyphs + ink contrast (no noisy colored pill backgrounds).
     return IconButton(*icon, label)
         .With(
             Foreground(active ? theme.colors.on_surface : theme.colors.on_surface_variant),
@@ -1799,49 +2142,59 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
         .OnClick([wb, zone] { wb->ToggleZone(zone); });
   };
 
-  return Column {
-    WindowTitleBar {
-      Row {
-        nib_icon
-            ? View(Image(*nib_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
-            : View{},
-        Text(runtime->Options().app_name)
-            .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
-                             .foreground = theme.colors.on_surface}),
-      }.With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Center)),
-      Spacer().With(Grow()),
-      CommandCenterPill(runtime),
-      Spacer().With(Grow()),
-      Row {
-        has_left ? zone_toggle(left_icon, "Toggle Left Sidebar", left_open, PanelZone::Left) : View{},
-        has_bottom ? zone_toggle(bottom_icon, "Toggle Bottom Panel", bottom_open, PanelZone::Bottom) : View{},
-        has_right ? zone_toggle(right_icon, "Toggle Right Sidebar", right_open, PanelZone::Right) : View{},
-        (has_left || has_bottom || has_right) ? View(Divider(Axis::Vertical).With(Frame{.height = 14.0F})) : View{},
-        theme_icon
-            ? View(IconButton(*theme_icon, "Toggle Theme")
-                       .With(Tooltip(dark ? "Switch to Light Theme" : "Switch to Dark Theme"))
-                       .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.view.toggleTheme"); }))
-            : View{},
-      }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+  View layout_cluster;
+  if (has_left || has_bottom || has_right) {
+    layout_cluster = Row {
+      has_left ? zone_toggle(left_icon, "Toggle Left Sidebar", left_open, PanelZone::Left) : View{},
+      has_bottom ? zone_toggle(bottom_icon, "Toggle Bottom Panel", bottom_open, PanelZone::Bottom) : View{},
+      has_right ? zone_toggle(right_icon, "Toggle Right Sidebar", right_open, PanelZone::Right) : View{},
     }.With(
-        Frame{.height = 36.0F},
-        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-        Spacing(8.0F),
-        Background{pal.rail_bg},
-        SafeAreaPadding{.top = true, .right = false, .bottom = false, .left = false}
-    ),
-    Divider(),
-  }.With(CrossAlign(CrossAxisAlignment::Stretch));
+        Spacing(2.0F),
+        CrossAlign(CrossAxisAlignment::Center)
+    );
+  }
+
+  View bar = WindowTitleBar {
+    Row {
+      nib_icon
+          ? View(Image(*nib_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
+          : View{},
+      Text(runtime->Options().app_name)
+          .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface}),
+    }.With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Spacer().With(Grow()),
+    CommandCenterPill(runtime),
+    Spacer().With(Grow()),
+    Row {
+      std::move(layout_cluster),
+      ThemeSwitcherButton(runtime, 14.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(
+      Frame{.height = std::max(32.0F, wb_style.title_bar_height)},
+      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Spacing(8.0F),
+      Background{pal.rail_bg},
+      SafeAreaPadding{.top = true, .right = false, .bottom = false, .left = false}
+  );
+  if (wb_style.show_chrome_dividers) {
+    return Column {
+      std::move(bar),
+      Divider(),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  }
+  return bar;
 }
 
 // ---------------------------------------------------------------------------
-// Adaptive Shells: Expanded / Medium / Compact
+// Adaptive Shells: Expanded / Medium / Compact (driven by ambient IdeWorkbenchStyle)
 // ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
 View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
   const bool show_menu_bar = !runtime->Capabilities().is_mobile && !runtime->Capabilities().is_web;
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
@@ -1849,63 +2202,101 @@ View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
   (void)panel_rev;
   (void)layout_rev;
 
-  const bool left_open = wb->ObservableLeftVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Left).empty();
-  const bool right_open = wb->ObservableRightVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Right).empty();
+  const bool has_left_rail = !ui::PanelsForEffectiveZone(runtime, PanelZone::Left).empty();
+  const bool has_right_rail = !ui::PanelsForEffectiveZone(runtime, PanelZone::Right).empty();
+  const bool left_open = wb->ObservableLeftVisible() && has_left_rail;
+  const bool right_open = wb->ObservableRightVisible() && has_right_rail;
   const bool bottom_open =
       wb->ObservableBottomVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
 
   const float left_w = wb->ObservableLeftWidthDp();
   const float right_w = wb->ObservableRightWidthDp();
   const float bottom_h = wb->ObservableBottomHeightDp();
+  const float gap = std::max(0.0F, wb_style.panel_gap);
+  const float half_gap = gap * 0.5F;
 
   View center_vertical = SplitLayout {
-    CenterEditorRegion(runtime).With(Grow()).Key("split-center-editor"),
+    Column {
+      CenterEditorRegion(runtime, true),
+    }.With(
+        Padding(EdgeInsets{.top = 0.0F, .right = 0.0F, .bottom = bottom_open ? half_gap : 0.0F, .left = 0.0F}),
+        Grow(),
+        CrossAlign(CrossAxisAlignment::Stretch)
+    ).Key("split-center-editor"),
     bottom_open
-        ? ui::DockedPanelContainer(runtime, PanelZone::Bottom)
-              .With(Frame{.height = bottom_h, .min_height = 110.0F, .max_height = 540.0F})
-              .Key("split-bottom-panel")
+        ? Column {
+            ui::DockedPanelContainer(runtime, PanelZone::Bottom),
+          }.With(
+              Padding(EdgeInsets{.top = half_gap, .right = 0.0F, .bottom = 0.0F, .left = 0.0F}),
+              Frame{.height = bottom_h, .min_height = 116.0F, .max_height = 540.0F},
+              CrossAlign(CrossAxisAlignment::Stretch)
+          ).Key("split-bottom-panel")
         : View{},
   }
       .Orientation(Axis::Vertical)
-      .ShowSeparators(true)
+      .ShowSeparators(wb_style.show_split_separators)
       .OnChanged([wb, bottom_open](const std::vector<SplitChange>& changes) {
         if (!bottom_open) {
           return;
         }
         for (const auto& ch : changes) {
           if (ch.index == 1 && ch.frame.height.has_value()) {
-            wb->SetZoneExtentDp(PanelZone::Bottom, std::clamp(*ch.frame.height, 110.0F, 540.0F));
+            wb->SetZoneExtentDp(PanelZone::Bottom, std::clamp(*ch.frame.height, 116.0F, 540.0F));
           }
         }
       })
-      .With(Grow());
+      .With(
+          Padding(EdgeInsets{
+              .top = 0.0F,
+              .right = right_open ? half_gap : 0.0F,
+              .bottom = 0.0F,
+              .left = left_open ? half_gap : 0.0F,
+          }),
+          Grow()
+      );
 
   View horizontal_workspace = SplitLayout {
     left_open
-        ? ui::DockedPanelContainer(runtime, PanelZone::Left)
-              .With(Frame{.width = left_w, .min_width = 180.0F, .max_width = 520.0F})
-              .Key("split-left-panel")
+        ? Column {
+            ui::DockedPanelContainer(runtime, PanelZone::Left),
+          }.With(
+              Padding(EdgeInsets{.top = 0.0F, .right = half_gap, .bottom = 0.0F, .left = 0.0F}),
+              Frame{.width = left_w, .min_width = 186.0F, .max_width = 520.0F},
+              CrossAlign(CrossAxisAlignment::Stretch)
+          ).Key("split-left-panel")
         : View{},
     std::move(center_vertical).Key("split-center-col"),
     right_open
-        ? ui::DockedPanelContainer(runtime, PanelZone::Right)
-              .With(Frame{.width = right_w, .min_width = 180.0F, .max_width = 520.0F})
-              .Key("split-right-panel")
+        ? Column {
+            ui::DockedPanelContainer(runtime, PanelZone::Right),
+          }.With(
+              Padding(EdgeInsets{.top = 0.0F, .right = 0.0F, .bottom = 0.0F, .left = half_gap}),
+              Frame{.width = right_w, .min_width = 186.0F, .max_width = 520.0F},
+              CrossAlign(CrossAxisAlignment::Stretch)
+          ).Key("split-right-panel")
         : View{},
   }
       .Orientation(Axis::Horizontal)
-      .ShowSeparators(true)
+      .ShowSeparators(wb_style.show_split_separators)
       .OnChanged([wb, left_open, right_open](const std::vector<SplitChange>& changes) {
         const std::size_t right_idx = left_open ? 2U : 1U;
         for (const auto& ch : changes) {
           if (left_open && ch.index == 0U && ch.frame.width.has_value()) {
-            wb->SetZoneExtentDp(PanelZone::Left, std::clamp(*ch.frame.width, 180.0F, 520.0F));
+            wb->SetZoneExtentDp(PanelZone::Left, std::clamp(*ch.frame.width, 186.0F, 520.0F));
           } else if (right_open && ch.index == right_idx && ch.frame.width.has_value()) {
-            wb->SetZoneExtentDp(PanelZone::Right, std::clamp(*ch.frame.width, 180.0F, 520.0F));
+            wb->SetZoneExtentDp(PanelZone::Right, std::clamp(*ch.frame.width, 186.0F, 520.0F));
           }
         }
       })
-      .With(Grow());
+      .With(
+          Padding(EdgeInsets{
+              .top = 0.0F,
+              .right = has_right_rail ? 0.0F : gap,
+              .bottom = 0.0F,
+              .left = has_left_rail ? 0.0F : gap,
+          }),
+          Grow()
+      );
 
   return Column {
     show_menu_bar ? ui::DesktopMenuBar(runtime) : View{},
@@ -1919,27 +2310,29 @@ View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
   }.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
-      Background{pal.editor_bg}
+      Background{pal.rail_bg}
   );
 }
 
 [[huxerui::composable]]
 View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
   const auto wb = runtime->Workbench();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
   const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
   (void)panel_rev;
   (void)layout_rev;
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const bool drawer_open = wb->ObservableCompactDrawerOpen();
   const bool bottom_open =
       wb->ObservableBottomVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
   const float bottom_h = wb->ObservableBottomHeightDp();
+  const float gap = std::max(0.0F, wb_style.panel_gap);
+  const float half_gap = gap * 0.5F;
   const auto menu_icon = ui::ResolveIdeIcon("menu", 16.0F);
   const auto search_icon = ui::ResolveIdeIcon("search", 15.0F);
   const auto bottom_icon = ui::ResolveIdeIcon("panel_bottom", 15.0F);
-  const auto theme_icon = ui::ResolveIdeIcon(wb->ObservableDarkTheme() ? "sun" : "moon", 15.0F);
 
   View header = Column {
     Row {
@@ -1960,10 +2353,7 @@ View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
                      .With(Background{bottom_open ? pal.active_bg : Color::Transparent()}, CornerRadius(5.0F))
                      .OnClick([wb] { wb->ToggleZone(PanelZone::Bottom); }))
           : View{},
-      theme_icon ? View(IconButton(*theme_icon, "Toggle Theme").OnClick([runtime] {
-                     (void)runtime->Commands()->Execute("ide.view.toggleTheme");
-                   }))
-                 : View{},
+      ThemeSwitcherButton(runtime, 15.0F),
     }.With(
         Frame{.height = 40.0F},
         Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
@@ -1972,21 +2362,31 @@ View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
         Background{pal.rail_bg},
         SafeAreaPadding{.top = true, .right = true, .bottom = false, .left = true}
     ),
-    Divider(),
+    wb_style.show_chrome_dividers ? View(Divider()) : View{},
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 
   View content = Column {
     std::move(header),
     SplitLayout {
-      CenterEditorRegion(runtime).With(Grow()).Key("med-center"),
+      Column {
+        CenterEditorRegion(runtime, true),
+      }.With(
+          Padding(EdgeInsets{.top = 0.0F, .right = 0.0F, .bottom = bottom_open ? half_gap : 0.0F, .left = 0.0F}),
+          Grow(),
+          CrossAlign(CrossAxisAlignment::Stretch)
+      ).Key("med-center"),
       bottom_open
-          ? ui::DockedPanelContainer(runtime, PanelZone::Bottom)
-                .With(Frame{.height = bottom_h, .min_height = 120.0F, .max_height = 440.0F})
-                .Key("med-bottom")
+          ? Column {
+              ui::DockedPanelContainer(runtime, PanelZone::Bottom),
+            }.With(
+                Padding(EdgeInsets{.top = half_gap, .right = 0.0F, .bottom = 0.0F, .left = 0.0F}),
+                Frame{.height = bottom_h, .min_height = 120.0F, .max_height = 440.0F},
+                CrossAlign(CrossAxisAlignment::Stretch)
+            ).Key("med-bottom")
           : View{},
     }
         .Orientation(Axis::Vertical)
-        .ShowSeparators(true)
+        .ShowSeparators(wb_style.show_split_separators)
         .OnChanged([wb, bottom_open](const std::vector<SplitChange>& changes) {
           if (!bottom_open) {
             return;
@@ -1997,12 +2397,12 @@ View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
             }
           }
         })
-        .With(Grow()),
+        .With(Padding(EdgeInsets::Symmetric(gap, 0.0F)), Grow()),
     StatusBar(runtime),
   }.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
-      Background{pal.editor_bg}
+      Background{pal.rail_bg}
   );
 
   return DrawerLayout(
@@ -2021,7 +2421,7 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
   (void)panel_rev;
   (void)layout_rev;
   const ThemeSpec& theme = UseTheme();
-  const auto pal = ui::GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = ui::UseIdePalette(theme);
   const bool drawer_open = wb->ObservableCompactDrawerOpen();
   const bool sheet_open = wb->ObservableCompactBottomSheetOpen();
   const auto menu_icon = ui::ResolveIdeIcon("menu", 17.0F);
@@ -2066,13 +2466,10 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
         !cur_bottom.empty() ? cur_bottom : (bottom_panels.empty() ? std::string{} : bottom_panels.front().descriptor.id);
     const auto close_icon = ui::ResolveIdeIcon("close", 14.0F);
     if (!active_bottom.empty()) {
-      std::string sheet_title = "PANEL";
+      std::string sheet_title = "Panel";
       for (const auto& reg : bottom_panels) {
         if (reg.descriptor.id == active_bottom) {
-          sheet_title.clear();
-          for (const char ch : reg.descriptor.title) {
-            sheet_title.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
-          }
+          sheet_title = reg.descriptor.title;
           break;
         }
       }
@@ -2080,8 +2477,8 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
         Divider(),
         Row {
           Text(std::move(sheet_title))
-              .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                               .foreground = theme.colors.on_surface_variant})
+              .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
+                               .foreground = theme.colors.on_surface})
               .With(Grow()),
           close_icon ? View(IconButton(*close_icon, "Hide Panel").OnClick([wb] { wb->SetCompactBottomSheetOpen(false); }))
                      : View(Button("Hide").OnClick([wb] { wb->SetCompactBottomSheetOpen(false); })),
@@ -2133,18 +2530,18 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
   }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch));
 }
 
-[[huxerui::composable]]
-View ThemedWorkbench(std::shared_ptr<IdeRuntime> runtime) {
-  const bool dark = runtime->Workbench()->ObservableDarkTheme();
-  return Theme(ui::BuildIdeThemeDefinition(dark), AdaptiveWorkbenchRoot(runtime));
-}
-
 } // namespace
 
 [[huxerui::composable]]
 View IdeWorkbench(std::shared_ptr<IdeRuntime> runtime) {
   std::shared_ptr<IdeRuntime> resolved = runtime ? std::move(runtime) : UseService<IdeRuntime>();
-  return ThemedWorkbench(std::move(resolved));
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  if (!wb_style.compact_control_density) {
+    return AdaptiveWorkbenchRoot(std::move(resolved));
+  }
+  const ThemeSpec& theme = UseTheme();
+  return ProvideEnvironment(ui::BuildCompactIdeControlEnvironment(theme, wb_style),
+                            AdaptiveWorkbenchRoot(std::move(resolved)));
 }
 
 } // namespace huxerui::ide

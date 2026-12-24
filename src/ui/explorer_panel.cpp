@@ -304,7 +304,7 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node,
                  std::optional<GitDecoration> git_deco,
                  std::function<void(Point)> on_context_menu) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto icon = ResolveFileIcon(node->name, node->is_directory, expanded, 14.0F);
   const Color icon_tint = ResolveFileIconTint(node->name, node->is_directory, pal, theme.colors);
   const Color name_color = git_deco ? git_deco->color : theme.colors.on_surface;
@@ -337,7 +337,7 @@ View ExplorerTreeBody(
     std::string workspace_title
 ) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
   const auto dialog = UseDialog();
@@ -425,7 +425,6 @@ View ExplorerTreeBody(
   const bool can_create = ctrl->root_file && ctrl->root_file->Capabilities().can_create_children;
   const auto file_plus_icon = ResolveIdeIcon("file_plus", 14.0F);
   const auto folder_plus_icon = ResolveIdeIcon("folder_plus", 14.0F);
-  const auto filter_icon = ResolveIdeIcon("filter", 14.0F);
   const auto collapse_icon = ResolveIdeIcon("collapse_all", 14.0F);
   const auto refresh_icon = ResolveIdeIcon("refresh", 14.0F);
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
@@ -717,19 +716,19 @@ View ExplorerTreeBody(
                      .With(Tooltip("New Folder"))
                      .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); }))
           : View{},
-      filter_icon
-          ? View(IconButton(*filter_icon, "Filter Files")
-                     .With(Background{static_cast<bool>(filter_open) ? pal.active_bg : Color::Transparent()},
-                           CornerRadius(4.0F),
-                           Tooltip("Filter Explorer Files"))
-                     .OnClick([filter_open, filter_query] {
-                       const bool next = !static_cast<bool>(filter_open);
-                       filter_open = next;
-                       if (!next) {
-                         filter_query = TextEditingValue{};
-                       }
-                     }))
-          : View{},
+      IdeIconToggle(
+          "filter",
+          static_cast<bool>(filter_open),
+          "Filter Explorer Files",
+          [filter_open, filter_query] {
+            const bool next = !static_cast<bool>(filter_open);
+            filter_open = next;
+            if (!next) {
+              filter_query = TextEditingValue{};
+            }
+          },
+          13.5F
+      ),
       collapse_icon
           ? View(IconButton(*collapse_icon, "Collapse All")
                      .With(Tooltip("Collapse All Folders"))
@@ -827,6 +826,9 @@ View ExplorerTreeBody(
             });
           }
         })
+        .ShowFocusIndicator(false)
+        .ShowIndentGuides(true)
+        .ExpandOnSingleClick(true)
         .Label("Workspace Explorer")
         .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
@@ -836,9 +838,13 @@ View ExplorerTreeBody(
 
 [[huxerui::composable]]
 View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto tasks = UseTaskScope();
   const WorkspaceSnapshot ws = runtime->Workspace()->ObservableSnapshot();
+  const float btn_radius = wb_style.control_chrome == IdeControlChrome::MaterialTonal
+                               ? 14.0F
+                               : (wb_style.control_chrome == IdeControlChrome::FlatCompact ? 4.0F : 6.0F);
 
   std::shared_ptr<FilePicker> picker;
   try {
@@ -863,7 +869,7 @@ View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime) {
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),
                 Border{.color = Color::Transparent(), .width = 0.0F},
-                CornerRadius(6.0F))
+                CornerRadius(btn_radius))
           .OnClick([runtime, tasks, picker] {
             if (!picker) {
               return;

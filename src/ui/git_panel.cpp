@@ -136,8 +136,77 @@ std::unique_ptr<GitTreeNode> BuildCompactedTree(const std::vector<GitTreeLeaf>& 
 }
 
 // ---------------------------------------------------------------------------
-// File & Folder Row Components
+// Unified SDK TreeView Model for Source Control (Sections, Folders, Files, Commits)
 // ---------------------------------------------------------------------------
+
+enum class GitScmItemKind : std::uint8_t {
+  Section,
+  Folder,
+  ChangeFile,
+  EmptyHint,
+  Commit,
+  CommitFolder,
+  CommitFile,
+};
+
+struct GitScmItem final {
+  GitScmItemKind kind = GitScmItemKind::Section;
+  std::string key;
+  std::string label;
+  std::string secondary;
+  std::string tooltip;
+  std::string rel_path;
+  std::string commit_id;
+  std::string commit_short_id;
+  std::string status_letter;
+  Color status_color = Color::Transparent();
+  bool staged = false;
+  bool is_flat_view = false;
+  std::size_t count = 0;
+  std::vector<std::string> batch_paths;
+  std::vector<std::shared_ptr<GitScmItem>> children;
+};
+
+[[huxerui::composable]]
+View GitSectionRow(std::string title,
+                   std::size_t count,
+                   bool show_count,
+                   bool staged_section,
+                   std::function<void()> on_stage_all,
+                   std::function<void()> on_discard_all) {
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = UseIdePalette(theme);
+  const auto plus_icon = ResolveIdeIcon("plus", 13.0F);
+  const auto minus_icon = ResolveIdeIcon("minus", 13.0F);
+  const auto discard_icon = ResolveIdeIcon("discard", 12.5F);
+
+  return Row {
+    Text(std::move(title))
+        .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
+                         .foreground = theme.colors.on_surface_variant})
+        .LineLimit(1)
+        .With(Grow()),
+    !staged_section && count > 0 && discard_icon && on_discard_all
+        ? View(IconButton(*discard_icon, "Discard All Changes")
+                   .With(Tooltip("Discard All Changes"))
+                   .OnClick(std::move(on_discard_all)))
+        : View{},
+    count > 0 && on_stage_all && (staged_section ? minus_icon.has_value() : plus_icon.has_value())
+        ? View(IconButton(staged_section ? *minus_icon : *plus_icon,
+                          staged_section ? "Unstage All" : "Stage All")
+                   .With(Tooltip(staged_section ? "Unstage All Changes" : "Stage All Changes"))
+                   .OnClick(std::move(on_stage_all)))
+        : View{},
+    show_count
+        ? View(Text(std::to_string(count))
+                   .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
+                   .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(8.0F)))
+        : View{},
+  }.With(
+      Spacing(4.0F),
+      CrossAlign(CrossAxisAlignment::Center)
+  );
+}
 
 [[huxerui::composable]]
 View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
@@ -146,20 +215,20 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
                   std::string letter,
                   Color badge_color,
                   bool staged,
-                  int tree_depth,
+                  bool flat_view,
                   std::function<void()> on_open_diff,
                   std::function<void()> on_open_file,
                   std::function<void()> on_toggle_stage,
                   std::function<void()> on_discard) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
 
   const std::size_t slash = rel_path.rfind('/');
   const std::string fname = slash == std::string::npos ? rel_path : rel_path.substr(slash + 1);
-  const std::string dir = (tree_depth >= 0 || slash == std::string::npos) ? std::string{} : rel_path.substr(0, slash);
+  const std::string dir = (!flat_view || slash == std::string::npos) ? std::string{} : rel_path.substr(0, slash);
   const auto file_icon = ResolveFileIcon(fname, false, false, 13.5F);
   const Color file_tint = ResolveFileIconTint(fname, false, pal, theme.colors);
   const auto open_icon = ResolveIdeIcon("external_link", 12.5F);
@@ -171,8 +240,6 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
     file_uri.push_back('/');
   }
   file_uri += rel_path;
-
-  const float left_pad = tree_depth >= 0 ? (10.0F + static_cast<float>(tree_depth) * 14.0F) : 6.0F;
 
   return Row {
     file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
@@ -204,16 +271,10 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
         .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::SemiBold), .foreground = badge_color})
         .With(Frame{.min_width = 14.0F}),
   }.With(
-      Frame{.height = 24.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = left_pad}),
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(4.0F),
-      PointerCursor(PointerCursorKind::Hand),
       Tooltip(rel_path)
   )
-      .OnClick(on_open_diff)
       .On<ViewEvents::ContextMenuRequested>(
           [runtime, menu, clipboard, file_uri, rel_path, staged, on_open_diff, on_open_file, on_toggle_stage,
            on_discard](Point pt) {
@@ -249,24 +310,19 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
 View GitFolderRow(std::string folder_label,
                   std::string full_dir_path,
                   std::size_t file_count,
-                  int depth,
-                  bool collapsed,
+                  bool expanded,
                   bool staged,
-                  std::function<void()> on_toggle_collapse,
                   std::function<void()> on_toggle_stage_folder,
                   std::function<void()> on_discard_folder) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
-  const auto chev = ResolveIdeIcon(collapsed ? "chevron_right" : "chevron_down", 11.5F);
-  const auto folder_icon = ResolveIdeIcon(collapsed ? "folder" : "folder_open", 13.5F);
+  const auto folder_icon = ResolveIdeIcon(expanded ? "folder_open" : "folder", 13.5F);
   const auto stage_icon = ResolveIdeIcon(staged ? "minus" : "plus", 12.5F);
   const auto discard_icon = ResolveIdeIcon("discard", 12.0F);
-  const float left_pad = 6.0F + static_cast<float>(depth) * 14.0F;
 
   return Row {
-    chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.5F, .height = 11.5F})) : View{},
     folder_icon ? View(Image(*folder_icon).Tint(theme.colors.on_surface_variant).With(Frame{.width = 13.5F, .height = 13.5F}))
                 : View{},
     Text(std::move(folder_label))
@@ -285,20 +341,16 @@ View GitFolderRow(std::string folder_label,
                    .With(Tooltip(staged ? "Unstage Folder" : "Stage Folder"))
                    .OnClick(on_toggle_stage_folder))
         : View{},
-    Text(std::to_string(file_count))
-        .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
-        .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(7.0F)),
+    file_count > 0
+        ? View(Text(std::to_string(file_count))
+                   .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
+                   .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(7.0F)))
+        : View{},
   }.With(
-      Frame{.height = 24.0F},
-      Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = left_pad}),
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-      CornerRadius(4.0F),
-      PointerCursor(PointerCursorKind::Hand),
       Tooltip(full_dir_path)
   )
-      .OnClick(on_toggle_collapse)
       .On<ViewEvents::ContextMenuRequested>(
           [menu, staged, on_toggle_stage_folder, on_discard_folder](Point pt) {
             std::vector<MenuEntry> entries;
@@ -325,184 +377,82 @@ View GitFolderRow(std::string folder_label,
 }
 
 [[huxerui::composable]]
-View GitCommitRow(std::shared_ptr<IdeRuntime> runtime,
-                  GitCommitEntry entry,
-                  bool expanded,
-                  bool tree_view,
-                  std::vector<GitCommitFileDelta> files,
-                  std::function<void()> on_toggle) {
-  const auto hovered = UseState(false);
+View GitCommitItemRow(std::string subject, std::string short_id, std::string tooltip) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
-  auto tasks = UseTaskScope();
-  const auto chev = ResolveIdeIcon(expanded ? "chevron_down" : "chevron_right", 11.5F);
+  const auto pal = UseIdePalette(theme);
   const auto commit_icon = ResolveIdeIcon("git_commit", 13.0F);
+  return Row {
+    commit_icon ? View(Image(*commit_icon).Tint(theme.colors.primary).With(Frame{.width = 13.0F, .height = 13.0F}))
+                : View{},
+    Text(std::move(subject))
+        .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Grow()),
+    Text(std::move(short_id))
+        .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+        .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
+  }.With(
+      Spacing(6.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Tooltip(std::move(tooltip))
+  );
+}
 
-  auto open_commit_delta = [runtime, tasks, cid = entry.id, short_id = entry.short_id](const std::string& path) {
-    tasks.Launch([runtime, cid, short_id, path]() -> Task<void> {
-      auto before = co_await runtime->Git()->ReadCommitFileTextAsync(cid + "~1", path);
-      auto after = co_await runtime->Git()->ReadCommitFileTextAsync(cid, path);
-      const std::size_t slash = path.rfind('/');
-      const std::string fname = slash == std::string::npos ? path : path.substr(slash + 1);
-      runtime->OpenDiffView(DiffSessionRequest{
-          .uri = "diff://commit/" + short_id + "/" + path,
-          .title = fname + " (" + short_id + ")",
-          .language_id = DocumentManager::DetectLanguageId(path),
-          .original_text = before.Succeeded() ? before.Value() : std::string{},
-          .modified_text = after.Succeeded() ? after.Value() : std::string{},
-          .modified_read_only = true,
-      });
-    });
-  };
-
-  std::vector<View> child_rows;
-  if (expanded) {
-    if (tree_view && !files.empty()) {
-      std::vector<GitTreeLeaf> leaves;
-      leaves.reserve(files.size());
-      for (const auto& d : files) {
-        const std::size_t slash = d.path.rfind('/');
-        leaves.push_back(GitTreeLeaf{
-            .rel_path = d.path,
-            .file_name = slash == std::string::npos ? d.path : d.path.substr(slash + 1),
-            .status_letter = d.status_letter,
-            .status_color = CommitDeltaColor(d.status_letter, pal),
-        });
-      }
-      auto tree = BuildCompactedTree(leaves);
-      auto emit = [&](auto& self, const GitTreeNode& node, int depth) -> void {
-        for (const auto& [_, sub] : node.subdirs) {
-          const auto fi = ResolveIdeIcon("folder_open", 12.5F);
-          child_rows.push_back(
-              Row {
-                fi ? View(Image(*fi).Tint(pal.muted_text).With(Frame{.width = 12.5F, .height = 12.5F})) : View{},
-                Text(sub->segment)
-                    .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
-                    .LineLimit(1)
-                    .Overflow(TextOverflow::MiddleEllipsis)
-                    .With(Grow()),
-              }.With(
-                  Frame{.height = 20.0F},
-                  Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F,
-                                     .left = 20.0F + static_cast<float>(depth) * 12.0F}),
-                  Spacing(4.0F),
-                  CrossAlign(CrossAxisAlignment::Center)
-              ).Key("cdir-" + entry.id + "-" + sub->full_dir_path)
-          );
-          self(self, *sub, depth + 1);
-        }
-        for (const auto& f : node.files) {
-          const auto fi = ResolveFileIcon(f.file_name, false, false, 12.5F);
-          const Color ftint = ResolveFileIconTint(f.file_name, false, pal, theme.colors);
-          child_rows.push_back(
-              Row {
-                fi ? View(Image(*fi).Tint(ftint).With(Frame{.width = 12.5F, .height = 12.5F})) : View{},
-                Text(f.file_name)
-                    .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant})
-                    .LineLimit(1)
-                    .Overflow(TextOverflow::Ellipsis)
-                    .With(Grow()),
-                Text(f.status_letter)
-                    .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
-                                     .foreground = f.status_color})
-                    .With(Frame{.min_width = 14.0F}),
-              }.With(
-                  Frame{.height = 22.0F},
-                  Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F,
-                                     .left = 22.0F + static_cast<float>(depth) * 12.0F}),
-                  Spacing(5.0F),
-                  CrossAlign(CrossAxisAlignment::Center),
-                  PointerCursor(PointerCursorKind::Hand),
-                  Tooltip(f.rel_path)
-              )
-                  .OnClick([open_commit_delta, p = f.rel_path] { open_commit_delta(p); })
-                  .Key("cfile-" + entry.id + "-" + f.rel_path)
-          );
-        }
-      };
-      emit(emit, *tree, 0);
-    } else {
-      for (const auto& delta : files) {
-        const Color col = CommitDeltaColor(delta.status_letter, pal);
-        child_rows.push_back(
-            Row {
-              Text(delta.path)
-                  .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = theme.colors.on_surface_variant})
-                  .LineLimit(1)
-                  .Overflow(TextOverflow::StartEllipsis)
-                  .With(Grow()),
-              Text(delta.status_letter)
-                  .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold), .foreground = col})
-                  .With(Frame{.min_width = 14.0F}),
-            }.With(
-                Frame{.height = 22.0F},
-                Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 24.0F}),
-                Spacing(6.0F),
-                CrossAlign(CrossAxisAlignment::Center),
-                PointerCursor(PointerCursorKind::Hand)
-            )
-                .OnClick([open_commit_delta, p = delta.path] { open_commit_delta(p); })
-                .Key("commit-file-" + entry.id + "-" + delta.path)
-        );
-      }
-    }
-  }
-
-  return Column {
-    Row {
-      chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.5F, .height = 11.5F})) : View{},
-      commit_icon ? View(Image(*commit_icon).Tint(theme.colors.primary).With(Frame{.width = 13.0F, .height = 13.0F}))
-                  : View{},
-      Text(entry.subject)
-          .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface})
-          .LineLimit(1)
-          .Overflow(TextOverflow::Ellipsis)
-          .With(Grow()),
-      Text(entry.short_id)
-          .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
-          .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
-    }.With(
-        Frame{.height = 26.0F},
-        Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
-        Spacing(6.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
-        CornerRadius(4.0F),
-        PointerCursor(PointerCursorKind::Hand),
-        Tooltip(entry.short_id + " · " + entry.author_name + "\n" + entry.subject)
-    )
-        .OnClick(std::move(on_toggle))
-        .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
-          if (ev.type == HoverEventType::Enter) {
-            hovered = true;
-          } else if (ev.type == HoverEventType::Leave) {
-            hovered = false;
-          }
-        }),
-    child_rows.empty()
-        ? View{}
-        : View(Column(std::move(child_rows)).With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch))),
-  }.With(CrossAlign(CrossAxisAlignment::Stretch));
+[[huxerui::composable]]
+View GitCommitFileRow(std::string label,
+                      std::string secondary,
+                      std::string rel_path,
+                      std::string status_letter,
+                      Color status_color) {
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = UseIdePalette(theme);
+  const auto fi = ResolveFileIcon(label, false, false, 12.5F);
+  const Color ftint = ResolveFileIconTint(label, false, pal, theme.colors);
+  return Row {
+    fi ? View(Image(*fi).Tint(ftint).With(Frame{.width = 12.5F, .height = 12.5F})) : View{},
+    Text(std::move(label))
+        .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis),
+    secondary.empty()
+        ? Spacer().With(Grow())
+        : View(Text(std::move(secondary))
+                   .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::StartEllipsis)
+                   .With(Grow())),
+    Text(std::move(status_letter))
+        .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold), .foreground = status_color})
+        .With(Frame{.min_width = 14.0F}),
+  }.With(
+      Spacing(5.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Tooltip(std::move(rel_path))
+  );
 }
 
 [[huxerui::composable]]
 View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = GetIdePalette(dark);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   const Color bg = active
-                       ? WithAlpha(theme.colors.primary, dark ? 0.20F : 0.11F)
-                       : (static_cast<bool>(hovered)
-                              ? pal.hover_bg
-                              : (dark ? Color::Rgb(34, 34, 42) : Color::White()));
+                       ? (is_m3 ? theme.colors.secondary_container
+                                : WithAlpha(theme.colors.primary, dark ? 0.20F : 0.11F))
+                       : (static_cast<bool>(hovered) ? pal.hover_bg : (is_m3 ? Color::Transparent() : pal.elevated_bg));
   const Color border_c = active
-                             ? WithAlpha(theme.colors.primary, dark ? 0.48F : 0.36F)
+                             ? (is_m3 ? Color::Transparent() : WithAlpha(theme.colors.primary, dark ? 0.48F : 0.36F))
                              : pal.strong_border;
   const Color fg = active
-                       ? theme.colors.primary
+                       ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.primary)
                        : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
   return Row {
     Text("Amend")
@@ -510,11 +460,11 @@ View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
         .LineLimit(1),
   }.With(
       Frame{.height = 28.0F},
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Padding(EdgeInsets::Symmetric(is_m3 ? 12.0F : 10.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border_c, .width = 1.0F},
-      CornerRadius(6.0F),
+      Border{.color = border_c, .width = (is_m3 && active) ? 0.0F : 1.0F},
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip("Amend Previous Commit")
   )
@@ -531,11 +481,15 @@ View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
 [[huxerui::composable]]
 View GitPrimaryActionButton(std::string label, std::function<void()> on_click, bool grow = false) {
   const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
   const Color bg = static_cast<bool>(hovered)
-                       ? (dark ? Color::Rgb(108, 154, 252) : Color::Rgb(29, 78, 216))
+                       ? WithAlpha(theme.colors.primary, dark ? 0.86F : 0.88F)
                        : theme.colors.primary;
 
   View btn = Row {
@@ -546,17 +500,19 @@ View GitPrimaryActionButton(std::string label, std::function<void()> on_click, b
         .Overflow(TextOverflow::Ellipsis),
   }.With(
       Frame{.height = 28.0F},
-      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+      Padding(EdgeInsets::Symmetric(is_m3 ? 14.0F : 12.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      CornerRadius(6.0F),
-      Shadow{
-          .color = WithAlpha(theme.colors.primary, dark ? 0.30F : 0.22F),
-          .offset = {0.0F, 1.0F},
-          .blur_radius = 2.0F,
-      },
+      CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
+  if (wb_style.control_chrome == IdeControlChrome::ElevatedSoft) {
+    btn = std::move(btn).With(Shadow{
+        .color = WithAlpha(theme.colors.primary, dark ? 0.30F : 0.22F),
+        .offset = {0.0F, 1.0F},
+        .blur_radius = 2.0F,
+    });
+  }
   if (grow) {
     btn = std::move(btn).With(Grow(), MainAlign(MainAxisAlignment::Center));
   }
@@ -576,7 +532,7 @@ View GitPrimaryActionButton(std::string label, std::function<void()> on_click, b
 [[huxerui::composable]]
 View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
-  const auto pal = GetIdePalette(theme.brightness == ThemeBrightness::Dark);
+  const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
   const auto dialog = UseDialog();
@@ -601,6 +557,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto commits = UseState<std::vector<GitCommitEntry>>({});
   auto expanded_commit_id = UseState<std::string>(std::string{});
   auto expanded_commit_files = UseState<std::vector<GitCommitFileDelta>>({});
+  auto selected_key = UseState<std::string>(std::string{});
 
   if (!IdeGitService::IsSupported()) {
     return Column {
@@ -762,110 +719,81 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   const bool is_tree = tree_view;
   const auto collapsed_set = static_cast<std::set<std::string, std::less<>>>(collapsed_dirs);
+  const std::string active_selected_key = selected_key;
+  const std::size_t staged_count = staged_leaves.size();
+  const std::size_t unstaged_count = unstaged_leaves.size();
+  const bool is_amend = amend_mode;
 
-  auto render_change_section = [&](const std::vector<GitTreeLeaf>& leaves, bool staged) -> std::vector<View> {
-    std::vector<View> out;
+  auto build_change_children = [&](const std::vector<GitTreeLeaf>& leaves,
+                                   bool staged) -> std::vector<std::shared_ptr<GitScmItem>> {
+    std::vector<std::shared_ptr<GitScmItem>> out;
     if (leaves.empty()) {
       return out;
     }
-    const std::string key_prefix = staged ? "staged-" : "chg-";
+    const std::string key_prefix = staged ? "staged:" : "chg:";
 
-    auto make_leaf_row = [&](const GitTreeLeaf& f, int depth) {
-      const std::string rel = f.rel_path;
-      return GitChangeRow(
-                 runtime,
-                 summary.work_directory_uri,
-                 rel,
-                 f.status_letter,
-                 f.status_color,
-                 staged,
-                 depth,
-                 [open_diff_for_path, rel] { open_diff_for_path(rel); },
-                 [open_file_for_path, rel] { open_file_for_path(rel); },
-                 [runtime, tasks, staged, rel] {
-                   tasks.Launch([runtime, staged, rel]() -> Task<void> {
-                     auto res = staged ? co_await runtime->Git()->UnstageFilesAsync({rel})
-                                       : co_await runtime->Git()->StageFilesAsync({rel});
-                     if (!res.Succeeded()) {
-                       runtime->Workbench()->SetStatusMessage(res.Error().message, true);
-                     }
-                   });
-                 },
-                 staged ? std::function<void()>{}
-                        : std::function<void()>([confirm_discard_paths, rel] {
-                            confirm_discard_paths({rel}, "Discard changes in \"" + rel + "\"?");
-                          })
-             )
-          .Key("git-" + key_prefix + rel);
+    auto make_file_item = [&](const GitTreeLeaf& f, bool flat) {
+      auto item = std::make_shared<GitScmItem>();
+      item->kind = GitScmItemKind::ChangeFile;
+      item->key = "file:" + key_prefix + f.rel_path;
+      item->label = f.file_name.empty() ? f.rel_path : f.file_name;
+      item->rel_path = f.rel_path;
+      item->status_letter = f.status_letter;
+      item->status_color = f.status_color;
+      item->staged = staged;
+      item->is_flat_view = flat;
+      return item;
     };
 
     if (!is_tree) {
       out.reserve(leaves.size());
       for (const auto& f : leaves) {
-        out.push_back(make_leaf_row(f, -1));
+        out.push_back(make_file_item(f, true));
       }
       return out;
     }
 
     auto root = BuildCompactedTree(leaves);
-    auto emit_tree = [&](auto& self, const GitTreeNode& node, int depth) -> void {
+    auto convert = [&](auto& self, const GitTreeNode& node) -> std::vector<std::shared_ptr<GitScmItem>> {
+      std::vector<std::shared_ptr<GitScmItem>> children;
+      children.reserve(node.subdirs.size() + node.files.size());
       for (const auto& [_, sub] : node.subdirs) {
-        const std::string dir_key = key_prefix + sub->full_dir_path;
-        const bool is_collapsed = collapsed_set.contains(dir_key);
-        std::vector<std::string> dir_paths;
-        sub->CollectPaths(dir_paths);
-        const std::string seg_label = sub->segment;
-        const std::string full_dir = sub->full_dir_path;
-
-        out.push_back(
-            GitFolderRow(
-                seg_label,
-                full_dir,
-                sub->TotalFileCount(),
-                depth,
-                is_collapsed,
-                staged,
-                [collapsed_dirs, dir_key] {
-                  auto next = static_cast<std::set<std::string, std::less<>>>(collapsed_dirs);
-                  if (next.contains(dir_key)) {
-                    next.erase(dir_key);
-                  } else {
-                    next.insert(dir_key);
-                  }
-                  collapsed_dirs = std::move(next);
-                },
-                [runtime, tasks, staged, dir_paths] {
-                  tasks.Launch([runtime, staged, paths = dir_paths]() mutable -> Task<void> {
-                    auto res = staged ? co_await runtime->Git()->UnstageFilesAsync(std::move(paths))
-                                      : co_await runtime->Git()->StageFilesAsync(std::move(paths));
-                    if (!res.Succeeded()) {
-                      runtime->Workbench()->SetStatusMessage(res.Error().message, true);
-                    }
-                  });
-                },
-                staged ? std::function<void()>{}
-                       : std::function<void()>([confirm_discard_paths, dir_paths, full_dir] {
-                           confirm_discard_paths(dir_paths, "Discard all changes in \"" + full_dir + "\"?");
-                         })
-            ).Key("git-dir-" + dir_key)
-        );
-        if (!is_collapsed) {
-          self(self, *sub, depth + 1);
-        }
+        auto dir_item = std::make_shared<GitScmItem>();
+        dir_item->kind = GitScmItemKind::Folder;
+        dir_item->key = "dir:" + key_prefix + sub->full_dir_path;
+        dir_item->label = sub->segment.empty() ? sub->full_dir_path : sub->segment;
+        dir_item->rel_path = sub->full_dir_path;
+        dir_item->staged = staged;
+        dir_item->count = sub->TotalFileCount();
+        sub->CollectPaths(dir_item->batch_paths);
+        dir_item->children = self(self, *sub);
+        children.push_back(std::move(dir_item));
       }
       for (const auto& f : node.files) {
-        out.push_back(make_leaf_row(f, depth));
+        children.push_back(make_file_item(f, false));
       }
+      return children;
     };
-    emit_tree(emit_tree, *root, 0);
-    return out;
+    return convert(convert, *root);
   };
 
-  std::vector<View> staged_rows = render_change_section(staged_leaves, true);
-  std::vector<View> unstaged_rows = render_change_section(unstaged_leaves, false);
-  const std::size_t staged_count = staged_leaves.size();
-  const std::size_t unstaged_count = unstaged_leaves.size();
-  const bool is_amend = amend_mode;
+  auto open_commit_delta = [runtime, tasks](const std::string& cid, const std::string& short_id,
+                                            const std::string& path) {
+    tasks.Launch([runtime, cid, short_id, path]() -> Task<void> {
+      auto before = co_await runtime->Git()->ReadCommitFileTextAsync(cid + "~1", path);
+      auto after = co_await runtime->Git()->ReadCommitFileTextAsync(cid, path);
+      const std::size_t slash = path.rfind('/');
+      const std::string fname = slash == std::string::npos ? path : path.substr(slash + 1);
+      runtime->OpenDiffView(DiffSessionRequest{
+          .uri = "diff://commit/" + short_id + "/" + path,
+          .title = fname + " (" + short_id + ")",
+          .language_id = DocumentManager::DetectLanguageId(path),
+          .original_text = before.Succeeded() ? before.Value() : std::string{},
+          .modified_text = after.Succeeded() ? after.Value() : std::string{},
+          .modified_read_only = true,
+      });
+    });
+  };
 
   auto run_commit = [runtime, tasks, commit_message, is_amend, staged_count, unstaged_count, commits_open,
                      load_commits] {
@@ -902,9 +830,6 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   const auto branch_icon = ResolveIdeIcon("git_branch", 13.5F);
   const auto chev_down_icon = ResolveIdeIcon("chevron_down", 12.0F);
-  const auto plus_icon = ResolveIdeIcon("plus", 13.5F);
-  const auto minus_icon = ResolveIdeIcon("minus", 13.5F);
-  const auto discard_icon = ResolveIdeIcon("discard", 13.0F);
   const auto refresh_icon = ResolveIdeIcon("refresh", 13.5F);
   const auto check_icon = ResolveIdeIcon("check", 13.5F);
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
@@ -967,106 +892,116 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     );
   }
 
-  auto make_section_header = [&](const std::string& title, std::size_t count, State<bool> open_state,
-                                 std::vector<View> actions, std::function<void(bool)> on_toggled = {}) {
-    const bool is_open = open_state;
-    const auto chev = ResolveIdeIcon(is_open ? "chevron_down" : "chevron_right", 11.5F);
-    std::vector<View> row_items;
-    row_items.push_back(chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.5F, .height = 11.5F}))
-                             : View{});
-    row_items.push_back(Text(title)
-                            .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                                             .foreground = theme.colors.on_surface_variant})
-                            .With(Grow()));
-    for (auto& act : actions) {
-      row_items.push_back(std::move(act));
+  // Assemble unified SCM TreeView roots: Staged Changes (when non-empty), Changes, and Commits.
+  std::vector<std::shared_ptr<GitScmItem>> scm_roots;
+  if (staged_count > 0) {
+    auto sec = std::make_shared<GitScmItem>();
+    sec->kind = GitScmItemKind::Section;
+    sec->key = "sec:staged";
+    sec->label = "Staged Changes";
+    sec->staged = true;
+    sec->count = staged_count;
+    sec->children = build_change_children(staged_leaves, true);
+    scm_roots.push_back(std::move(sec));
+  }
+  {
+    auto sec = std::make_shared<GitScmItem>();
+    sec->kind = GitScmItemKind::Section;
+    sec->key = "sec:changes";
+    sec->label = "Changes";
+    sec->staged = false;
+    sec->count = unstaged_count;
+    sec->batch_paths = all_unstaged_paths;
+    sec->children = build_change_children(unstaged_leaves, false);
+    if (sec->children.empty() && staged_count == 0) {
+      auto hint = std::make_shared<GitScmItem>();
+      hint->kind = GitScmItemKind::EmptyHint;
+      hint->key = "hint:changes";
+      hint->label = filter_lower.empty() ? "Working tree clean" : "No matching changed files";
+      sec->children.push_back(std::move(hint));
     }
-    row_items.push_back(
-        Text(std::to_string(count))
-            .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
-            .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(8.0F))
-    );
-    return Row(std::move(row_items))
-        .With(
-            Frame{.height = 26.0F},
-            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-            Spacing(4.0F),
-            CrossAlign(CrossAxisAlignment::Center),
-            PointerCursor(PointerCursorKind::Hand)
-        )
-        .OnClick([open_state, on_toggled = std::move(on_toggled)] {
-          const bool next = !static_cast<bool>(open_state);
-          open_state = next;
-          if (on_toggled) on_toggled(next);
-        });
-  };
-
-  std::vector<View> staged_actions;
-  if (staged_count > 0 && minus_icon) {
-    staged_actions.push_back(IconButton(*minus_icon, "Unstage All")
-                                 .With(Tooltip("Unstage All Changes"))
-                                 .OnClick([runtime, tasks] {
-                                   tasks.Launch([runtime]() -> Task<void> {
-                                     auto res = co_await runtime->Git()->UnstageAllAsync();
-                                     if (!res.Succeeded()) {
-                                       runtime->Workbench()->SetStatusMessage(res.Error().message, true);
-                                     }
-                                   });
-                                 }));
+    scm_roots.push_back(std::move(sec));
   }
-
-  std::vector<View> unstaged_actions;
-  if (unstaged_count > 0 && discard_icon) {
-    unstaged_actions.push_back(IconButton(*discard_icon, "Discard All Changes")
-                                   .With(Tooltip("Discard All Changes"))
-                                   .OnClick([confirm_discard_paths, all_unstaged_paths] {
-                                     confirm_discard_paths(all_unstaged_paths, "Discard All Unstaged Changes?");
-                                   }));
-  }
-  if (unstaged_count > 0 && plus_icon) {
-    unstaged_actions.push_back(IconButton(*plus_icon, "Stage All")
-                                   .With(Tooltip("Stage All Changes"))
-                                   .OnClick([runtime, tasks] {
-                                     tasks.Launch([runtime]() -> Task<void> {
-                                       auto res = co_await runtime->Git()->StageAllAsync();
-                                       if (!res.Succeeded()) {
-                                         runtime->Workbench()->SetStatusMessage(res.Error().message, true);
-                                       }
-                                     });
-                                   }));
-  }
-
-  const auto commit_list = static_cast<std::vector<GitCommitEntry>>(commits);
-  const std::string exp_cid = expanded_commit_id;
-  const auto exp_files = static_cast<std::vector<GitCommitFileDelta>>(expanded_commit_files);
-  std::vector<View> commit_rows;
-  if (static_cast<bool>(commits_open)) {
+  {
+    const auto commit_list = static_cast<std::vector<GitCommitEntry>>(commits);
+    const std::string exp_cid = expanded_commit_id;
+    const auto exp_files = static_cast<std::vector<GitCommitFileDelta>>(expanded_commit_files);
+    auto sec = std::make_shared<GitScmItem>();
+    sec->kind = GitScmItemKind::Section;
+    sec->key = "sec:commits";
+    sec->label = "Commits";
+    sec->count = commit_list.size();
     for (const auto& c : commit_list) {
-      const bool is_exp = (c.id == exp_cid);
-      const std::string cid = c.id;
-      commit_rows.push_back(GitCommitRow(
-                                runtime,
-                                c,
-                                is_exp,
-                                is_tree,
-                                is_exp ? exp_files : std::vector<GitCommitFileDelta>{},
-                                [runtime, tasks, expanded_commit_id, expanded_commit_files, cid, is_exp] {
-                                  if (is_exp) {
-                                    expanded_commit_id = std::string{};
-                                    expanded_commit_files = {};
-                                    return;
-                                  }
-                                  expanded_commit_id = cid;
-                                  expanded_commit_files = {};
-                                  tasks.Launch([runtime, expanded_commit_files, cid]() -> Task<void> {
-                                    auto res = co_await runtime->Git()->CommitFilesAsync(cid);
-                                    if (res.Succeeded()) {
-                                      expanded_commit_files = std::move(res).Value();
-                                    }
-                                  });
-                                }
-                            ).Key("commit-" + c.id));
+      auto c_item = std::make_shared<GitScmItem>();
+      c_item->kind = GitScmItemKind::Commit;
+      c_item->key = "commit:" + c.id;
+      c_item->label = c.subject.empty() ? c.short_id : c.subject;
+      c_item->secondary = c.short_id;
+      c_item->tooltip = c.short_id + " · " + c.author_name + "\n" + c.subject;
+      c_item->commit_id = c.id;
+      c_item->commit_short_id = c.short_id;
+      if (c.id == exp_cid && !exp_files.empty()) {
+        if (is_tree) {
+          std::vector<GitTreeLeaf> leaves;
+          leaves.reserve(exp_files.size());
+          for (const auto& d : exp_files) {
+            const std::size_t slash = d.path.rfind('/');
+            leaves.push_back(GitTreeLeaf{
+                .rel_path = d.path,
+                .file_name = slash == std::string::npos ? d.path : d.path.substr(slash + 1),
+                .status_letter = d.status_letter,
+                .status_color = CommitDeltaColor(d.status_letter, pal),
+            });
+          }
+          auto ctree = BuildCompactedTree(leaves);
+          auto convert_commit = [&](auto& self, const GitTreeNode& node) -> std::vector<std::shared_ptr<GitScmItem>> {
+            std::vector<std::shared_ptr<GitScmItem>> ch;
+            for (const auto& [_, sub] : node.subdirs) {
+              auto dir_item = std::make_shared<GitScmItem>();
+              dir_item->kind = GitScmItemKind::CommitFolder;
+              dir_item->key = "cdir:" + c.id + ":" + sub->full_dir_path;
+              dir_item->label = sub->segment.empty() ? sub->full_dir_path : sub->segment;
+              dir_item->rel_path = sub->full_dir_path;
+              dir_item->commit_id = c.id;
+              dir_item->count = sub->TotalFileCount();
+              dir_item->children = self(self, *sub);
+              ch.push_back(std::move(dir_item));
+            }
+            for (const auto& f : node.files) {
+              auto cf = std::make_shared<GitScmItem>();
+              cf->kind = GitScmItemKind::CommitFile;
+              cf->key = "cfile:" + c.id + ":" + f.rel_path;
+              cf->label = f.file_name.empty() ? f.rel_path : f.file_name;
+              cf->rel_path = f.rel_path;
+              cf->commit_id = c.id;
+              cf->commit_short_id = c.short_id;
+              cf->status_letter = f.status_letter;
+              cf->status_color = f.status_color;
+              ch.push_back(std::move(cf));
+            }
+            return ch;
+          };
+          c_item->children = convert_commit(convert_commit, *ctree);
+        } else {
+          for (const auto& delta : exp_files) {
+            const std::size_t slash = delta.path.rfind('/');
+            auto cf = std::make_shared<GitScmItem>();
+            cf->kind = GitScmItemKind::CommitFile;
+            cf->key = "cfile:" + c.id + ":" + delta.path;
+            cf->label = slash == std::string::npos ? delta.path : delta.path.substr(slash + 1);
+            cf->secondary = slash == std::string::npos ? std::string{} : delta.path.substr(0, slash);
+            cf->rel_path = delta.path;
+            cf->commit_id = c.id;
+            cf->commit_short_id = c.short_id;
+            cf->status_letter = delta.status_letter;
+            cf->status_color = CommitDeltaColor(delta.status_letter, pal);
+            c_item->children.push_back(std::move(cf));
+          }
+        }
+      }
+      sec->children.push_back(std::move(c_item));
     }
+    scm_roots.push_back(std::move(sec));
   }
 
   std::string commit_btn_label = is_amend ? "Amend Commit" : "Commit";
@@ -1253,41 +1188,220 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Padding(EdgeInsets::Symmetric(8.0F, 6.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
     Divider(),
-    // Staged, Unstaged & Recent Commits Scrollable Tree/List
-    ScrollView(
-        Column {
-          make_section_header("STAGED CHANGES", staged_count, staged_open, std::move(staged_actions)),
-          static_cast<bool>(staged_open) && !staged_rows.empty()
-              ? View(Column(std::move(staged_rows))
-                         .With(Padding(EdgeInsets::Symmetric(4.0F, 2.0F)),
-                               Spacing(1.0F),
-                               CrossAlign(CrossAxisAlignment::Stretch)))
-              : View{},
-          make_section_header("CHANGES", unstaged_count, changes_open, std::move(unstaged_actions)),
-          static_cast<bool>(changes_open) && !unstaged_rows.empty()
-              ? View(Column(std::move(unstaged_rows))
-                         .With(Padding(EdgeInsets::Symmetric(4.0F, 2.0F)),
-                               Spacing(1.0F),
-                               CrossAlign(CrossAxisAlignment::Stretch)))
-              : View{},
-          (staged_count == 0 && unstaged_count == 0)
-              ? View(Text(filter_lower.empty() ? "Working tree clean" : "No matching changed files")
-                         .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
-                         .With(Padding(EdgeInsets::Symmetric(14.0F, 6.0F))))
-              : View{},
-          Divider(),
-          make_section_header("COMMITS", commit_list.size(), commits_open, {},
-                              [load_commits](bool opened) {
-                                if (opened) load_commits();
-                              }),
-          static_cast<bool>(commits_open) && !commit_rows.empty()
-              ? View(Column(std::move(commit_rows))
-                         .With(Padding(EdgeInsets::Symmetric(4.0F, 2.0F)),
-                               Spacing(1.0F),
-                               CrossAlign(CrossAxisAlignment::Stretch)))
-              : View{},
-        }.With(CrossAlign(CrossAxisAlignment::Stretch))
-    ).With(Grow(), ScrollBar()),
+    // Unified virtualized SDK TreeView for Staged Changes, Changes, and Commits.
+    TreeView<std::shared_ptr<GitScmItem>>(
+        std::move(scm_roots),
+        [runtime, tasks, pal, work_uri = summary.work_directory_uri, collapsed_set, open_diff_for_path,
+         open_file_for_path, confirm_discard_paths](const std::shared_ptr<GitScmItem>& item) -> View {
+          switch (item->kind) {
+            case GitScmItemKind::Section: {
+              const bool is_staged = (item->key == "sec:staged");
+              const bool is_changes = (item->key == "sec:changes");
+              std::function<void()> stage_act;
+              std::function<void()> discard_act;
+              if (is_staged && item->count > 0) {
+                stage_act = [runtime, tasks] {
+                  tasks.Launch([runtime]() -> Task<void> {
+                    auto res = co_await runtime->Git()->UnstageAllAsync();
+                    if (!res.Succeeded()) {
+                      runtime->Workbench()->SetStatusMessage(res.Error().message, true);
+                    }
+                  });
+                };
+              } else if (is_changes && item->count > 0) {
+                stage_act = [runtime, tasks] {
+                  tasks.Launch([runtime]() -> Task<void> {
+                    auto res = co_await runtime->Git()->StageAllAsync();
+                    if (!res.Succeeded()) {
+                      runtime->Workbench()->SetStatusMessage(res.Error().message, true);
+                    }
+                  });
+                };
+                const auto paths = item->batch_paths;
+                discard_act = [confirm_discard_paths, paths] {
+                  confirm_discard_paths(paths, "Discard All Unstaged Changes?");
+                };
+              }
+              return GitSectionRow(item->label, item->count, is_staged || is_changes || item->count > 0,
+                                   is_staged, std::move(stage_act), std::move(discard_act))
+                  .Key(item->key);
+            }
+            case GitScmItemKind::Folder: {
+              const bool expanded = !collapsed_set.contains(item->key);
+              const bool staged = item->staged;
+              const auto paths = item->batch_paths;
+              const std::string full_dir = item->rel_path;
+              return GitFolderRow(
+                         item->label,
+                         full_dir,
+                         item->count,
+                         expanded,
+                         staged,
+                         [runtime, tasks, staged, paths] {
+                           tasks.Launch([runtime, staged, list = paths]() mutable -> Task<void> {
+                             auto res = staged ? co_await runtime->Git()->UnstageFilesAsync(std::move(list))
+                                               : co_await runtime->Git()->StageFilesAsync(std::move(list));
+                             if (!res.Succeeded()) {
+                               runtime->Workbench()->SetStatusMessage(res.Error().message, true);
+                             }
+                           });
+                         },
+                         staged ? std::function<void()>{}
+                                : std::function<void()>([confirm_discard_paths, paths, full_dir] {
+                                    confirm_discard_paths(paths, "Discard all changes in \"" + full_dir + "\"?");
+                                  })
+                     )
+                  .Key(item->key);
+            }
+            case GitScmItemKind::CommitFolder: {
+              const bool expanded = !collapsed_set.contains(item->key);
+              return GitFolderRow(item->label, item->rel_path, item->count, expanded, true, {}, {}).Key(item->key);
+            }
+            case GitScmItemKind::ChangeFile: {
+              const std::string rel = item->rel_path;
+              const bool staged = item->staged;
+              return GitChangeRow(
+                         runtime,
+                         work_uri,
+                         rel,
+                         item->status_letter,
+                         item->status_color,
+                         staged,
+                         item->is_flat_view,
+                         [open_diff_for_path, rel] { open_diff_for_path(rel); },
+                         [open_file_for_path, rel] { open_file_for_path(rel); },
+                         [runtime, tasks, staged, rel] {
+                           tasks.Launch([runtime, staged, rel]() -> Task<void> {
+                             auto res = staged ? co_await runtime->Git()->UnstageFilesAsync({rel})
+                                               : co_await runtime->Git()->StageFilesAsync({rel});
+                             if (!res.Succeeded()) {
+                               runtime->Workbench()->SetStatusMessage(res.Error().message, true);
+                             }
+                           });
+                         },
+                         staged ? std::function<void()>{}
+                                : std::function<void()>([confirm_discard_paths, rel] {
+                                    confirm_discard_paths({rel}, "Discard changes in \"" + rel + "\"?");
+                                  })
+                     )
+                  .Key(item->key);
+            }
+            case GitScmItemKind::Commit:
+              return GitCommitItemRow(item->label, item->secondary, item->tooltip).Key(item->key);
+            case GitScmItemKind::CommitFile:
+              return GitCommitFileRow(item->label, item->secondary, item->rel_path,
+                                      item->status_letter, item->status_color)
+                  .Key(item->key);
+            case GitScmItemKind::EmptyHint:
+              return Row {
+                Text(item->label)
+                    .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
+                    .LineLimit(1),
+              }.With(CrossAlign(CrossAxisAlignment::Center)).Key(item->key);
+          }
+          return View{};
+        },
+        [staged_open, changes_open, commits_open, collapsed_set, exp_cid = static_cast<std::string>(expanded_commit_id),
+         active_selected_key](const std::shared_ptr<GitScmItem>& item) {
+          bool expandable = false;
+          bool expanded = false;
+          bool enabled = (item->kind != GitScmItemKind::EmptyHint);
+          if (item->kind == GitScmItemKind::Section) {
+            if (item->key == "sec:commits") {
+              expandable = true;
+              expanded = static_cast<bool>(commits_open);
+            } else {
+              expandable = !item->children.empty();
+              expanded = expandable && (item->key == "sec:staged" ? static_cast<bool>(staged_open)
+                                                                  : static_cast<bool>(changes_open));
+            }
+          } else if (item->kind == GitScmItemKind::Folder || item->kind == GitScmItemKind::CommitFolder) {
+            expandable = !item->children.empty();
+            expanded = expandable && !collapsed_set.contains(item->key);
+          } else if (item->kind == GitScmItemKind::Commit) {
+            expandable = true;
+            expanded = (item->commit_id == exp_cid);
+          }
+          return TreeItemInfo{
+              .label = item->label,
+              .enabled = enabled,
+              .expandable = expandable,
+              .expanded = expanded,
+              .selected = enabled && (active_selected_key == item->key),
+          };
+        }
+    )
+        .Children([](const std::shared_ptr<GitScmItem>& item) { return item->children; })
+        .OnExpandedChanged([runtime, tasks, staged_open, changes_open, commits_open, collapsed_dirs, load_commits,
+                            expanded_commit_id, expanded_commit_files](const std::shared_ptr<GitScmItem>& item,
+                                                                       bool expanded) {
+          if (!item) {
+            return;
+          }
+          if (item->kind == GitScmItemKind::Section) {
+            if (item->key == "sec:staged") {
+              staged_open = expanded;
+            } else if (item->key == "sec:changes") {
+              changes_open = expanded;
+            } else if (item->key == "sec:commits") {
+              commits_open = expanded;
+              if (expanded) {
+                load_commits();
+              }
+            }
+          } else if (item->kind == GitScmItemKind::Folder || item->kind == GitScmItemKind::CommitFolder) {
+            auto next = static_cast<std::set<std::string, std::less<>>>(collapsed_dirs);
+            if (expanded) {
+              next.erase(item->key);
+            } else {
+              next.insert(item->key);
+            }
+            collapsed_dirs = std::move(next);
+          } else if (item->kind == GitScmItemKind::Commit) {
+            if (!expanded) {
+              expanded_commit_id = std::string{};
+              expanded_commit_files = {};
+            } else {
+              const std::string cid = item->commit_id;
+              expanded_commit_id = cid;
+              expanded_commit_files = {};
+              tasks.Launch([runtime, expanded_commit_files, cid]() -> Task<void> {
+                auto res = co_await runtime->Git()->CommitFilesAsync(cid);
+                if (res.Succeeded()) {
+                  expanded_commit_files = std::move(res).Value();
+                }
+              });
+            }
+          }
+        })
+        .OnSelectionChanged([selected_key, open_diff_for_path, open_commit_delta](const std::shared_ptr<GitScmItem>& item,
+                                                                                  bool selected) {
+          if (!item || !selected) {
+            return;
+          }
+          selected_key = item->key;
+          if (item->kind == GitScmItemKind::ChangeFile) {
+            open_diff_for_path(item->rel_path);
+          } else if (item->kind == GitScmItemKind::CommitFile) {
+            open_commit_delta(item->commit_id, item->commit_short_id, item->rel_path);
+          }
+        })
+        .OnActivated([open_diff_for_path, open_commit_delta](const std::shared_ptr<GitScmItem>& item) {
+          if (!item) {
+            return;
+          }
+          if (item->kind == GitScmItemKind::ChangeFile) {
+            open_diff_for_path(item->rel_path);
+          } else if (item->kind == GitScmItemKind::CommitFile) {
+            open_commit_delta(item->commit_id, item->commit_short_id, item->rel_path);
+          }
+        })
+        .ShowFocusIndicator(false)
+        .ShowIndentGuides(is_tree)
+        .ExpandOnSingleClick(true)
+        .ItemExtent(25.0F)
+        .Label("Source Control")
+        .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
