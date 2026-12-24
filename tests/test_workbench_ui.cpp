@@ -343,7 +343,7 @@ int main() {
       const auto out_tab = multi_ui.Find(testing::UiSelector::Key("tab-ide.output")).One();
       EXPECT(term_tab.bounds.width > 40.0F && term_tab.bounds.width < 140.0F);
       EXPECT(out_tab.bounds.x >= term_tab.bounds.x + term_tab.bounds.width);
-      EXPECT(out_tab.bounds.x + out_tab.bounds.width < 300.0F);
+      EXPECT(out_tab.bounds.x + out_tab.bounds.width < 360.0F);
     }
     multi_runtime->Workbench()->HideZone(PanelZone::Bottom);
     multi_ui.PumpAndSettle();

@@ -1,0 +1,897 @@
+#include <huxerui/huxerui.h>
+#include <huxerui/ide.h>
+#include <huxerui/testing/ui_test.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace huxerui;
+using namespace huxerui::ide;
+
+namespace {
+
+int g_failures = 0;
+
+#define EXPECT(cond)                                                                           \
+  do {                                                                                         \
+    if (!(cond)) {                                                                             \
+      std::cerr << "FAIL [" << __FILE__ << ":" << __LINE__ << "]: " #cond << "\n";            \
+      ++g_failures;                                                                            \
+    }                                                                                          \
+  } while (false)
+
+class DirectoryPlatformResources final : public PlatformResources {
+public:
+  explicit DirectoryPlatformResources(std::filesystem::path root) : root_(std::move(root)) {}
+
+  ResourceConfiguration Configuration() const override { return {}; }
+
+  std::optional<InputStream> OpenRead(std::string_view package_path) override {
+    const std::filesystem::path full = root_ / std::filesystem::path(package_path);
+    if (!std::filesystem::is_regular_file(full)) {
+      return std::nullopt;
+    }
+    auto opened = File(full.string()).OpenRead();
+    if (!opened.Succeeded()) {
+      return std::nullopt;
+    }
+    return std::move(opened).Value();
+  }
+
+private:
+  std::filesystem::path root_;
+};
+
+void WriteTextFile(const std::filesystem::path& path, const std::string& content) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << content;
+}
+
+std::string ReadTextFile(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+bool WaitForCondition(testing::UiTest& ui, const std::function<bool()>& pred, int max_iters = 160) {
+  for (int i = 0; i < max_iters; ++i) {
+    ui.Pump();
+    if (pred()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return pred();
+}
+
+class MockLanguageProvider final : public sdk::LanguageProvider {
+public:
+  explicit MockLanguageProvider(std::string id, sdk::DiagnosticSeverity diag_sev, std::string diag_msg)
+      : id_(std::move(id)), diag_sev_(diag_sev), diag_msg_(std::move(diag_msg)) {}
+
+  Task<sdk::Subscription<>> SubscribeEventsAsync(
+      sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink
+  ) override {
+    ++subscribe_count;
+    last_env = std::move(env);
+    sink_ = std::move(sink);
+#if !defined(HUXERUI_IDE_HAS_PLUGINKIT)
+    co_return sdk::Subscription<>::Create([this] { ++unsubscribe_count; });
+#else
+    co_return sdk::Subscription<>{};
+#endif
+  }
+
+  Task<sdk::DocumentSyncResult> DidOpenAsync(
+      std::string uri,
+      std::string,
+      std::uint64_t version,
+      std::string
+  ) override {
+    ++did_open_count;
+    last_opened_uri = uri;
+    if (sink_) {
+      sdk::DiagnosticsReport report;
+      report.uri = uri;
+      report.document_version = version;
+      report.items.push_back(sdk::Diagnostic{
+          .range = sdk::TextRange{sdk::TextPosition{1, 4}, sdk::TextPosition{1, 10}},
+          .severity = diag_sev_,
+          .source = id_,
+          .message = diag_msg_,
+      });
+      co_await sink_->OnDiagnosticsUpdatedAsync(id_, std::move(report));
+    }
+    co_return sdk::DocumentSyncResult{.diagnostics_revision = version, .has_diagnostics_update = false};
+  }
+
+  Task<sdk::DocumentSyncResult> DidChangeAsync(
+      std::string,
+      std::uint64_t version,
+      std::vector<sdk::DocumentChange>
+  ) override {
+    ++did_change_count;
+    co_return sdk::DocumentSyncResult{.diagnostics_revision = version, .has_diagnostics_update = false};
+  }
+
+  Task<sdk::DocumentSyncResult> DidSaveAsync(std::string, std::uint64_t version) override {
+    ++did_save_count;
+    co_return sdk::DocumentSyncResult{.diagnostics_revision = version, .has_diagnostics_update = false};
+  }
+
+  Task<void> DidCloseAsync(std::string) override {
+    ++did_close_count;
+    co_return;
+  }
+
+  Task<sdk::DiagnosticsReport> PullDiagnosticsAsync(sdk::DiagnosticsRequest req) override {
+    co_return sdk::DiagnosticsReport{.uri = std::move(req.uri), .document_version = req.document_version};
+  }
+
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
+      std::string,
+      sdk::TextPosition,
+      std::optional<std::string>
+  ) override {
+    co_return std::vector<sdk::CompletionItem>{
+        sdk::CompletionItem{
+            .label = "computeSum",
+            .detail = "int computeSum(int a, int b)",
+            .insert_text = "computeSum",
+            .kind = sdk::CompletionKind::Function,
+        },
+    };
+  }
+
+  Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string, sdk::TextPosition) override {
+    co_return sdk::HoverInfo{
+        .markdown = "int computeSum(int a, int b) -- returns sum of two integers",
+    };
+  }
+
+  Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, sdk::TextPosition) override {
+    co_return std::vector<sdk::Location>{
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}}},
+    };
+  }
+
+  Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition, bool) override {
+    co_return std::vector<sdk::Location>{
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}}},
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{2, 9}, sdk::TextPosition{2, 19}}},
+    };
+  }
+
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
+      std::string uri,
+      sdk::TextPosition,
+      std::string new_name
+  ) override {
+    co_return std::vector<sdk::FileTextEdits>{
+        sdk::FileTextEdits{
+            .uri = uri,
+            .edits = {sdk::TextEdit{
+                .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}},
+                .new_text = new_name,
+            }},
+        },
+    };
+  }
+
+  Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string) override {
+    co_return std::vector<sdk::DocumentSymbolEntry>{
+        sdk::DocumentSymbolEntry{
+            .name = "Calculator",
+            .detail = "class",
+            .kind = 5,
+            .range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{5, 1}},
+            .selection_range = sdk::TextRange{sdk::TextPosition{0, 6}, sdk::TextPosition{0, 16}},
+            .parent_index = -1,
+        },
+        sdk::DocumentSymbolEntry{
+            .name = "computeSum",
+            .detail = "(int, int)",
+            .kind = 6,
+            .range = sdk::TextRange{sdk::TextPosition{2, 2}, sdk::TextPosition{4, 3}},
+            .selection_range = sdk::TextRange{sdk::TextPosition{2, 6}, sdk::TextPosition{2, 16}},
+            .parent_index = 0,
+        },
+    };
+  }
+
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
+      std::string uri,
+      sdk::TextRange,
+      std::vector<sdk::Diagnostic>
+  ) override {
+    co_return std::vector<sdk::CodeAction>{
+        sdk::CodeAction{
+            .title = "Fix missing semicolon",
+            .kind = "quickfix",
+            .is_preferred = true,
+            .edits = {sdk::FileTextEdits{
+                .uri = uri,
+                .edits = {sdk::TextEdit{
+                    .range = sdk::TextRange{sdk::TextPosition{1, 13}, sdk::TextPosition{1, 13}},
+                    .new_text = ";",
+                }},
+            }},
+        },
+    };
+  }
+
+  Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string, sdk::TextRange) override {
+    co_return std::vector<sdk::InlayHint>{
+        sdk::InlayHint{.position = sdk::TextPosition{2, 17}, .label = "a:", .kind = 2, .padding_right = true},
+    };
+  }
+
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
+      std::string,
+      std::optional<sdk::TextRange>
+  ) override {
+    co_return std::vector<sdk::SemanticToken>{
+        sdk::SemanticToken{
+            .line = 0,
+            .start_column = 4,
+            .length = 10,
+            .kind = sdk::SemanticTokenKind::Function,
+            .modifiers = sdk::SemanticTokenModifiers::kDefinition,
+        },
+        sdk::SemanticToken{
+            .line = 1,
+            .start_column = 6,
+            .length = 1,
+            .kind = sdk::SemanticTokenKind::Variable,
+            .modifiers = sdk::SemanticTokenModifiers::kDeprecated,
+        },
+    };
+  }
+
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
+      std::string,
+      sdk::TextPosition
+  ) override {
+    co_return std::vector<sdk::DocumentHighlight>{
+        sdk::DocumentHighlight{
+            .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}},
+            .kind = sdk::DocumentHighlightKind::Write,
+        },
+        sdk::DocumentHighlight{
+            .range = sdk::TextRange{sdk::TextPosition{2, 9}, sdk::TextPosition{2, 19}},
+            .kind = sdk::DocumentHighlightKind::Read,
+        },
+    };
+  }
+
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
+      std::string,
+      sdk::TextPosition,
+      std::optional<std::string>
+  ) override {
+    co_return sdk::SignatureHelp{
+        .signatures = {
+            sdk::SignatureInfo{
+                .label = "int computeSum(int a, int b)",
+                .documentation = "Computes sum of two integers",
+                .parameters = {
+                    sdk::ParameterInfo{.label = "int a", .documentation = "First addend", .label_start = 15, .label_end = 20},
+                    sdk::ParameterInfo{.label = "int b", .documentation = "Second addend", .label_start = 22, .label_end = 27},
+                },
+            },
+            sdk::SignatureInfo{
+                .label = "double computeSum(double a, double b)",
+                .documentation = "Computes sum of two doubles",
+                .parameters = {
+                    sdk::ParameterInfo{.label = "double a"},
+                    sdk::ParameterInfo{.label = "double b"},
+                },
+            },
+        },
+        .active_signature = 0,
+        .active_parameter = 1,
+    };
+  }
+
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
+      std::string,
+      std::optional<sdk::TextRange>,
+      sdk::FormattingOptions
+  ) override {
+    co_return std::vector<sdk::TextEdit>{
+        sdk::TextEdit{
+            .range = sdk::TextRange{sdk::TextPosition{1, 0}, sdk::TextPosition{1, 2}},
+            .new_text = "    ",
+        },
+    };
+  }
+
+  std::atomic<int> subscribe_count{0};
+  std::atomic<int> unsubscribe_count{0};
+  std::atomic<int> did_open_count{0};
+  std::atomic<int> did_change_count{0};
+  std::atomic<int> did_save_count{0};
+  std::atomic<int> did_close_count{0};
+  sdk::LanguageWorkspaceEnv last_env;
+  std::string last_opened_uri;
+
+private:
+  std::string id_;
+  sdk::DiagnosticSeverity diag_sev_;
+  std::string diag_msg_;
+  std::shared_ptr<sdk::DiagnosticSink> sink_;
+};
+
+[[huxerui::composable]]
+View LanguageTestHostApp() {
+  return IdeWorkbench();
+}
+
+} // namespace
+
+int main() {
+  const auto temp_dir = std::filesystem::temp_directory_path() / "huxerui_ide_test_language_service";
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
+  const auto ws_dir = temp_dir / "workspace";
+  const auto store_dir = temp_dir / "store";
+  const auto main_cpp = ws_dir / "src" / "main.cpp";
+  const auto helper_cpp = ws_dir / "src" / "helper.cpp";
+  WriteTextFile(main_cpp, "int computeSum(int a, int b) {\n  int x = 123\n  return computeSum(a, b);\n}\n");
+  WriteTextFile(helper_cpp, "int helperValue = 42;\n");
+
+  std::shared_ptr<IdeRuntime> runtime;
+  std::optional<TaskScope> app_scope;
+  std::atomic<bool> high_available{true};
+  std::atomic<int> high_probe_calls{0};
+
+  auto high_primary = std::make_shared<MockLanguageProvider>(
+      "mock.clice", sdk::DiagnosticSeverity::Error, "expected ';' at end of declaration");
+  auto low_primary = std::make_shared<MockLanguageProvider>(
+      "mock.clangd", sdk::DiagnosticSeverity::Error, "clangd fallback diagnostic");
+  auto supplement = std::make_shared<MockLanguageProvider>(
+      "mock.linter", sdk::DiagnosticSeverity::Warning, "unused variable 'x'");
+
+  const Application app{
+      LanguageTestHostApp,
+      AppOptions{
+          .application_hooks = {
+              Install({
+                  .app_name = "LangTestIDE",
+                  .url_scheme = "langtest",
+                  .storage_directory_override = File(store_dir.string()),
+                  .modules = {[&](IdeRuntime& rt) {
+                    runtime = rt.shared_from_this();
+                    constexpr std::uint64_t kAllCaps =
+                        sdk::LanguageCapabilities::kDiagnostics |
+                        sdk::LanguageCapabilities::kCompletion |
+                        sdk::LanguageCapabilities::kHover |
+                        sdk::LanguageCapabilities::kDefinition |
+                        sdk::LanguageCapabilities::kReferences |
+                        sdk::LanguageCapabilities::kRename |
+                        sdk::LanguageCapabilities::kDocumentSymbols |
+                        sdk::LanguageCapabilities::kSemanticTokens |
+                        sdk::LanguageCapabilities::kCodeActions |
+                        sdk::LanguageCapabilities::kInlayHints |
+                        sdk::LanguageCapabilities::kFormatting |
+                        sdk::LanguageCapabilities::kDocumentHighlights |
+                        sdk::LanguageCapabilities::kSignatureHelp;
+                    rt.Languages()->RegisterProvider(
+                        sdk::LanguageDescriptor{
+                            .provider_id = "mock.clice",
+                            .display_name = "MockClice",
+                            .language_ids = {"c", "cpp"},
+                            .role = sdk::ProviderRole::Primary,
+                            .priority = 100,
+                            .capabilities = kAllCaps,
+                            .trigger_characters = {".", ":", ">"},
+                        },
+                        high_primary,
+                        {},
+                        [&]() {
+                          ++high_probe_calls;
+                          return high_available.load();
+                        }
+                    );
+                    rt.Languages()->RegisterProvider(
+                        sdk::LanguageDescriptor{
+                            .provider_id = "mock.clangd",
+                            .display_name = "MockClangd",
+                            .language_ids = {"c", "cpp"},
+                            .role = sdk::ProviderRole::Primary,
+                            .priority = 50,
+                            .capabilities = kAllCaps,
+                        },
+                        low_primary
+                    );
+                    rt.Languages()->RegisterProvider(
+                        sdk::LanguageDescriptor{
+                            .provider_id = "mock.linter",
+                            .display_name = "MockLinter",
+                            .language_ids = {"cpp"},
+                            .role = sdk::ProviderRole::Supplement,
+                            .priority = 10,
+                            .capabilities = sdk::LanguageCapabilities::kDiagnostics,
+                        },
+                        supplement,
+                        "acme.linter"
+                    );
+                  }},
+              }),
+              [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
+          },
+          .window_hooks = {InstallWindow()},
+      },
+  };
+
+  testing::UiTestOptions opts{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+  opts.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+  testing::UiTest ui(app, std::move(opts));
+  ui.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+  ui.PumpAndSettle();
+
+  EXPECT(runtime != nullptr);
+  EXPECT(app_scope.has_value());
+
+  // Lazy activation: opening workspace without opening any C++ file must not spawn any language provider.
+  std::atomic<bool> ws_opened{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto res = co_await runtime->OpenLocalDirectoryAsync(ws_dir.string());
+    EXPECT(res.Succeeded());
+    ws_opened = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return ws_opened.load(); }));
+  EXPECT(high_primary->subscribe_count.load() == 0);
+  EXPECT(low_primary->subscribe_count.load() == 0);
+
+  // Opening a C++ file activates high-priority primary + supplement while suppressing low-priority primary.
+  const std::string main_uri = VfsRegistry::LocalPathToUri(main_cpp.string());
+  std::atomic<bool> doc_opened{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto res = co_await runtime->Documents()->OpenUriAsync(main_uri);
+    EXPECT(res.Succeeded());
+    doc_opened = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return doc_opened.load(); }));
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto s = runtime->Languages()->Snapshot();
+    return s.error_count == 1U && s.warning_count == 1U;
+  }));
+  ui.PumpAndSettle();
+
+  EXPECT(high_primary->subscribe_count.load() == 1);
+  EXPECT(high_primary->did_open_count.load() == 1);
+  EXPECT(supplement->subscribe_count.load() == 1);
+  EXPECT(low_primary->subscribe_count.load() == 0);
+  EXPECT(runtime->Languages()->DiagnosticsForUri(main_uri).size() == 2U);
+
+  // Non-LSP providers expose descriptor-declared trigger characters cleanly.
+  const auto cpp_triggers = runtime->Languages()->TriggerCharactersForLanguage("cpp");
+  EXPECT(std::find(cpp_triggers.begin(), cpp_triggers.end(), ":") != cpp_triggers.end());
+  EXPECT(std::find(cpp_triggers.begin(), cpp_triggers.end(), ">") != cpp_triggers.end());
+
+  // Cached availability: building snapshots must not re-run availability probes on every call.
+  const int probes_before_snaps = high_probe_calls.load();
+  (void)runtime->Languages()->Snapshot();
+  (void)runtime->Languages()->ActivePrimaryForLanguage("cpp");
+  EXPECT(high_probe_calls.load() == probes_before_snaps);
+
+  // Synthetic documents of any scheme are excluded from language intelligence without scheme special cases.
+  EXPECT(runtime->Languages()->IsSemanticDocument(main_uri));
+  EXPECT(!runtime->Languages()->IsSemanticDocument("diff://git/src/main.cpp"));
+  EXPECT(!runtime->Languages()->IsSemanticDocument("settings://preferences"));
+  (void)runtime->Documents()->OpenSyntheticDocument("customview://demo", "Custom Demo", "cpp", true);
+  EXPECT(!runtime->Languages()->IsSemanticDocument("customview://demo"));
+  ui.PumpAndSettle();
+  EXPECT(high_primary->did_open_count.load() == 1);
+  (void)runtime->Documents()->Close("customview://demo");
+  (void)runtime->Documents()->SetActive(main_uri);
+  ui.PumpAndSettle();
+
+  // Status bar reflects active language server and diagnostic counts; tapping Problems badge opens Problems panel.
+  EXPECT(ui.Find(testing::UiSelector::Key("status-problems-badge")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("status-language-badge")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("MockClice")).Exists());
+
+  ui.Find(testing::UiSelector::Key("status-problems-badge")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("ide-problems-panel")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("expected ';' at end of declaration")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("unused variable 'x'")).Exists());
+
+  // Clicking a diagnostic in Problems navigates directly to the diagnostic line and column.
+  ui.Find(testing::UiSelector::Text("expected ';' at end of declaration")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto d = runtime->Documents()->Find(main_uri);
+    return d != nullptr && d->cursor.line == 1U && d->cursor.column == 4U;
+  }));
+
+  // Outline panel renders hierarchical DocumentSymbolEntry tree and jumps on symbol selection.
+  runtime->Workbench()->ShowPanel("ide.outline", false);
+  EXPECT(WaitForCondition(ui, [&] {
+    return ui.Find(testing::UiSelector::Key("ide-outline-panel")).Exists() &&
+           ui.Find(testing::UiSelector::Text("Calculator")).Exists() &&
+           ui.Find(testing::UiSelector::Text("computeSum")).Exists();
+  }));
+  ui.Find(testing::UiSelector::Text("computeSum")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto d = runtime->Documents()->Find(main_uri);
+    return d != nullptr && d->cursor.line == 2U && d->cursor.column == 6U;
+  }));
+
+  // Interactive semantic commands: Hover (dismissable via Esc), Signature Help, Format, Find References, Quick Fix.
+  (void)runtime->Commands()->Execute("ide.language.hover");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-hover-card")).Exists(); }));
+  EXPECT(ui.Find(testing::UiSelector::Text("int computeSum(int a, int b) -- returns sum of two integers")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.PumpAndSettle();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-hover-card")).Exists());
+
+  (void)runtime->Commands()->Execute("ide.language.signatureHelp");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-signature-help-card")).Exists(); }));
+  EXPECT(ui.Find(testing::UiSelector::Text("1/2")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Second addend")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.PumpAndSettle();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-signature-help-card")).Exists());
+
+  // Semantic tokens toggle & DocumentHighlights facade checks.
+  std::atomic<bool> sem_hl_checked{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto toks = co_await runtime->Languages()->SemanticTokensAsync(main_uri);
+    EXPECT(toks.size() == 2U && toks[0].kind == sdk::SemanticTokenKind::Function &&
+           (toks[1].modifiers & sdk::SemanticTokenModifiers::kDeprecated) != 0u);
+    runtime->Languages()->SetSemanticHighlightingEnabled(false);
+    auto disabled_toks = co_await runtime->Languages()->SemanticTokensAsync(main_uri);
+    EXPECT(disabled_toks.empty());
+    runtime->Languages()->SetSemanticHighlightingEnabled(true);
+
+    auto doc_hl = co_await runtime->Languages()->DocumentHighlightsAsync(main_uri, sdk::TextPosition{0, 6});
+    EXPECT(doc_hl.size() == 2U && doc_hl[0].kind == sdk::DocumentHighlightKind::Write &&
+           doc_hl[1].kind == sdk::DocumentHighlightKind::Read);
+    sem_hl_checked = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return sem_hl_checked.load(); }));
+
+  (void)runtime->Commands()->Execute("ide.language.findReferences");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-locations-card")).Exists(); }));
+  EXPECT(ui.Find(testing::UiSelector::Key("loc-item-0")).Exists());
+  ui.Find(testing::UiSelector::Key("loc-item-0")).Tap();
+  ui.Pump();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-locations-card")).Exists());
+
+  (void)runtime->Commands()->Execute("ide.language.codeActions");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-code-actions-card")).Exists(); }));
+  ui.Find(testing::UiSelector::Key("code-action-item-0")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto d = runtime->Documents()->Find(main_uri);
+    return d != nullptr && d->text.find("int x = 123;") != std::string::npos;
+  }));
+
+  (void)runtime->Commands()->Execute("ide.language.formatDocument");
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto d = runtime->Documents()->Find(main_uri);
+    return d != nullptr && d->text.find("    int x = 123;") != std::string::npos;
+  }));
+
+  // ApplyWorkspaceEditsAsync also updates closed files on disk cleanly.
+  const std::string helper_uri = VfsRegistry::LocalPathToUri(helper_cpp.string());
+  std::atomic<bool> disk_edit_done{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto res = co_await runtime->Languages()->ApplyWorkspaceEditsAsync({
+        sdk::FileTextEdits{
+            .uri = helper_uri,
+            .edits = {sdk::TextEdit{
+                .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 15}},
+                .new_text = "renamedVal",
+            }},
+        },
+    });
+    EXPECT(res.Succeeded() && res.Value() == 1U);
+    disk_edit_done = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return disk_edit_done.load(); }));
+  EXPECT(ReadTextFile(helper_cpp).find("int renamedVal = 42;") != std::string::npos);
+
+  // Project compile environment update propagates cleanly into the active provider.
+  runtime->Languages()->UpdateWorkspaceEnvs({
+      sdk::LanguageWorkspaceEnv{
+          .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+          .language_id = "cpp",
+          .compile_commands_dir = (ws_dir / "build").string(),
+      },
+  });
+  EXPECT(WaitForCondition(ui, [&] {
+    return high_primary->last_env.compile_commands_dir.has_value() &&
+           high_primary->last_env.compile_commands_dir->ends_with("/build");
+  }));
+
+  // Problems panel "Show Current File Only" updates severity chip counts dynamically.
+  runtime->Workbench()->ShowPanel("ide.problems", false);
+  ui.PumpAndSettle();
+  std::atomic<bool> helper_opened{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto res = co_await runtime->Documents()->OpenUriAsync(helper_uri);
+    EXPECT(res.Succeeded());
+    helper_opened = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return helper_opened.load(); }));
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto s = runtime->Languages()->Snapshot();
+    return s.error_count == 2U && s.warning_count == 2U;
+  }));
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("problems-filter-errors")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("problems-filter-errors-count")).One().text ==
+         std::optional<std::string>("2"));
+  ui.Find(testing::UiSelector::Key("problems-current-file-only")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("problems-filter-errors-count")).One().text ==
+         std::optional<std::string>("1"));
+  ui.Find(testing::UiSelector::Key("problems-current-file-only")).Tap();
+  (void)runtime->Documents()->Close(helper_uri);
+  (void)runtime->Documents()->SetActive(main_uri);
+  ui.PumpAndSettle();
+
+  // Primary override change notifications fire cleanly.
+  std::string notified_lang;
+  std::string notified_override;
+  auto override_unsub = runtime->Languages()->SubscribePrimaryOverrideChanged(
+      [&](std::string_view lang, std::string_view ov) {
+        notified_lang = std::string(lang);
+        notified_override = std::string(ov);
+      });
+  runtime->Languages()->SetPrimaryOverride("cpp", "disabled");
+  EXPECT(notified_lang == "cpp" && notified_override == "disabled");
+  runtime->Languages()->SetPrimaryOverride("cpp", "auto");
+  override_unsub();
+
+  // Unloading supplement plugin removes only the supplement's diagnostics while retaining primary diagnostics.
+  EXPECT(runtime->Languages()->UnregisterPlugin("acme.linter") == 1U);
+  EXPECT(runtime->Languages()->Snapshot().warning_count == 0U);
+  EXPECT(runtime->Languages()->Snapshot().error_count >= 1U);
+
+  // Automatic priority fallback via RefreshAvailability(): when high-priority server becomes unavailable,
+  // RefreshAvailability re-evaluates probes and falls back to low_primary without needing a manual override.
+  const int probes_before_refresh = high_probe_calls.load();
+  high_available.store(false);
+  runtime->Languages()->RefreshAvailability();
+  EXPECT(high_probe_calls.load() > probes_before_refresh);
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto active = runtime->Languages()->ActivePrimaryForLanguage("cpp");
+    return active.has_value() && active->provider_id == "mock.clangd" && low_primary->subscribe_count.load() == 1;
+  }));
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto diags = runtime->Languages()->DiagnosticsForUri(main_uri);
+    return diags.size() == 1U && diags[0].message == "clangd fallback diagnostic";
+  }));
+
+  // End-to-end real stdio JSON-RPC 2.0 test of LspLanguageAdapter against a local Python mock LSP server.
+  if (IsSubprocessSupported() && FindExecutableOnPath("python3").has_value()) {
+    const auto script_path = temp_dir / "mock_lsp.py";
+    WriteTextFile(
+        script_path,
+        "import json, sys\n"
+        "def send(obj):\n"
+        "    body = json.dumps(obj).encode('utf-8')\n"
+        "    hdr = f'Content-Length: {len(body)}\\r\\n\\r\\n'.encode('ascii')\n"
+        "    sys.stdout.buffer.write(hdr + body)\n"
+        "    sys.stdout.buffer.flush()\n"
+        "def recv():\n"
+        "    length = 0\n"
+        "    while True:\n"
+        "        line = sys.stdin.buffer.readline()\n"
+        "        if not line:\n"
+        "            return None\n"
+        "        if line in (b'\\r\\n', b'\\n'):\n"
+        "            break\n"
+        "        if line.lower().startswith(b'content-length:'):\n"
+        "            length = int(line.split(b':', 1)[1].strip())\n"
+        "    if length <= 0:\n"
+        "        return None\n"
+        "    return json.loads(sys.stdin.buffer.read(length).decode('utf-8'))\n"
+        "while True:\n"
+        "    msg = recv()\n"
+        "    if msg is None:\n"
+        "        break\n"
+        "    method = msg.get('method')\n"
+        "    req_id = msg.get('id')\n"
+        "    if method == 'initialize':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'capabilities':{\n"
+        "            'textDocumentSync':2,\n"
+        "            'completionProvider':{'triggerCharacters':['.', ':']},\n"
+        "            'hoverProvider':True,\n"
+        "            'signatureHelpProvider':{'triggerCharacters':['(', ',']},\n"
+        "            'documentHighlightProvider':True,\n"
+        "            'documentFormattingProvider':True,\n"
+        "            'documentRangeFormattingProvider':True,\n"
+        "            'definitionProvider':True,\n"
+        "            'documentSymbolProvider':True,\n"
+        "            'inlayHintProvider':True,\n"
+        "            'semanticTokensProvider':{\n"
+        "                'legend':{'tokenTypes':['function','type','variable'],'tokenModifiers':['declaration','deprecated']},\n"
+        "                'full':True\n"
+        "            }\n"
+        "        }}})\n"
+        "    elif method == 'textDocument/didOpen':\n"
+        "        uri = msg['params']['textDocument']['uri']\n"
+        "        send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{\n"
+        "            'uri':uri,'diagnostics':[{\n"
+        "                'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':3}},\n"
+        "                'severity':1,'source':'py-mock-lsp','message':'stdio diagnostic ok'\n"
+        "            }]\n"
+        "        }})\n"
+        "    elif method == 'textDocument/completion':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'isIncomplete':False,'items':[\n"
+        "            {'label':'stdioSymbol','kind':3,'detail':'void stdioSymbol()'}\n"
+        "        ]}})\n"
+        "    elif method == 'textDocument/hover':\n"
+        "        pos = msg.get('params', {}).get('position', {})\n"
+        "        if pos.get('line') == 99:\n"
+        "            sys.exit(1)\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'contents':{'kind':'markdown','value':'stdio hover doc'}}})\n"
+        "    elif method == 'textDocument/definition':\n"
+        "        uri = msg['params']['textDocument']['uri']\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{'uri':uri,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]})\n"
+        "    elif method == 'textDocument/documentSymbol':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{\n"
+        "            'name':'StdioRoot','kind':5,'range':{'start':{'line':0,'character':0},'end':{'line':1,'character':0}},\n"
+        "            'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},\n"
+        "            'children':[{'name':'innerFn','kind':12,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]\n"
+        "        }]})\n"
+        "    elif method == 'textDocument/inlayHint':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{'position':{'line':0,'character':4},'label':': int','kind':1}]})\n"
+        "    elif method == 'textDocument/semanticTokens/full':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'data':[0,3,4,0,3]}})\n"
+        "    elif method == 'textDocument/documentHighlight':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[\n"
+        "            {'range':{'start':{'line':0,'character':3},'end':{'line':0,'character':7}},'kind':3},\n"
+        "            {'range':{'start':{'line':0,'character':9},'end':{'line':0,'character':10}},'kind':2}\n"
+        "        ]})\n"
+        "    elif method == 'textDocument/signatureHelp':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{\n"
+        "            'signatures':[{'label':'fn main(x: i32)','parameters':[{'label':[8,14],'documentation':'arg x'}]}],\n"
+        "            'activeSignature':0,'activeParameter':0\n"
+        "        }})\n"
+        "    elif method in ('textDocument/formatting', 'textDocument/rangeFormatting'):\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[\n"
+        "            {'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':12}},'newText':'fn main() { }'}\n"
+        "        ]})\n"
+        "    elif method == 'shutdown':\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':None})\n"
+        "    elif method == 'exit':\n"
+        "        break\n"
+    );
+
+    auto py_lsp = std::make_shared<LspLanguageAdapter>(LspServerConfig{
+        .provider_id = "test.stdio.lsp",
+        .display_name = "PyMockLSP",
+        .executable = "python3",
+        .base_arguments = {"-u", script_path.string()},
+    });
+    EXPECT(py_lsp->IsAvailable());
+    runtime->Languages()->RegisterProvider(
+        sdk::LanguageDescriptor{
+            .provider_id = "test.stdio.lsp",
+            .display_name = "PyMockLSP",
+            .language_ids = {"rust"},
+            .role = sdk::ProviderRole::Primary,
+            .priority = 100,
+            .capabilities = sdk::LanguageCapabilities::kDiagnostics | sdk::LanguageCapabilities::kCompletion |
+                            sdk::LanguageCapabilities::kHover | sdk::LanguageCapabilities::kDefinition |
+                            sdk::LanguageCapabilities::kDocumentSymbols | sdk::LanguageCapabilities::kInlayHints,
+        },
+        py_lsp
+    );
+
+    const auto rust_file = ws_dir / "src" / "lib.rs";
+    WriteTextFile(rust_file, "fn main() {}\n");
+    const std::string rust_uri = VfsRegistry::LocalPathToUri(rust_file.string());
+
+    std::atomic<bool> lsp_verified{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto opened = co_await runtime->Documents()->OpenUriAsync(rust_uri);
+      EXPECT(opened.Succeeded());
+
+      auto comps = co_await runtime->Languages()->CompleteAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(comps.size() == 1U && comps[0].label == "stdioSymbol");
+
+      auto hov = co_await runtime->Languages()->HoverAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(hov.has_value() && hov->markdown == "stdio hover doc");
+
+      auto defs = co_await runtime->Languages()->DefinitionAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(defs.size() == 1U && defs[0].uri == rust_uri);
+
+      auto syms = co_await runtime->Languages()->DocumentSymbolsAsync(rust_uri);
+      EXPECT(syms.size() == 2U && syms[0].name == "StdioRoot" && syms[1].name == "innerFn" && syms[1].parent_index == 0);
+
+      auto hints = co_await runtime->Languages()->InlayHintsAsync(
+          rust_uri, sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{1, 0}});
+      EXPECT(hints.size() == 1U && hints[0].label == ": int");
+
+      auto sem_toks = co_await runtime->Languages()->SemanticTokensAsync(
+          rust_uri, sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{1, 0}});
+      EXPECT(sem_toks.size() == 1U && sem_toks[0].line == 0U && sem_toks[0].start_column == 3U &&
+             sem_toks[0].length == 4U && sem_toks[0].kind == sdk::SemanticTokenKind::Function &&
+             (sem_toks[0].modifiers & sdk::SemanticTokenModifiers::kDeclaration) != 0u &&
+             (sem_toks[0].modifiers & sdk::SemanticTokenModifiers::kDeprecated) != 0u);
+
+      auto doc_hls = co_await runtime->Languages()->DocumentHighlightsAsync(rust_uri, sdk::TextPosition{0, 4});
+      EXPECT(doc_hls.size() == 2U && doc_hls[0].kind == sdk::DocumentHighlightKind::Write &&
+             doc_hls[1].kind == sdk::DocumentHighlightKind::Read);
+
+      auto sig = co_await runtime->Languages()->SignatureHelpAsync(rust_uri, sdk::TextPosition{0, 8}, "(");
+      EXPECT(sig.has_value() && sig->signatures.size() == 1U && sig->signatures[0].parameters.size() == 1U &&
+             sig->signatures[0].parameters[0].label_start == 8U && sig->signatures[0].parameters[0].label_end == 14U &&
+             sig->signatures[0].parameters[0].documentation == "arg x");
+
+      auto fmt_edits = co_await runtime->Languages()->FormatDocumentAsync(rust_uri, std::nullopt, {});
+      EXPECT(fmt_edits.size() == 1U && fmt_edits[0].new_text == "fn main() { }");
+
+      lsp_verified = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return lsp_verified.load(); }, 300));
+    EXPECT(WaitForCondition(ui, [&] {
+      const auto diags = runtime->Languages()->DiagnosticsForUri(rust_uri);
+      return diags.size() == 1U && diags[0].message == "stdio diagnostic ok";
+    }, 300));
+
+    // Unexpected server crash updates active=false & last_error, then next query re-activates cleanly.
+    std::atomic<bool> crash_hover_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto crashed_hov = co_await runtime->Languages()->HoverAsync(rust_uri, sdk::TextPosition{99, 0});
+      EXPECT(!crashed_hov.has_value());
+      crash_hover_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return crash_hover_done.load(); }, 300));
+    EXPECT(WaitForCondition(ui, [&] {
+      const auto snap = runtime->Languages()->Snapshot();
+      for (const auto& s : snap.servers) {
+        if (s.provider_id == "test.stdio.lsp") {
+          return !s.active && !s.last_error.empty();
+        }
+      }
+      return false;
+    }, 300));
+
+    std::atomic<bool> recovered_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto hov = co_await runtime->Languages()->HoverAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(hov.has_value() && hov->markdown == "stdio hover doc");
+      recovered_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return recovered_done.load(); }, 300));
+    EXPECT(WaitForCondition(ui, [&] {
+      const auto snap = runtime->Languages()->Snapshot();
+      for (const auto& s : snap.servers) {
+        if (s.provider_id == "test.stdio.lsp") {
+          return s.active && s.last_error.empty();
+        }
+      }
+      return false;
+    }, 300));
+
+    // Cleanly shut down stdio mock LSP server.
+    runtime->Languages()->ResetForWorkspaceChange();
+  }
+
+  std::filesystem::remove_all(temp_dir, ec);
+
+  if (g_failures > 0) {
+    std::cerr << g_failures << " failure(s) in test_language_service\n";
+    return 1;
+  }
+  std::cout << "test_language_service PASSED\n";
+  return 0;
+}

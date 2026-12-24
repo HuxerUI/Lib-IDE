@@ -252,6 +252,23 @@ inline Environment BuildCompactIdeControlEnvironment(const ThemeSpec& theme, con
 }
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+/// Style ID offset added to base `EditorStyle` IDs (`1..12`) for deprecated semantic tokens.
+inline constexpr std::uint32_t kSemanticDeprecatedStyleOffset = 240U;
+
+/// Registers strikethrough variants for every base `EditorStyle` so deprecated semantic tokens
+/// preserve the active theme palette while visually marking deprecation.
+inline void RegisterSemanticDeprecatedStyles(codeeditor::EditorTheme& ed) {
+  for (std::uint32_t base = static_cast<std::uint32_t>(codeeditor::EditorStyle::Keyword);
+       base <= static_cast<std::uint32_t>(codeeditor::EditorStyle::Preprocessor);
+       ++base) {
+    if (const auto it = ed.text_styles.find(base); it != ed.text_styles.end()) {
+      codeeditor::EditorTextStyle dep = it->second;
+      dep.font_style |= codeeditor::FONT_STYLE_STRIKETHROUGH;
+      ed.DefineTextStyle(base + kSemanticDeprecatedStyleOffset, dep);
+    }
+  }
+}
+
 /// Builds a modern `EditorTheme` harmonized with the ambient `ThemeSpec`, `IdeWorkbenchPalette`,
 /// and optional theme-provided `IdeSyntaxPalette` (used automatically when `syntax_theme == "auto"`).
 inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
@@ -278,6 +295,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
         ed.DefineTextStyle(static_cast<std::uint32_t>(ES::RainbowFirst) + i, ETS{.foreground = quiet});
       }
     }
+    RegisterSemanticDeprecatedStyles(ed);
     return ed;
   }
 
@@ -527,6 +545,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
                          ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
     }
   }
+  RegisterSemanticDeprecatedStyles(ed);
   return ed;
 }
 #endif

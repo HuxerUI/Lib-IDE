@@ -1,0 +1,2151 @@
+#include <huxerui/ide/language.h>
+#include <huxerui/ide/project.h>
+#include <huxerui/ide/workbench.h>
+
+#include "core/runtime_internal.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <unistd.h>
+#endif
+
+namespace huxerui::ide {
+namespace {
+
+bool IsExecutableFile(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) {
+    return false;
+  }
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+  return true;
+#else
+  return ::access(path.c_str(), X_OK) == 0;
+#endif
+}
+
+bool HandlesLanguage(const sdk::LanguageDescriptor& desc, std::string_view language_id) {
+  for (const auto& lang : desc.language_ids) {
+    if (lang == language_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::size_t> ComputeLineStarts(std::string_view text) {
+  std::vector<std::size_t> starts;
+  starts.push_back(0);
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\n') {
+      starts.push_back(i + 1);
+    }
+  }
+  return starts;
+}
+
+std::size_t Utf16PositionToByteOffset(
+    std::string_view text,
+    const std::vector<std::size_t>& line_starts,
+    TextPosition pos
+) {
+  if (line_starts.empty()) {
+    return 0;
+  }
+  const std::size_t line_idx = std::min<std::size_t>(pos.line, line_starts.size() - 1);
+  const std::size_t line_begin = line_starts[line_idx];
+  std::size_t line_end = (line_idx + 1 < line_starts.size()) ? line_starts[line_idx + 1] : text.size();
+  if (line_end > line_begin && text[line_end - 1] == '\n') {
+    --line_end;
+  }
+  if (line_end > line_begin && text[line_end - 1] == '\r') {
+    --line_end;
+  }
+
+  std::size_t byte_pos = line_begin;
+  std::uint32_t utf16_col = 0;
+  while (byte_pos < line_end && utf16_col < pos.column) {
+    const unsigned char lead = static_cast<unsigned char>(text[byte_pos]);
+    std::size_t char_bytes = 1;
+    std::uint32_t char_utf16 = 1;
+    if ((lead & 0x80U) == 0) {
+      char_bytes = 1;
+    } else if ((lead & 0xE0U) == 0xC0U) {
+      char_bytes = 2;
+    } else if ((lead & 0xF0U) == 0xE0U) {
+      char_bytes = 3;
+    } else if ((lead & 0xF8U) == 0xF0U) {
+      char_bytes = 4;
+      char_utf16 = 2;
+    }
+    if (byte_pos + char_bytes > line_end) {
+      break;
+    }
+    byte_pos += char_bytes;
+    utf16_col += char_utf16;
+  }
+  return byte_pos;
+}
+
+std::string ApplyTextEditsToUtf8(std::string_view source, const std::vector<sdk::TextEdit>& edits) {
+  if (edits.empty()) {
+    return std::string(source);
+  }
+  const auto line_starts = ComputeLineStarts(source);
+  struct ResolvedEdit {
+    std::size_t start_byte = 0;
+    std::size_t end_byte = 0;
+    std::size_t original_index = 0;
+    std::string new_text;
+  };
+  std::vector<ResolvedEdit> resolved;
+  resolved.reserve(edits.size());
+  for (std::size_t i = 0; i < edits.size(); ++i) {
+    const std::size_t start_b = Utf16PositionToByteOffset(source, line_starts, edits[i].range.start);
+    const std::size_t end_b = Utf16PositionToByteOffset(source, line_starts, edits[i].range.end);
+    resolved.push_back(ResolvedEdit{
+        .start_byte = std::min(start_b, end_b),
+        .end_byte = std::max(start_b, end_b),
+        .original_index = i,
+        .new_text = edits[i].new_text,
+    });
+  }
+  std::sort(resolved.begin(), resolved.end(), [](const ResolvedEdit& a, const ResolvedEdit& b) {
+    if (a.start_byte != b.start_byte) {
+      return a.start_byte > b.start_byte;
+    }
+    if (a.end_byte != b.end_byte) {
+      return a.end_byte > b.end_byte;
+    }
+    return a.original_index > b.original_index;
+  });
+
+  std::string out(source);
+  for (const auto& e : resolved) {
+    if (e.start_byte <= out.size() && e.end_byte <= out.size() && e.start_byte <= e.end_byte) {
+      out.replace(e.start_byte, e.end_byte - e.start_byte, e.new_text);
+    }
+  }
+  return out;
+}
+
+enum class PendingSyncKind : std::uint8_t {
+  Open = 0,
+  Change,
+  Save,
+  Close,
+  PullDiagnostics,
+  SyncOpenDocs,
+  Reinitialize,
+};
+
+struct PendingSyncOp final {
+  PendingSyncKind kind = PendingSyncKind::Open;
+  std::string uri;
+  std::string language_id;
+  std::uint64_t version = 0;
+  std::string text;
+  std::vector<sdk::DocumentChange> changes;
+  bool clear_bucket_on_close = false;
+};
+
+struct SingleFlightGate final {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool done = false;
+  bool succeeded = false;
+
+  void Complete(bool ok) {
+    {
+      std::lock_guard lock(mutex);
+      succeeded = ok;
+      done = true;
+    }
+    cv.notify_all();
+  }
+};
+
+struct RegisteredProviderEntry final {
+  sdk::LanguageDescriptor descriptor;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  std::string plugin_id;
+  std::function<bool()> availability_probe;
+  bool available = true;
+
+  bool active = false;
+  std::uint64_t session_token = 0;
+  std::shared_ptr<SingleFlightGate> activation_gate;
+  bool indexing = false;
+  std::string progress_message;
+  std::string last_error;
+  sdk::Subscription<> event_subscription;
+  sdk::LanguageWorkspaceEnv active_env;
+  std::set<std::string, std::less<>> synced_uris;
+  std::map<std::string, std::shared_ptr<SingleFlightGate>, std::less<>> opening_gates;
+  std::map<std::string, std::string, std::less<>> pull_result_ids;
+  std::deque<PendingSyncOp> pending_ops;
+  bool pump_running = false;
+};
+
+struct DiagnosticBucketKey final {
+  std::string uri;
+  std::string provider_id;
+
+  bool operator<(const DiagnosticBucketKey& other) const {
+    return std::tie(uri, provider_id) < std::tie(other.uri, other.provider_id);
+  }
+};
+
+bool DiagnosticLess(const sdk::Diagnostic& a, const sdk::Diagnostic& b) {
+  if (a.severity != b.severity) {
+    return static_cast<std::uint8_t>(a.severity) < static_cast<std::uint8_t>(b.severity);
+  }
+  if (a.range.start.line != b.range.start.line) {
+    return a.range.start.line < b.range.start.line;
+  }
+  if (a.range.start.column != b.range.start.column) {
+    return a.range.start.column < b.range.start.column;
+  }
+  return a.message < b.message;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// FindExecutableOnPath
+// ---------------------------------------------------------------------------
+
+std::optional<std::string> FindExecutableOnPath(std::string_view executable_or_path) {
+  if (executable_or_path.empty() || !IsSubprocessSupported()) {
+    return std::nullopt;
+  }
+  const bool has_sep = (executable_or_path.find('/') != std::string_view::npos) ||
+                       (executable_or_path.find('\\') != std::string_view::npos);
+  if (has_sep) {
+    std::filesystem::path direct(executable_or_path);
+    if (IsExecutableFile(direct)) {
+      return direct.string();
+    }
+    return std::nullopt;
+  }
+
+  std::vector<std::filesystem::path> search_dirs;
+  if (const char* path_env = std::getenv("PATH")) {
+    const std::string_view raw(path_env);
+#if defined(_WIN32)
+    constexpr char kPathSep = ';';
+#else
+    constexpr char kPathSep = ':';
+#endif
+    std::size_t pos = 0;
+    while (pos <= raw.size()) {
+      const std::size_t sep = raw.find(kPathSep, pos);
+      const std::string_view part =
+          (sep == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, sep - pos);
+      if (!part.empty()) {
+        search_dirs.emplace_back(part);
+      }
+      if (sep == std::string_view::npos) {
+        break;
+      }
+      pos = sep + 1;
+    }
+  }
+#if defined(__APPLE__) || defined(__linux__)
+  search_dirs.emplace_back("/opt/homebrew/bin");
+  search_dirs.emplace_back("/usr/local/bin");
+  search_dirs.emplace_back("/usr/bin");
+  if (const char* home = std::getenv("HOME")) {
+    search_dirs.push_back(std::filesystem::path(home) / ".local" / "bin");
+    search_dirs.push_back(std::filesystem::path(home) / ".cargo" / "bin");
+  }
+#endif
+
+  std::set<std::string, std::less<>> seen;
+  for (const auto& dir : search_dirs) {
+    const std::string dir_str = dir.string();
+    if (!seen.insert(dir_str).second) {
+      continue;
+    }
+    const std::filesystem::path cand = dir / std::filesystem::path(executable_or_path);
+    if (IsExecutableFile(cand)) {
+      return cand.string();
+    }
+#if defined(_WIN32)
+    for (const char* ext : {".exe", ".cmd", ".bat"}) {
+      const std::filesystem::path with_ext = dir / (std::string(executable_or_path) + ext);
+      if (IsExecutableFile(with_ext)) {
+        return with_ext.string();
+      }
+    }
+#endif
+  }
+  return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// LanguageManager::Impl
+// ---------------------------------------------------------------------------
+
+struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
+  std::shared_ptr<WorkspaceService> workspace;
+  std::shared_ptr<DocumentManager> documents;
+  std::shared_ptr<VfsRegistry> vfs;
+
+  mutable std::mutex mutex;
+  std::shared_ptr<DocumentViewRegistry> document_views;
+  std::optional<TaskScope> task_scope;
+  std::function<std::optional<std::string>(std::string_view)> live_text_reader;
+
+  std::map<std::string, std::shared_ptr<RegisteredProviderEntry>, std::less<>> providers;
+  std::map<std::string, std::string, std::less<>> primary_overrides;
+  std::map<std::string, sdk::LanguageWorkspaceEnv, std::less<>> workspace_envs;
+  std::map<DiagnosticBucketKey, std::vector<sdk::Diagnostic>> diagnostic_buckets;
+
+  detail::ReactiveCell<LanguageServiceSnapshot> snapshot_cell{};
+  detail::ReactiveCell<std::uint64_t> diagnostics_rev_cell{0};
+  detail::ReactiveCell<bool> inlay_hints_enabled_cell{true};
+  detail::ReactiveCell<bool> semantic_highlighting_enabled_cell{true};
+
+  std::uint64_t next_diag_listener_id = 1;
+  std::map<std::uint64_t, std::function<void(std::string_view)>> diag_listeners;
+  std::uint64_t next_override_listener_id = 1;
+  std::map<std::uint64_t, std::function<void(std::string_view, std::string_view)>> override_listeners;
+
+  Impl(std::shared_ptr<WorkspaceService> ws,
+       std::shared_ptr<DocumentManager> docs,
+       std::shared_ptr<VfsRegistry> vfs_reg)
+      : workspace(std::move(ws)), documents(std::move(docs)), vfs(std::move(vfs_reg)) {}
+
+  bool IsSemanticDocumentUri(std::string_view uri) const {
+    if (uri.empty()) {
+      return false;
+    }
+    const std::string canonical = VfsRegistry::NormalizeUri(uri);
+    if (canonical.empty()) {
+      return false;
+    }
+    if (documents) {
+      if (const auto doc = documents->Find(canonical)) {
+        if (doc->is_synthetic || doc->is_large_file || doc->language_id.empty()) {
+          return false;
+        }
+      }
+    }
+    std::shared_ptr<DocumentViewRegistry> views;
+    {
+      std::lock_guard lock(mutex);
+      views = document_views;
+    }
+    if (views) {
+      const std::string ext = VfsRegistry::ExtractExtension(canonical);
+      if (const auto custom = views->MatchDocument(canonical, ext); custom && !custom->descriptor.supports_split) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void ScheduleLspShutdown(const std::vector<std::shared_ptr<LspLanguageAdapter>>& lsps) const {
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+    if (lsps.empty()) {
+      return;
+    }
+    std::optional<TaskScope> scope;
+    {
+      std::lock_guard lock(mutex);
+      scope = task_scope;
+    }
+    if (!scope) {
+      return;
+    }
+    for (const auto& lsp : lsps) {
+      if (lsp) {
+        scope->Launch([lsp]() -> Task<void> { co_await lsp->ShutdownAsync(); });
+      }
+    }
+#else
+    (void)lsps;
+#endif
+  }
+
+  bool CheckAvailableLocked(const RegisteredProviderEntry& entry) const {
+    return entry.available;
+  }
+
+  std::string ResolvePrimaryIdLocked(std::string_view language_id) const {
+    if (language_id.empty()) {
+      return {};
+    }
+    if (const auto ov_it = primary_overrides.find(language_id); ov_it != primary_overrides.end()) {
+      const std::string& ov = ov_it->second;
+      if (ov == "disabled") {
+        return {};
+      }
+      if (!ov.empty() && ov != "auto") {
+        if (const auto pit = providers.find(ov); pit != providers.end()) {
+          const auto& entry = *pit->second;
+          if (entry.descriptor.role == sdk::ProviderRole::Primary &&
+              HandlesLanguage(entry.descriptor, language_id) &&
+              CheckAvailableLocked(entry)) {
+            return entry.descriptor.provider_id;
+          }
+        }
+        return {};
+      }
+    }
+
+    const RegisteredProviderEntry* best = nullptr;
+    for (const auto& [_, ptr] : providers) {
+      const auto& entry = *ptr;
+      if (entry.descriptor.role != sdk::ProviderRole::Primary ||
+          !HandlesLanguage(entry.descriptor, language_id) ||
+          !CheckAvailableLocked(entry)) {
+        continue;
+      }
+      if (!best || entry.descriptor.priority > best->descriptor.priority ||
+          (entry.descriptor.priority == best->descriptor.priority &&
+           entry.descriptor.provider_id < best->descriptor.provider_id)) {
+        best = &entry;
+      }
+    }
+    return best ? best->descriptor.provider_id : std::string{};
+  }
+
+  std::vector<std::string> ResolveTargetProviderIdsLocked(std::string_view language_id) const {
+    std::vector<std::string> out;
+    if (language_id.empty()) {
+      return out;
+    }
+    const std::string primary = ResolvePrimaryIdLocked(language_id);
+    if (!primary.empty()) {
+      out.push_back(primary);
+    }
+    for (const auto& [_, ptr] : providers) {
+      const auto& entry = *ptr;
+      if (entry.descriptor.role == sdk::ProviderRole::Supplement &&
+          HandlesLanguage(entry.descriptor, language_id) &&
+          CheckAvailableLocked(entry)) {
+        out.push_back(entry.descriptor.provider_id);
+      }
+    }
+    return out;
+  }
+
+  sdk::LanguageWorkspaceEnv BuildEnvForLanguageLocked(
+      const RegisteredProviderEntry& entry,
+      std::string_view language_id
+  ) const {
+    if (const auto it = workspace_envs.find(language_id); it != workspace_envs.end()) {
+      return it->second;
+    }
+    for (const auto& peer_lang : entry.descriptor.language_ids) {
+      if (const auto it = workspace_envs.find(peer_lang); it != workspace_envs.end()) {
+        sdk::LanguageWorkspaceEnv env = it->second;
+        if (!language_id.empty()) {
+          env.language_id = std::string(language_id);
+        }
+        return env;
+      }
+    }
+    sdk::LanguageWorkspaceEnv env;
+    env.language_id = std::string(language_id);
+    if (workspace) {
+      const auto ws = workspace->Snapshot();
+      env.workspace_root_uri = ws.active_folder_uri;
+    }
+    return env;
+  }
+
+  std::string ReadDocumentText(std::string_view uri) const {
+    std::function<std::optional<std::string>(std::string_view)> reader;
+    {
+      std::lock_guard lock(mutex);
+      reader = live_text_reader;
+    }
+    if (reader) {
+      if (auto live = reader(uri)) {
+        return std::move(*live);
+      }
+    }
+    if (documents) {
+      if (auto doc = documents->Find(uri)) {
+        return doc->text;
+      }
+    }
+    return {};
+  }
+
+  LanguageServiceSnapshot BuildSnapshotLocked() const {
+    LanguageServiceSnapshot snap;
+    std::vector<const RegisteredProviderEntry*> ordered;
+    ordered.reserve(providers.size());
+    for (const auto& [_, ptr] : providers) {
+      ordered.push_back(ptr.get());
+    }
+    std::sort(ordered.begin(), ordered.end(),
+              [](const RegisteredProviderEntry* a, const RegisteredProviderEntry* b) {
+                if (a->descriptor.priority != b->descriptor.priority) {
+                  return a->descriptor.priority > b->descriptor.priority;
+                }
+                return a->descriptor.provider_id < b->descriptor.provider_id;
+              });
+
+    snap.servers.reserve(ordered.size());
+    for (const auto* entry : ordered) {
+      snap.servers.push_back(LanguageServerStatus{
+          .provider_id = entry->descriptor.provider_id,
+          .display_name = entry->descriptor.display_name.empty() ? entry->descriptor.provider_id
+                                                                 : entry->descriptor.display_name,
+          .language_ids = entry->descriptor.language_ids,
+          .role = entry->descriptor.role,
+          .active = entry->active,
+          .available = CheckAvailableLocked(*entry),
+          .indexing = entry->indexing,
+          .progress_message = entry->progress_message,
+          .last_error = entry->last_error,
+      });
+    }
+
+    for (const auto& [_, items] : diagnostic_buckets) {
+      for (const auto& d : items) {
+        switch (d.severity) {
+          case sdk::DiagnosticSeverity::Error:
+            ++snap.error_count;
+            break;
+          case sdk::DiagnosticSeverity::Warning:
+            ++snap.warning_count;
+            break;
+          case sdk::DiagnosticSeverity::Information:
+            ++snap.info_count;
+            break;
+          case sdk::DiagnosticSeverity::Hint:
+            ++snap.hint_count;
+            break;
+        }
+      }
+    }
+    return snap;
+  }
+
+  void PublishSnapshot() {
+    LanguageServiceSnapshot next;
+    {
+      std::lock_guard lock(mutex);
+      next = BuildSnapshotLocked();
+    }
+    snapshot_cell.Set(std::move(next));
+  }
+
+  void NotifyDiagnosticsChanged(std::string_view uri) {
+    diagnostics_rev_cell.Set(diagnostics_rev_cell.Get() + 1);
+    PublishSnapshot();
+    std::vector<std::function<void(std::string_view)>> listeners;
+    {
+      std::lock_guard lock(mutex);
+      listeners.reserve(diag_listeners.size());
+      for (const auto& [_, fn] : diag_listeners) {
+        if (fn) {
+          listeners.push_back(fn);
+        }
+      }
+    }
+    for (auto& fn : listeners) {
+      fn(uri);
+    }
+  }
+
+  void ApplyDiagnosticReport(const std::string& provider_id, const sdk::DiagnosticsReport& report) {
+    const std::string canonical = VfsRegistry::NormalizeUri(report.uri);
+    if (canonical.empty() || report.unchanged) {
+      return;
+    }
+    {
+      std::lock_guard lock(mutex);
+      if (const auto pit = providers.find(provider_id); pit != providers.end() && report.result_id) {
+        pit->second->pull_result_ids[canonical] = *report.result_id;
+      }
+      DiagnosticBucketKey key{canonical, provider_id};
+      if (report.items.empty()) {
+        diagnostic_buckets.erase(key);
+      } else {
+        diagnostic_buckets[std::move(key)] = report.items;
+      }
+    }
+    NotifyDiagnosticsChanged(canonical);
+  }
+
+  void ClearProviderBucketsLocked(std::string_view provider_id) {
+    for (auto it = diagnostic_buckets.begin(); it != diagnostic_buckets.end();) {
+      if (it->first.provider_id == provider_id) {
+        it = diagnostic_buckets.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  class DiagnosticSinkImpl final : public sdk::DiagnosticSink {
+  public:
+    explicit DiagnosticSinkImpl(std::weak_ptr<Impl> owner) : owner_(std::move(owner)) {}
+
+    Task<void> OnDiagnosticsUpdatedAsync(std::string provider_id, sdk::DiagnosticsReport report) override {
+      if (auto self = owner_.lock()) {
+        self->ApplyDiagnosticReport(provider_id, report);
+      }
+      co_return;
+    }
+
+    Task<void> OnDiagnosticsInvalidatedAsync(std::string provider_id, std::vector<std::string> uris) override {
+      if (auto self = owner_.lock()) {
+        std::vector<std::string> targets = std::move(uris);
+        std::optional<TaskScope> scope;
+        {
+          std::lock_guard lock(self->mutex);
+          scope = self->task_scope;
+          if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+            auto& entry = *pit->second;
+            if (targets.empty()) {
+              targets.assign(entry.synced_uris.begin(), entry.synced_uris.end());
+            }
+            for (const auto& u : targets) {
+              entry.pending_ops.push_back(PendingSyncOp{
+                  .kind = PendingSyncKind::PullDiagnostics,
+                  .uri = VfsRegistry::NormalizeUri(u),
+              });
+            }
+            if (!entry.pump_running && !entry.pending_ops.empty() && scope) {
+              entry.pump_running = true;
+              std::weak_ptr<Impl> weak = self;
+              scope->Launch([weak, provider_id]() -> Task<void> { co_await PumpProviderQueue(weak, provider_id); });
+            }
+          }
+        }
+      }
+      co_return;
+    }
+
+    Task<void> OnProgressAsync(std::string provider_id, sdk::ProgressUpdate progress) override {
+      if (auto self = owner_.lock()) {
+        bool changed = false;
+        {
+          std::lock_guard lock(self->mutex);
+          if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+            auto& entry = *pit->second;
+            entry.indexing = !progress.done;
+            if (progress.done) {
+              entry.progress_message.clear();
+            } else {
+              entry.progress_message = progress.title;
+              if (!progress.message.empty()) {
+                if (!entry.progress_message.empty()) {
+                  entry.progress_message += " · ";
+                }
+                entry.progress_message += progress.message;
+              }
+            }
+            changed = true;
+          }
+        }
+        if (changed) {
+          self->PublishSnapshot();
+        }
+      }
+      co_return;
+    }
+
+  private:
+    std::weak_ptr<Impl> owner_;
+  };
+
+  static Task<bool> EnsureProviderActiveAsync(
+      std::weak_ptr<Impl> weak_impl,
+      const std::string& provider_id,
+      const std::string& language_id
+  ) {
+    auto self = weak_impl.lock();
+    if (!self) {
+      co_return false;
+    }
+    std::shared_ptr<sdk::LanguageProvider> provider;
+    sdk::LanguageWorkspaceEnv env;
+    std::shared_ptr<SingleFlightGate> wait_gate;
+    std::shared_ptr<SingleFlightGate> owned_gate;
+    {
+      std::lock_guard lock(self->mutex);
+      const auto pit = self->providers.find(provider_id);
+      if (pit == self->providers.end()) {
+        co_return false;
+      }
+      auto& entry = *pit->second;
+      if (entry.active) {
+        co_return true;
+      }
+      if (entry.activation_gate) {
+        wait_gate = entry.activation_gate;
+      } else {
+        if (!self->CheckAvailableLocked(entry)) {
+          co_return false;
+        }
+        owned_gate = std::make_shared<SingleFlightGate>();
+        entry.activation_gate = owned_gate;
+        provider = entry.provider;
+        env = self->BuildEnvForLanguageLocked(
+            entry,
+            language_id.empty() && !entry.descriptor.language_ids.empty()
+                ? entry.descriptor.language_ids.front()
+                : language_id
+        );
+      }
+    }
+    if (wait_gate) {
+      const bool ok = co_await RunWorker([wait_gate]() -> bool {
+        std::unique_lock lk(wait_gate->mutex);
+        wait_gate->cv.wait(lk, [&] { return wait_gate->done; });
+        return wait_gate->succeeded;
+      });
+      co_return ok;
+    }
+    if (!provider) {
+      if (owned_gate) {
+        owned_gate->Complete(false);
+      }
+      co_return false;
+    }
+
+    auto sink = std::make_shared<DiagnosticSinkImpl>(weak_impl);
+    sdk::Subscription<> sub;
+    std::string err;
+    try {
+      sub = co_await provider->SubscribeEventsAsync(env, std::move(sink));
+    } catch (const std::exception& ex) {
+      err = ex.what();
+    } catch (...) {
+      err = "Failed to initialize language provider";
+    }
+
+    self = weak_impl.lock();
+    if (!self) {
+      if (owned_gate) {
+        owned_gate->Complete(false);
+      }
+      co_return false;
+    }
+    sdk::Subscription<> old_sub;
+    const bool ok = err.empty();
+    {
+      std::lock_guard lock(self->mutex);
+      const auto pit = self->providers.find(provider_id);
+      if (pit != self->providers.end()) {
+        auto& entry = *pit->second;
+        if (entry.activation_gate == owned_gate) {
+          entry.activation_gate.reset();
+        }
+        if (ok) {
+          const std::uint64_t token = ++entry.session_token;
+          sub.OnClosed([weak_impl, provider_id, token](std::optional<std::string> reason) {
+            if (!reason.has_value()) {
+              return;
+            }
+            auto alive = weak_impl.lock();
+            if (!alive) {
+              return;
+            }
+            bool updated = false;
+            {
+              std::lock_guard lock(alive->mutex);
+              if (const auto it = alive->providers.find(provider_id); it != alive->providers.end()) {
+                auto& e = *it->second;
+                if (e.session_token == token) {
+                  e.active = false;
+                  e.indexing = false;
+                  e.progress_message.clear();
+                  e.synced_uris.clear();
+                  e.pull_result_ids.clear();
+                  e.last_error = *reason;
+                  updated = true;
+                }
+              }
+            }
+            if (updated) {
+              alive->PublishSnapshot();
+            }
+          });
+          old_sub = std::move(entry.event_subscription);
+          entry.event_subscription = std::move(sub);
+          entry.active = true;
+          entry.active_env = std::move(env);
+          entry.last_error.clear();
+        } else {
+          entry.active = false;
+          entry.last_error = std::move(err);
+        }
+      }
+    }
+    if (owned_gate) {
+      owned_gate->Complete(ok);
+    }
+    self->PublishSnapshot();
+    co_return ok;
+  }
+
+  static Task<void> PullDiagnosticsForUriAsync(
+      std::weak_ptr<Impl> weak_impl,
+      const std::string& provider_id,
+      const std::string& canonical_uri
+  ) {
+    auto self = weak_impl.lock();
+    if (!self) {
+      co_return;
+    }
+    std::shared_ptr<sdk::LanguageProvider> provider;
+    std::optional<std::string> prev_result_id;
+    std::uint64_t doc_version = 0;
+    {
+      std::lock_guard lock(self->mutex);
+      const auto pit = self->providers.find(provider_id);
+      if (pit == self->providers.end() || !pit->second->active) {
+        co_return;
+      }
+      auto& entry = *pit->second;
+      if ((entry.descriptor.capabilities & sdk::LanguageCapabilities::kPullDiagnostics) == 0) {
+        co_return;
+      }
+      provider = entry.provider;
+      if (const auto rit = entry.pull_result_ids.find(canonical_uri); rit != entry.pull_result_ids.end()) {
+        prev_result_id = rit->second;
+      }
+    }
+    if (self->documents) {
+      if (auto doc = self->documents->Find(canonical_uri)) {
+        doc_version = doc->version;
+      }
+    }
+    try {
+      auto report = co_await provider->PullDiagnosticsAsync(sdk::DiagnosticsRequest{
+          .uri = canonical_uri,
+          .document_version = doc_version,
+          .previous_result_id = std::move(prev_result_id),
+      });
+      if (auto alive = weak_impl.lock()) {
+        if (report.uri.empty()) {
+          report.uri = canonical_uri;
+        }
+        alive->ApplyDiagnosticReport(provider_id, report);
+      }
+    } catch (...) {
+    }
+  }
+
+  static Task<bool> EnsureDocumentSyncedAsync(
+      std::weak_ptr<Impl> weak_impl,
+      const std::string& provider_id,
+      const std::string& canonical_uri,
+      const std::string& language_id,
+      std::optional<std::uint64_t> explicit_version = std::nullopt,
+      std::optional<std::string> explicit_text = std::nullopt
+  ) {
+    if (!co_await EnsureProviderActiveAsync(weak_impl, provider_id, language_id)) {
+      co_return false;
+    }
+    auto self = weak_impl.lock();
+    if (!self) {
+      co_return false;
+    }
+    std::shared_ptr<sdk::LanguageProvider> provider;
+    std::shared_ptr<SingleFlightGate> wait_gate;
+    std::shared_ptr<SingleFlightGate> owned_gate;
+    {
+      std::lock_guard lock(self->mutex);
+      const auto pit = self->providers.find(provider_id);
+      if (pit == self->providers.end()) {
+        co_return false;
+      }
+      auto& entry = *pit->second;
+      if (entry.synced_uris.contains(canonical_uri)) {
+        co_return true;
+      }
+      if (const auto git = entry.opening_gates.find(canonical_uri); git != entry.opening_gates.end()) {
+        wait_gate = git->second;
+      } else {
+        owned_gate = std::make_shared<SingleFlightGate>();
+        entry.opening_gates[canonical_uri] = owned_gate;
+        provider = entry.provider;
+      }
+    }
+    if (wait_gate) {
+      const bool ok = co_await RunWorker([wait_gate]() -> bool {
+        std::unique_lock lk(wait_gate->mutex);
+        wait_gate->cv.wait(lk, [&] { return wait_gate->done; });
+        return wait_gate->succeeded;
+      });
+      co_return ok;
+    }
+
+    std::uint64_t version = explicit_version.value_or(1U);
+    if (self->documents) {
+      if (auto doc = self->documents->Find(canonical_uri)) {
+        if (doc->is_large_file) {
+          {
+            std::lock_guard lock(self->mutex);
+            if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+              pit->second->opening_gates.erase(canonical_uri);
+            }
+          }
+          owned_gate->Complete(false);
+          co_return false;
+        }
+        if (!explicit_version) {
+          version = doc->version;
+        }
+      }
+    }
+    std::string text = (explicit_text && !explicit_text->empty()) ? std::move(*explicit_text)
+                                                                  : self->ReadDocumentText(canonical_uri);
+    bool ok = false;
+    bool has_diag_update = false;
+    try {
+      auto res = co_await provider->DidOpenAsync(canonical_uri, language_id, version, std::move(text));
+      ok = true;
+      has_diag_update = res.has_diagnostics_update;
+    } catch (...) {
+      ok = false;
+    }
+    if (auto alive = weak_impl.lock()) {
+      {
+        std::lock_guard lock(alive->mutex);
+        if (const auto pit = alive->providers.find(provider_id); pit != alive->providers.end()) {
+          if (ok) {
+            pit->second->synced_uris.insert(canonical_uri);
+          }
+          pit->second->opening_gates.erase(canonical_uri);
+        }
+      }
+      owned_gate->Complete(ok);
+      if (ok && has_diag_update) {
+        co_await PullDiagnosticsForUriAsync(weak_impl, provider_id, canonical_uri);
+      }
+    } else {
+      owned_gate->Complete(false);
+    }
+    co_return ok;
+  }
+
+  static Task<void> PumpProviderQueue(std::weak_ptr<Impl> weak_impl, std::string provider_id) {
+    for (;;) {
+      auto self = weak_impl.lock();
+      if (!self) {
+        co_return;
+      }
+      PendingSyncOp op;
+      std::shared_ptr<sdk::LanguageProvider> provider;
+      bool was_active = false;
+      bool already_synced = false;
+      std::vector<std::string> supported_langs;
+      {
+        std::lock_guard lock(self->mutex);
+        const auto pit = self->providers.find(provider_id);
+        if (pit == self->providers.end()) {
+          co_return;
+        }
+        auto& entry = *pit->second;
+        if (entry.pending_ops.empty()) {
+          entry.pump_running = false;
+          co_return;
+        }
+        op = std::move(entry.pending_ops.front());
+        entry.pending_ops.pop_front();
+        provider = entry.provider;
+        was_active = entry.active;
+        already_synced = entry.synced_uris.contains(op.uri);
+        supported_langs = entry.descriptor.language_ids;
+      }
+
+      if (op.kind == PendingSyncKind::Reinitialize || op.kind == PendingSyncKind::SyncOpenDocs) {
+        if (op.kind == PendingSyncKind::Reinitialize) {
+          sdk::Subscription<> old_sub;
+          std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+          {
+            std::lock_guard lock(self->mutex);
+            if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+              auto& entry = *pit->second;
+              old_sub = std::move(entry.event_subscription);
+              if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(entry.provider)) {
+                doomed_lsps.push_back(std::move(lsp));
+              }
+              entry.active = false;
+              entry.indexing = false;
+              entry.progress_message.clear();
+              entry.synced_uris.clear();
+              entry.pull_result_ids.clear();
+              self->ClearProviderBucketsLocked(provider_id);
+            }
+          }
+          old_sub = {};
+          self->ScheduleLspShutdown(doomed_lsps);
+          self->NotifyDiagnosticsChanged(std::string_view{});
+        }
+
+        // Open all currently open semantic documents matching this provider if it is still selected.
+        if (self->documents) {
+          const auto open_docs = self->documents->OpenDocuments();
+          for (const auto& doc : open_docs) {
+            if (!doc || !self->IsSemanticDocumentUri(doc->uri)) {
+              continue;
+            }
+            bool selected = false;
+            {
+              std::lock_guard lock(self->mutex);
+              const auto targets = self->ResolveTargetProviderIdsLocked(doc->language_id);
+              selected = std::find(targets.begin(), targets.end(), provider_id) != targets.end();
+            }
+            if (selected) {
+              (void)co_await EnsureDocumentSyncedAsync(weak_impl, provider_id, doc->uri, doc->language_id);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (op.kind == PendingSyncKind::Close) {
+        if (was_active && already_synced && provider) {
+          try {
+            co_await provider->DidCloseAsync(op.uri);
+          } catch (...) {
+          }
+        }
+        bool cleared = false;
+        {
+          std::lock_guard lock(self->mutex);
+          if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+            pit->second->synced_uris.erase(op.uri);
+            pit->second->pull_result_ids.erase(op.uri);
+          }
+          if (op.clear_bucket_on_close) {
+            cleared = self->diagnostic_buckets.erase(DiagnosticBucketKey{op.uri, provider_id}) > 0;
+          }
+        }
+        if (cleared) {
+          self->NotifyDiagnosticsChanged(op.uri);
+        }
+        continue;
+      }
+
+      if (op.kind == PendingSyncKind::PullDiagnostics) {
+        if (was_active) {
+          co_await PullDiagnosticsForUriAsync(weak_impl, provider_id, op.uri);
+        }
+        continue;
+      }
+
+      // Open / Change / Save require an active subscribed provider.
+      if (!co_await EnsureProviderActiveAsync(weak_impl, provider_id, op.language_id)) {
+        continue;
+      }
+
+      // Re-check sync state after activation.
+      {
+        std::lock_guard lock(self->mutex);
+        const auto pit = self->providers.find(provider_id);
+        if (pit == self->providers.end()) {
+          co_return;
+        }
+        already_synced = pit->second->synced_uris.contains(op.uri);
+      }
+
+      try {
+        if (op.kind == PendingSyncKind::Open || !already_synced) {
+          (void)co_await EnsureDocumentSyncedAsync(
+              weak_impl, provider_id, op.uri, op.language_id, op.version, std::move(op.text));
+        } else {
+          sdk::DocumentSyncResult sync_res;
+          if (op.kind == PendingSyncKind::Change) {
+            sync_res = co_await provider->DidChangeAsync(op.uri, op.version, std::move(op.changes));
+          } else if (op.kind == PendingSyncKind::Save) {
+            sync_res = co_await provider->DidSaveAsync(op.uri, op.version);
+          }
+          if (sync_res.has_diagnostics_update) {
+            co_await PullDiagnosticsForUriAsync(weak_impl, provider_id, op.uri);
+          }
+        }
+      } catch (const std::exception& ex) {
+        {
+          std::lock_guard lock(self->mutex);
+          if (const auto pit = self->providers.find(provider_id); pit != self->providers.end()) {
+            pit->second->last_error = ex.what();
+          }
+        }
+        self->PublishSnapshot();
+      } catch (...) {
+      }
+    }
+  }
+
+  void EnqueueOpLocked(const std::string& provider_id, PendingSyncOp op) {
+    const auto pit = providers.find(provider_id);
+    if (pit == providers.end()) {
+      return;
+    }
+    auto& entry = *pit->second;
+    entry.pending_ops.push_back(std::move(op));
+    if (!entry.pump_running && task_scope) {
+      entry.pump_running = true;
+      std::weak_ptr<Impl> weak = shared_from_this();
+      task_scope->Launch([weak, provider_id]() -> Task<void> { co_await PumpProviderQueue(weak, provider_id); });
+    }
+  }
+
+  void DeactivateProvidersForLanguageLocked(
+      std::string_view language_id,
+      const std::string& keep_primary_id,
+      std::vector<sdk::Subscription<>>& doomed_subs,
+      std::vector<std::shared_ptr<LspLanguageAdapter>>& doomed_lsps,
+      bool& cleared_any_bucket
+  ) {
+    for (auto& [pid, ptr] : providers) {
+      auto& entry = *ptr;
+      if (entry.descriptor.role != sdk::ProviderRole::Primary ||
+          !HandlesLanguage(entry.descriptor, language_id) ||
+          pid == keep_primary_id ||
+          !entry.active) {
+        continue;
+      }
+      // Keep provider active if it is still the selected primary for another language it serves.
+      bool still_needed = false;
+      for (const auto& other_lang : entry.descriptor.language_ids) {
+        if (other_lang != language_id && ResolvePrimaryIdLocked(other_lang) == pid) {
+          still_needed = true;
+          break;
+        }
+      }
+      if (still_needed) {
+        continue;
+      }
+      doomed_subs.push_back(std::move(entry.event_subscription));
+      if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(entry.provider)) {
+        doomed_lsps.push_back(std::move(lsp));
+      }
+      entry.active = false;
+      entry.indexing = false;
+      entry.progress_message.clear();
+      entry.synced_uris.clear();
+      entry.pull_result_ids.clear();
+      entry.pending_ops.clear();
+      ClearProviderBucketsLocked(pid);
+      cleared_any_bucket = true;
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------
+// LanguageManager Public API
+// ---------------------------------------------------------------------------
+
+LanguageManager::LanguageManager(
+    std::shared_ptr<WorkspaceService> workspace,
+    std::shared_ptr<DocumentManager> documents,
+    std::shared_ptr<VfsRegistry> vfs
+)
+    : impl_(std::make_shared<Impl>(std::move(workspace), std::move(documents), std::move(vfs))) {}
+
+LanguageManager::~LanguageManager() {
+  std::vector<sdk::Subscription<>> doomed_subs;
+  std::vector<std::shared_ptr<SingleFlightGate>> doomed_gates;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& [_, ptr] : impl_->providers) {
+      doomed_subs.push_back(std::move(ptr->event_subscription));
+      if (ptr->activation_gate) {
+        doomed_gates.push_back(std::move(ptr->activation_gate));
+      }
+      for (auto& [__, g] : ptr->opening_gates) {
+        if (g) {
+          doomed_gates.push_back(std::move(g));
+        }
+      }
+      ptr->opening_gates.clear();
+      ptr->active = false;
+      ptr->synced_uris.clear();
+      ptr->pending_ops.clear();
+    }
+    impl_->diagnostic_buckets.clear();
+  }
+  for (auto& g : doomed_gates) {
+    g->Complete(false);
+  }
+  doomed_subs.clear();
+}
+
+void LanguageManager::BindTaskScope(TaskScope scope) {
+  std::vector<std::string> pending_pumps;
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->task_scope = scope;
+    for (auto& [pid, ptr] : impl_->providers) {
+      if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(ptr->provider.get())) {
+        lsp->BindTaskScope(scope);
+      }
+      if (!ptr->pending_ops.empty() && !ptr->pump_running) {
+        ptr->pump_running = true;
+        pending_pumps.push_back(pid);
+      }
+    }
+  }
+  for (const auto& pid : pending_pumps) {
+    std::weak_ptr<Impl> weak = impl_;
+    scope.Launch([weak, pid]() -> Task<void> { co_await Impl::PumpProviderQueue(weak, pid); });
+  }
+}
+
+void LanguageManager::SetLiveTextReader(std::function<std::optional<std::string>(std::string_view uri)> reader) {
+  std::lock_guard lock(impl_->mutex);
+  impl_->live_text_reader = std::move(reader);
+}
+
+void LanguageManager::AttachDocumentViews(std::shared_ptr<DocumentViewRegistry> document_views) {
+  std::lock_guard lock(impl_->mutex);
+  impl_->document_views = std::move(document_views);
+}
+
+bool LanguageManager::IsSemanticDocument(std::string_view uri) const {
+  return impl_->IsSemanticDocumentUri(uri);
+}
+
+void LanguageManager::RefreshAvailability() {
+  std::vector<std::pair<std::string, std::function<bool()>>> probes;
+  {
+    std::lock_guard lock(impl_->mutex);
+    probes.reserve(impl_->providers.size());
+    for (const auto& [pid, ptr] : impl_->providers) {
+      probes.emplace_back(pid, ptr->availability_probe);
+    }
+  }
+
+  std::map<std::string, bool, std::less<>> fresh;
+  for (const auto& [pid, probe] : probes) {
+    fresh[pid] = probe ? probe() : true;
+  }
+
+  bool any_changed = false;
+  bool cleared = false;
+  std::vector<sdk::Subscription<>> doomed_subs;
+  std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  {
+    std::lock_guard lock(impl_->mutex);
+    std::set<std::string, std::less<>> affected_langs;
+    for (const auto& [pid, avail] : fresh) {
+      if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+        if (it->second->available != avail) {
+          it->second->available = avail;
+          any_changed = true;
+          for (const auto& lang : it->second->descriptor.language_ids) {
+            affected_langs.insert(lang);
+          }
+        }
+      }
+    }
+    for (const auto& lang : affected_langs) {
+      const std::string next_primary = impl_->ResolvePrimaryIdLocked(lang);
+      impl_->DeactivateProvidersForLanguageLocked(lang, next_primary, doomed_subs, doomed_lsps, cleared);
+      if (!next_primary.empty()) {
+        impl_->EnqueueOpLocked(next_primary, PendingSyncOp{.kind = PendingSyncKind::SyncOpenDocs});
+      }
+    }
+  }
+  doomed_subs.clear();
+  impl_->ScheduleLspShutdown(doomed_lsps);
+  if (cleared) {
+    impl_->NotifyDiagnosticsChanged(std::string_view{});
+  } else if (any_changed) {
+    impl_->PublishSnapshot();
+  }
+}
+
+std::function<void()> LanguageManager::SubscribePrimaryOverrideChanged(
+    std::function<void(std::string_view language_id, std::string_view override_value)> listener
+) {
+  if (!listener) {
+    return [] {};
+  }
+  std::uint64_t id = 0;
+  {
+    std::lock_guard lock(impl_->mutex);
+    id = impl_->next_override_listener_id++;
+    impl_->override_listeners.emplace(id, std::move(listener));
+  }
+  std::weak_ptr<Impl> weak = impl_;
+  return [weak, id] {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      self->override_listeners.erase(id);
+    }
+  };
+}
+
+void LanguageManager::RegisterProvider(
+    sdk::LanguageDescriptor descriptor,
+    std::shared_ptr<sdk::LanguageProvider> provider,
+    std::string plugin_id,
+    std::function<bool()> availability_probe
+) {
+  if (!provider || descriptor.provider_id.empty()) {
+    return;
+  }
+  const bool initial_available = availability_probe ? availability_probe() : true;
+  const std::string pid = descriptor.provider_id;
+  sdk::Subscription<> old_sub;
+  std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+      old_sub = std::move(it->second->event_subscription);
+      if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(it->second->provider)) {
+        doomed_lsps.push_back(std::move(lsp));
+      }
+      impl_->ClearProviderBucketsLocked(pid);
+    }
+    auto entry = std::make_shared<RegisteredProviderEntry>();
+    entry->descriptor = std::move(descriptor);
+    entry->provider = std::move(provider);
+    entry->plugin_id = std::move(plugin_id);
+    entry->availability_probe = std::move(availability_probe);
+    entry->available = initial_available;
+    if (impl_->task_scope) {
+      if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(entry->provider.get())) {
+        lsp->BindTaskScope(*impl_->task_scope);
+      }
+    }
+    impl_->providers.insert_or_assign(pid, std::move(entry));
+  }
+  old_sub = {};
+  impl_->ScheduleLspShutdown(doomed_lsps);
+  impl_->PublishSnapshot();
+}
+
+bool LanguageManager::UnregisterProvider(std::string_view provider_id) {
+  bool removed = false;
+  sdk::Subscription<> doomed_sub;
+  std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (const auto it = impl_->providers.find(provider_id); it != impl_->providers.end()) {
+      doomed_sub = std::move(it->second->event_subscription);
+      if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(it->second->provider)) {
+        doomed_lsps.push_back(std::move(lsp));
+      }
+      impl_->ClearProviderBucketsLocked(provider_id);
+      impl_->providers.erase(it);
+      removed = true;
+    }
+  }
+  doomed_sub = {};
+  impl_->ScheduleLspShutdown(doomed_lsps);
+  if (removed) {
+    impl_->NotifyDiagnosticsChanged(std::string_view{});
+  }
+  return removed;
+}
+
+std::size_t LanguageManager::UnregisterPlugin(std::string_view plugin_id) {
+  if (plugin_id.empty()) {
+    return 0;
+  }
+  std::vector<std::string> doomed_ids;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [pid, ptr] : impl_->providers) {
+      if (ptr->plugin_id == plugin_id) {
+        doomed_ids.push_back(pid);
+      }
+    }
+  }
+  std::size_t removed = 0;
+  for (const auto& pid : doomed_ids) {
+    if (UnregisterProvider(pid)) {
+      ++removed;
+    }
+  }
+  return removed;
+}
+
+std::vector<sdk::LanguageDescriptor> LanguageManager::RegisteredProviders() const {
+  std::vector<sdk::LanguageDescriptor> out;
+  {
+    std::lock_guard lock(impl_->mutex);
+    out.reserve(impl_->providers.size());
+    for (const auto& [_, ptr] : impl_->providers) {
+      out.push_back(ptr->descriptor);
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const sdk::LanguageDescriptor& a, const sdk::LanguageDescriptor& b) {
+    if (a.priority != b.priority) {
+      return a.priority > b.priority;
+    }
+    return a.provider_id < b.provider_id;
+  });
+  return out;
+}
+
+std::optional<sdk::LanguageDescriptor> LanguageManager::ActivePrimaryForLanguage(std::string_view language_id) const {
+  std::lock_guard lock(impl_->mutex);
+  const std::string pid = impl_->ResolvePrimaryIdLocked(language_id);
+  if (pid.empty()) {
+    return std::nullopt;
+  }
+  if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+    return it->second->descriptor;
+  }
+  return std::nullopt;
+}
+
+void LanguageManager::SetPrimaryOverride(std::string language_id, std::string provider_id_or_auto) {
+  if (language_id.empty()) {
+    return;
+  }
+  std::vector<std::pair<std::string, std::function<bool()>>> probes;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [pid, ptr] : impl_->providers) {
+      if (HandlesLanguage(ptr->descriptor, language_id)) {
+        probes.emplace_back(pid, ptr->availability_probe);
+      }
+    }
+  }
+  std::map<std::string, bool, std::less<>> fresh;
+  for (const auto& [pid, probe] : probes) {
+    fresh[pid] = probe ? probe() : true;
+  }
+
+  const std::string effective =
+      (provider_id_or_auto.empty() || provider_id_or_auto == "auto") ? std::string("auto") : provider_id_or_auto;
+  std::vector<sdk::Subscription<>> doomed_subs;
+  std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  std::vector<std::function<void(std::string_view, std::string_view)>> listeners;
+  bool cleared = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [pid, avail] : fresh) {
+      if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+        it->second->available = avail;
+      }
+    }
+    if (effective == "auto") {
+      impl_->primary_overrides.erase(language_id);
+    } else {
+      impl_->primary_overrides[language_id] = effective;
+    }
+    const std::string next_primary = impl_->ResolvePrimaryIdLocked(language_id);
+    impl_->DeactivateProvidersForLanguageLocked(language_id, next_primary, doomed_subs, doomed_lsps, cleared);
+    if (!next_primary.empty()) {
+      impl_->EnqueueOpLocked(next_primary, PendingSyncOp{.kind = PendingSyncKind::SyncOpenDocs});
+    }
+    listeners.reserve(impl_->override_listeners.size());
+    for (const auto& [_, fn] : impl_->override_listeners) {
+      if (fn) {
+        listeners.push_back(fn);
+      }
+    }
+  }
+  doomed_subs.clear();
+  impl_->ScheduleLspShutdown(doomed_lsps);
+  if (cleared) {
+    impl_->NotifyDiagnosticsChanged(std::string_view{});
+  } else {
+    impl_->PublishSnapshot();
+  }
+  for (auto& fn : listeners) {
+    fn(language_id, effective);
+  }
+}
+
+std::string LanguageManager::PrimaryOverrideForLanguage(std::string_view language_id) const {
+  std::lock_guard lock(impl_->mutex);
+  if (const auto it = impl_->primary_overrides.find(language_id); it != impl_->primary_overrides.end()) {
+    return it->second;
+  }
+  return "auto";
+}
+
+void LanguageManager::SetInlayHintsEnabled(bool enabled) {
+  impl_->inlay_hints_enabled_cell.Set(enabled);
+}
+
+bool LanguageManager::IsInlayHintsEnabled() const noexcept {
+  return impl_->inlay_hints_enabled_cell.Get();
+}
+
+State<bool> LanguageManager::ObservableInlayHintsEnabled() const {
+  return impl_->inlay_hints_enabled_cell.Observable();
+}
+
+void LanguageManager::SetSemanticHighlightingEnabled(bool enabled) {
+  impl_->semantic_highlighting_enabled_cell.Set(enabled);
+}
+
+bool LanguageManager::IsSemanticHighlightingEnabled() const noexcept {
+  return impl_->semantic_highlighting_enabled_cell.Get();
+}
+
+State<bool> LanguageManager::ObservableSemanticHighlightingEnabled() const {
+  return impl_->semantic_highlighting_enabled_cell.Observable();
+}
+
+void LanguageManager::UpdateWorkspaceEnvs(std::vector<sdk::LanguageWorkspaceEnv> envs) {
+  std::set<std::string, std::less<>> changed_providers;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& env : envs) {
+      if (env.language_id.empty()) {
+        continue;
+      }
+      const auto prev = impl_->workspace_envs.find(env.language_id);
+      const bool env_changed = (prev == impl_->workspace_envs.end() || prev->second != env);
+      const std::string lang = env.language_id;
+      impl_->workspace_envs.insert_or_assign(lang, std::move(env));
+      if (env_changed) {
+        for (const auto& [pid, ptr] : impl_->providers) {
+          if (ptr->active && HandlesLanguage(ptr->descriptor, lang)) {
+            changed_providers.insert(pid);
+          }
+        }
+      }
+    }
+    for (const auto& pid : changed_providers) {
+      impl_->EnqueueOpLocked(pid, PendingSyncOp{.kind = PendingSyncKind::Reinitialize});
+    }
+  }
+}
+
+void LanguageManager::HandleDocumentEvent(const DocumentEvent& event) {
+  if (event.is_synthetic || event.is_large_file || event.language_id.empty() ||
+      !impl_->IsSemanticDocumentUri(event.uri)) {
+    return;
+  }
+  if (event.kind == DocumentEventKind::DidActivate) {
+    return;
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(event.uri);
+  bool clear_on_close = false;
+  if (event.kind == DocumentEventKind::DidClose) {
+    clear_on_close = canonical.starts_with("memory://") || !impl_->workspace ||
+                     impl_->workspace->Snapshot().folders.empty();
+  }
+  std::string initial_text;
+  if (event.kind == DocumentEventKind::DidOpen) {
+    initial_text = impl_->ReadDocumentText(canonical);
+  }
+
+  std::lock_guard lock(impl_->mutex);
+  const auto targets = impl_->ResolveTargetProviderIdsLocked(event.language_id);
+  for (const auto& pid : targets) {
+    PendingSyncOp op;
+    op.uri = canonical;
+    op.language_id = event.language_id;
+    op.version = event.version;
+    switch (event.kind) {
+      case DocumentEventKind::DidOpen:
+        op.kind = PendingSyncKind::Open;
+        op.text = initial_text;
+        break;
+      case DocumentEventKind::DidChange:
+        op.kind = PendingSyncKind::Change;
+        op.changes = event.changes;
+        break;
+      case DocumentEventKind::DidSave:
+        op.kind = PendingSyncKind::Save;
+        break;
+      case DocumentEventKind::DidClose:
+        op.kind = PendingSyncKind::Close;
+        op.clear_bucket_on_close = clear_on_close;
+        break;
+      case DocumentEventKind::DidActivate:
+        continue;
+    }
+    impl_->EnqueueOpLocked(pid, std::move(op));
+  }
+}
+
+void LanguageManager::ResetForWorkspaceChange() {
+  std::vector<sdk::Subscription<>> doomed_subs;
+  std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& [_, ptr] : impl_->providers) {
+      doomed_subs.push_back(std::move(ptr->event_subscription));
+      if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(ptr->provider)) {
+        doomed_lsps.push_back(std::move(lsp));
+      }
+      ptr->active = false;
+      ptr->indexing = false;
+      ptr->progress_message.clear();
+      ptr->last_error.clear();
+      ptr->synced_uris.clear();
+      ptr->pull_result_ids.clear();
+      ptr->pending_ops.clear();
+    }
+    impl_->workspace_envs.clear();
+    impl_->diagnostic_buckets.clear();
+  }
+  doomed_subs.clear();
+  impl_->ScheduleLspShutdown(doomed_lsps);
+  impl_->NotifyDiagnosticsChanged(std::string_view{});
+}
+
+Task<void> LanguageManager::RestartLanguageAsync(std::string language_id) {
+  std::string primary_id;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(language_id);
+    if (!primary_id.empty()) {
+      impl_->EnqueueOpLocked(primary_id, PendingSyncOp{.kind = PendingSyncKind::Reinitialize});
+    }
+  }
+  if (primary_id.empty()) {
+    co_return;
+  }
+  // If no task scope is bound (headless direct calls), pump inline.
+  bool run_inline = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->task_scope) {
+      if (const auto pit = impl_->providers.find(primary_id); pit != impl_->providers.end() && !pit->second->pump_running) {
+        pit->second->pump_running = true;
+        run_inline = true;
+      }
+    }
+  }
+  if (run_inline) {
+    co_await Impl::PumpProviderQueue(impl_, primary_id);
+  }
+}
+
+std::vector<std::string> LanguageManager::TriggerCharactersForLanguage(std::string_view language_id) const {
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  std::vector<std::string> descriptor_triggers;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const std::string pid = impl_->ResolvePrimaryIdLocked(language_id);
+    if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+      provider = it->second->provider;
+      descriptor_triggers = it->second->descriptor.trigger_characters;
+    }
+  }
+  std::set<std::string, std::less<>> merged;
+  for (const auto& ch : descriptor_triggers) {
+    if (!ch.empty()) {
+      merged.insert(ch);
+    }
+  }
+  if (const auto* lsp = dynamic_cast<const LspLanguageAdapter*>(provider.get())) {
+    for (const auto& ch : lsp->TriggerCharacters()) {
+      if (!ch.empty()) {
+        merged.insert(ch);
+      }
+    }
+  }
+  if (merged.empty()) {
+    return {"."};
+  }
+  return std::vector<std::string>(merged.begin(), merged.end());
+}
+
+std::vector<std::string> LanguageManager::SignatureTriggerCharactersForLanguage(std::string_view language_id) const {
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const std::string pid = impl_->ResolvePrimaryIdLocked(language_id);
+    if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (const auto* lsp = dynamic_cast<const LspLanguageAdapter*>(provider.get())) {
+    auto trigs = lsp->SignatureTriggerCharacters();
+    if (!trigs.empty()) {
+      return trigs;
+    }
+  }
+  return {"(", ","};
+}
+
+// ---------------------------------------------------------------------------
+// Semantic Query Facade
+// ---------------------------------------------------------------------------
+
+Task<std::vector<sdk::CompletionItem>> LanguageManager::CompleteAsync(
+    std::string uri,
+    TextPosition position,
+    std::optional<std::string> trigger_character
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::CompletionItem>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::CompletionItem>{};
+  }
+  try {
+    co_return co_await provider->CompleteAsync(canonical, position, std::move(trigger_character));
+  } catch (...) {
+    co_return std::vector<sdk::CompletionItem>{};
+  }
+}
+
+Task<std::optional<sdk::HoverInfo>> LanguageManager::HoverAsync(std::string uri, TextPosition position) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::nullopt;
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::nullopt;
+  }
+  try {
+    co_return co_await provider->HoverAsync(canonical, position);
+  } catch (...) {
+    co_return std::nullopt;
+  }
+}
+
+Task<std::vector<sdk::Location>> LanguageManager::DefinitionAsync(std::string uri, TextPosition position) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  try {
+    co_return co_await provider->DefinitionAsync(canonical, position);
+  } catch (...) {
+    co_return std::vector<sdk::Location>{};
+  }
+}
+
+Task<std::vector<sdk::Location>> LanguageManager::ReferencesAsync(
+    std::string uri,
+    TextPosition position,
+    bool include_declaration
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  try {
+    co_return co_await provider->ReferencesAsync(canonical, position, include_declaration);
+  } catch (...) {
+    co_return std::vector<sdk::Location>{};
+  }
+}
+
+Task<std::vector<sdk::FileTextEdits>> LanguageManager::RenameAsync(
+    std::string uri,
+    TextPosition position,
+    std::string new_name
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical) || new_name.empty()) {
+    co_return std::vector<sdk::FileTextEdits>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::FileTextEdits>{};
+  }
+  try {
+    co_return co_await provider->RenameAsync(canonical, position, std::move(new_name));
+  } catch (...) {
+    co_return std::vector<sdk::FileTextEdits>{};
+  }
+}
+
+Task<std::vector<sdk::DocumentSymbolEntry>> LanguageManager::DocumentSymbolsAsync(std::string uri) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::DocumentSymbolEntry>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::DocumentSymbolEntry>{};
+  }
+  try {
+    co_return co_await provider->DocumentSymbolsAsync(canonical);
+  } catch (...) {
+    co_return std::vector<sdk::DocumentSymbolEntry>{};
+  }
+}
+
+Task<std::vector<sdk::CodeAction>> LanguageManager::CodeActionsAsync(
+    std::string uri,
+    TextRange range,
+    std::vector<sdk::Diagnostic> context_diagnostics
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::CodeAction>{};
+  }
+  if (context_diagnostics.empty()) {
+    for (const auto& diag : DiagnosticsForUri(canonical)) {
+      if (diag.range.end.line >= range.start.line && diag.range.start.line <= range.end.line) {
+        context_diagnostics.push_back(diag);
+      }
+    }
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::CodeAction>{};
+  }
+  try {
+    co_return co_await provider->CodeActionsAsync(canonical, range, std::move(context_diagnostics));
+  } catch (...) {
+    co_return std::vector<sdk::CodeAction>{};
+  }
+}
+
+Task<std::vector<sdk::InlayHint>> LanguageManager::InlayHintsAsync(std::string uri, TextRange range) {
+  if (!IsInlayHintsEnabled()) {
+    co_return std::vector<sdk::InlayHint>{};
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::InlayHint>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::InlayHint>{};
+  }
+  try {
+    co_return co_await provider->InlayHintsAsync(canonical, range);
+  } catch (...) {
+    co_return std::vector<sdk::InlayHint>{};
+  }
+}
+
+Task<std::vector<sdk::SemanticToken>> LanguageManager::SemanticTokensAsync(
+    std::string uri,
+    std::optional<TextRange> range
+) {
+  if (!IsSemanticHighlightingEnabled()) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  try {
+    co_return co_await provider->SemanticTokensAsync(canonical, range);
+  } catch (...) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+}
+
+Task<std::vector<sdk::DocumentHighlight>> LanguageManager::DocumentHighlightsAsync(
+    std::string uri,
+    TextPosition position
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::DocumentHighlight>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::DocumentHighlight>{};
+  }
+  try {
+    co_return co_await provider->DocumentHighlightsAsync(canonical, position);
+  } catch (...) {
+    co_return std::vector<sdk::DocumentHighlight>{};
+  }
+}
+
+Task<std::optional<sdk::SignatureHelp>> LanguageManager::SignatureHelpAsync(
+    std::string uri,
+    TextPosition position,
+    std::optional<std::string> trigger_character
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::nullopt;
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::nullopt;
+  }
+  try {
+    co_return co_await provider->SignatureHelpAsync(canonical, position, std::move(trigger_character));
+  } catch (...) {
+    co_return std::nullopt;
+  }
+}
+
+Task<std::vector<sdk::TextEdit>> LanguageManager::FormatDocumentAsync(
+    std::string uri,
+    std::optional<TextRange> range,
+    sdk::FormattingOptions options
+) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || doc->is_read_only || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::TextEdit>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::TextEdit>{};
+  }
+  try {
+    co_return co_await provider->FormatDocumentAsync(canonical, range, options);
+  } catch (...) {
+    co_return std::vector<sdk::TextEdit>{};
+  }
+}
+
+Task<IoResult<std::size_t>> LanguageManager::ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits) {
+  std::size_t modified_files = 0;
+  for (const auto& batch : file_edits) {
+    if (batch.uri.empty() || batch.edits.empty()) {
+      continue;
+    }
+    const std::string canonical = VfsRegistry::NormalizeUri(batch.uri);
+    if (impl_->documents) {
+      if (auto open_doc = impl_->documents->Find(canonical)) {
+        if (open_doc->is_read_only || open_doc->is_large_file) {
+          continue;
+        }
+        const std::string current_text = impl_->ReadDocumentText(canonical);
+        std::string updated_text = ApplyTextEditsToUtf8(current_text, batch.edits);
+        std::vector<DocumentChange> changes;
+        changes.reserve(batch.edits.size());
+        for (const auto& ed : batch.edits) {
+          changes.push_back(DocumentChange{.range = ed.range, .text = ed.new_text});
+        }
+        if (impl_->documents->UpdateDocumentText(canonical, std::move(updated_text), std::move(changes), {})) {
+          ++modified_files;
+        }
+        continue;
+      }
+    }
+    if (impl_->vfs) {
+      auto resolved = co_await impl_->vfs->ResolveAsync(canonical);
+      if (!resolved.Succeeded() || !resolved.Value()) {
+        co_return IoResult<std::size_t>::Failure(resolved.Error());
+      }
+      auto read_res = co_await resolved.Value()->ReadTextAsync();
+      if (!read_res.Succeeded()) {
+        co_return IoResult<std::size_t>::Failure(read_res.Error());
+      }
+      std::string updated = ApplyTextEditsToUtf8(read_res.Value(), batch.edits);
+      auto write_res = co_await resolved.Value()->WriteTextAsync(std::move(updated));
+      if (!write_res.Succeeded()) {
+        co_return IoResult<std::size_t>::Failure(write_res.Error());
+      }
+      ++modified_files;
+    }
+  }
+  co_return IoResult<std::size_t>::Success(modified_files);
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics & Reactive State
+// ---------------------------------------------------------------------------
+
+std::vector<sdk::Diagnostic> LanguageManager::DiagnosticsForUri(std::string_view uri) const {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  std::vector<sdk::Diagnostic> merged;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [key, items] : impl_->diagnostic_buckets) {
+      if (key.uri == canonical) {
+        merged.insert(merged.end(), items.begin(), items.end());
+      }
+    }
+  }
+  std::sort(merged.begin(), merged.end(), DiagnosticLess);
+  return merged;
+}
+
+std::vector<LanguageDiagnosticItem> LanguageManager::AllDiagnostics() const {
+  std::vector<LanguageDiagnosticItem> out;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [key, items] : impl_->diagnostic_buckets) {
+      for (const auto& d : items) {
+        out.push_back(LanguageDiagnosticItem{
+            .uri = key.uri,
+            .provider_id = key.provider_id,
+            .diagnostic = d,
+        });
+      }
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const LanguageDiagnosticItem& a, const LanguageDiagnosticItem& b) {
+    if (a.uri != b.uri) {
+      return a.uri < b.uri;
+    }
+    return DiagnosticLess(a.diagnostic, b.diagnostic);
+  });
+  return out;
+}
+
+LanguageServiceSnapshot LanguageManager::Snapshot() const {
+  return impl_->snapshot_cell.Get();
+}
+
+State<LanguageServiceSnapshot> LanguageManager::ObservableSnapshot() const {
+  return impl_->snapshot_cell.Observable();
+}
+
+State<std::uint64_t> LanguageManager::ObservableDiagnosticsRevision() const {
+  return impl_->diagnostics_rev_cell.Observable();
+}
+
+std::function<void()> LanguageManager::SubscribeDiagnosticsChanged(
+    std::function<void(std::string_view uri)> listener
+) {
+  if (!listener) {
+    return [] {};
+  }
+  std::uint64_t id = 0;
+  {
+    std::lock_guard lock(impl_->mutex);
+    id = impl_->next_diag_listener_id++;
+    impl_->diag_listeners.emplace(id, std::move(listener));
+  }
+  std::weak_ptr<Impl> weak = impl_;
+  return [weak, id] {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      self->diag_listeners.erase(id);
+    }
+  };
+}
+
+} // namespace huxerui::ide

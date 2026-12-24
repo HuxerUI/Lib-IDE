@@ -146,10 +146,12 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<SettingsRegistry> settings;
   std::shared_ptr<IdeThemeRegistry> themes;
   std::shared_ptr<ProjectManager> projects;
+  std::shared_ptr<LanguageManager> languages;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
   DocumentEventBus::Subscription doc_bus_subscription;
   WorkspaceService::WatchSubscription project_watch_subscription;
+  std::function<void()> project_envs_unsubscribe;
   SettingsRegistry::Subscription settings_subscription;
   std::function<void()> themes_unsubscribe;
   std::vector<std::string> registered_theme_commands;
@@ -205,6 +207,11 @@ void RuntimeInternal::ClearActiveEditorHooks(IdeRuntime& runtime, std::string_vi
   if (runtime.impl_->active_editor_hooks && runtime.impl_->active_editor_hooks->uri == canonical) {
     runtime.impl_->active_editor_hooks.reset();
   }
+}
+
+std::optional<ActiveEditorHooks> RuntimeInternal::GetActiveEditorHooks(const IdeRuntime& runtime) {
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  return runtime.impl_->active_editor_hooks;
 }
 
 std::optional<std::string> RuntimeInternal::ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri) {
@@ -312,11 +319,18 @@ IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->settings = std::make_shared<SettingsRegistry>();
   impl_->themes = std::make_shared<IdeThemeRegistry>();
   impl_->projects = std::make_shared<ProjectManager>(impl_->workspace);
+  impl_->languages = std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs);
+  impl_->languages->AttachDocumentViews(impl_->document_views);
 }
 
 IdeRuntime::~IdeRuntime() {
-  if (impl_ && impl_->themes_unsubscribe) {
-    impl_->themes_unsubscribe();
+  if (impl_) {
+    if (impl_->project_envs_unsubscribe) {
+      impl_->project_envs_unsubscribe();
+    }
+    if (impl_->themes_unsubscribe) {
+      impl_->themes_unsubscribe();
+    }
   }
 }
 
@@ -337,6 +351,7 @@ std::shared_ptr<IdeGitService> IdeRuntime::Git() const noexcept { return impl_->
 std::shared_ptr<SettingsRegistry> IdeRuntime::Settings() const noexcept { return impl_->settings; }
 std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return impl_->themes; }
 std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return impl_->projects; }
+std::shared_ptr<LanguageManager> IdeRuntime::Languages() const noexcept { return impl_->languages; }
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   if (impl_->initialized) {
@@ -617,6 +632,28 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .default_value = true,
         .order = 20,
     });
+    s.Register(SettingDescriptor{
+        .id = "language.semanticHighlighting.enabled",
+        .category = "Language",
+        .subcategory = "Editor Intelligence",
+        .title = "Semantic Highlighting",
+        .description = "Layer language-server semantic token styles on top of lexical syntax highlighting.",
+        .keywords = {"semantic", "highlighting", "tokens", "lsp", "syntax"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 5,
+    });
+    s.Register(SettingDescriptor{
+        .id = "language.inlayHints.enabled",
+        .category = "Language",
+        .subcategory = "Editor Intelligence",
+        .title = "Inlay Type & Parameter Hints",
+        .description = "Render inline deduced types and parameter names supplied by active language servers.",
+        .keywords = {"inlay", "hints", "lsp", "types", "parameters"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 10,
+    });
   }
 
   // Keep WorkbenchController and IdeThemeRegistry live-synced whenever a core setting changes.
@@ -755,10 +792,27 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           if (const auto* s = std::get_if<std::string>(&value)) {
             impl->workbench->SetDiffAlignedByDefault(*s != "bezier");
           }
+        } else if (id == "language.inlayHints.enabled") {
+          if (const auto* b = std::get_if<bool>(&value)) {
+            impl->languages->SetInlayHintsEnabled(*b);
+          }
+        } else if (id == "language.semanticHighlighting.enabled") {
+          if (const auto* b = std::get_if<bool>(&value)) {
+            impl->languages->SetSemanticHighlightingEnabled(*b);
+          }
         }
       });
 
-  // Automatically maintain `hasActiveDocument` and clean up per-URI caches/diff sessions on DidClose.
+  // Provide live in-memory editor text to LanguageManager when opening/restarting servers or applying edits.
+  std::weak_ptr<IdeRuntime> weak_rt_for_lang = weak_from_this();
+  impl_->languages->SetLiveTextReader([weak_rt_for_lang](std::string_view uri) -> std::optional<std::string> {
+    if (auto rt = weak_rt_for_lang.lock()) {
+      return detail::RuntimeInternal::ReadLiveEditorText(*rt, uri);
+    }
+    return std::nullopt;
+  });
+
+  // Automatically maintain `hasActiveDocument`, clean up caches on DidClose, and sync LanguageManager.
   impl_->doc_bus_subscription = impl_->documents->EventBus().Subscribe([weak_impl](const DocumentEvent& evt) {
     auto impl = weak_impl.lock();
     if (!impl) {
@@ -781,7 +835,19 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     }
+    if (impl->languages) {
+      impl->languages->HandleDocumentEvent(evt);
+    }
   });
+
+  // Propagate synchronized project compile/toolchain environments into LanguageManager.
+  impl_->project_envs_unsubscribe = impl_->projects->SubscribeLanguageEnvsChanged(
+      [weak_impl](std::vector<sdk::LanguageWorkspaceEnv> envs) {
+        if (auto impl = weak_impl.lock(); impl && impl->languages) {
+          impl->languages->UpdateWorkspaceEnvs(std::move(envs));
+        }
+      }
+  );
 
   // Watch build manifests in open workspaces so external edits flag projects as needing Sync.
   impl_->project_watch_subscription = impl_->workspace->SubscribeFileChanges(
@@ -813,6 +879,7 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
   impl_->app_task_scope = scope;
   impl_->workspace->BindTaskScope(scope);
   impl_->projects->BindTaskScope(scope);
+  impl_->languages->BindTaskScope(scope);
   if (impl_->state_store) {
     impl_->settings->AttachStore(impl_->state_store, scope);
     auto settings = impl_->settings;
@@ -1359,6 +1426,193 @@ void IdeRuntime::RegisterCoreCommands() {
         }
       }
   );
+
+  // -- Language Intelligence Commands (Problems / Outline / Navigation / Refactor) --
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.panel.problems",
+          .title = "Toggle Problems Panel",
+          .category = "View",
+          .default_shortcut = KeyChord{Key::M, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Workbench()->ShowPanel("ide.problems", true);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.panel.outline",
+          .title = "Toggle Outline Panel",
+          .category = "View",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Workbench()->ShowPanel("ide.outline", true);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.complete",
+          .title = "Trigger Suggest",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Space, KeyModifiers{.control = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->trigger_completion) {
+            hooks->trigger_completion();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.hover",
+          .title = "Show Hover Documentation",
+          .category = "Language",
+          .when = "hasActiveDocument",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->show_hover) {
+            hooks->show_hover();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.gotoDefinition",
+          .title = "Go to Definition",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F12, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->goto_definition) {
+            hooks->goto_definition();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.findReferences",
+          .title = "Find All References",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F12, KeyModifiers{.shift = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->find_references) {
+            hooks->find_references();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.rename",
+          .title = "Rename Symbol",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F2, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->rename_symbol) {
+            hooks->rename_symbol();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.codeActions",
+          .title = "Quick Fix / Code Actions",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Enter, KeyModifiers{.alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->quick_fix) {
+            hooks->quick_fix();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.signatureHelp",
+          .title = "Trigger Parameter Hints",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Space, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->show_signature_help) {
+            hooks->show_signature_help();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.formatDocument",
+          .title = "Format Document",
+          .category = "Language",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F, KeyModifiers{.shift = true, .alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->format_document) {
+            hooks->format_document();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.restart",
+          .title = "Restart Language Server",
+          .category = "Language",
+          .when = "hasActiveDocument",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          const auto doc = self->Documents()->Find(self->Documents()->ActiveUri());
+          if (!doc || doc->language_id.empty()) {
+            return;
+          }
+          const std::string lang = doc->language_id;
+          self->Workbench()->SetStatusMessage("Restarting language server...", false);
+          self->impl_->app_task_scope->Launch([self, lang]() -> Task<void> {
+            co_await self->Languages()->RestartLanguageAsync(lang);
+            self->Workbench()->SetStatusMessage("Language server restarted", false);
+          });
+        }
+      }
+  );
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
@@ -1377,6 +1631,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
     impl_->workbench->ShowPanel("ide.explorer", false);
   }
   impl_->projects->ResetForWorkspaceChange();
+  impl_->languages->ResetForWorkspaceChange();
   impl_->commands->SetContext("hasProjects", false);
 
   // Start Git discovery and status scan immediately before persistence or full directory indexing
@@ -1562,7 +1817,7 @@ Task<void> IdeRuntime::SaveSessionAsync() {
   state.active_tab_uri = impl_->documents->ActiveUri();
   for (const auto& doc : impl_->documents->OpenDocuments()) {
     const std::string scheme = VfsRegistry::ExtractScheme(doc->uri);
-    if (doc->is_untitled || scheme == "diff" || scheme == "settings" || scheme == "memory") {
+    if (doc->is_untitled || doc->is_synthetic || scheme == "memory") {
       continue;
     }
     state.open_tabs.push_back(TabSessionEntry{

@@ -2,6 +2,7 @@
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
+#include "ui/ide_ui_helpers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -580,8 +581,7 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
         Frame{.height = is_bottom ? 34.0F : 36.0F},
         Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
         Spacing(2.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background{pal.sidebar_bg}
+        CrossAlign(CrossAxisAlignment::Center)
     ).On<ViewEvents::ContextMenuRequested>([menu, wb, active_copy, zone](Point pt) {
       menu.ShowAt(pt, BuildPanelPositionMenu(wb, active_copy, zone));
     }),
@@ -596,13 +596,17 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   );
 
   if (wb_style.panel_corner_radius > 0.0F) {
-    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
-      panel = std::move(panel).With(Border{.color = pal.hairline, .width = 1.0F});
-    }
     panel = std::move(panel).With(
         CornerRadius(wb_style.panel_corner_radius),
         ClipChildren()
     );
+    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
+      panel = std::move(panel).With(IdeCardOutline{
+          .color = pal.hairline,
+          .width = 1.0F,
+          .radius = wb_style.panel_corner_radius,
+      });
+    }
   }
   if (wb_style.panel_shadow.has_value()) {
     panel = std::move(panel).With(*wb_style.panel_shadow);

@@ -154,6 +154,64 @@ public:
   /// @param range Half-open visible line range.
   /// @return Inlay hints intersecting `range`.
   IDE_CONCURRENT virtual Task<std::vector<InlayHint>> InlayHintsAsync(std::string uri, TextRange range) = 0;
+
+  /// @brief Computes semantic syntax tokens for a full document or visible viewport line range.
+  /// @param uri Canonical document URI.
+  /// @param range Optional visible half-open range; when omitted requests full-document tokens.
+  /// @return Decoded `SemanticToken` entries ordered by line and column.
+  IDE_CONCURRENT virtual Task<std::vector<SemanticToken>> SemanticTokensAsync(
+      std::string uri,
+      std::optional<TextRange> range
+  ) {
+    (void)uri;
+    (void)range;
+    co_return std::vector<SemanticToken>{};
+  }
+
+  /// @brief Resolves all read/write occurrences of the symbol at `position` within `uri`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Matching `DocumentHighlight` spans in `uri`.
+  IDE_CONCURRENT virtual Task<std::vector<DocumentHighlight>> DocumentHighlightsAsync(
+      std::string uri,
+      TextPosition position
+  ) {
+    (void)uri;
+    (void)position;
+    co_return std::vector<DocumentHighlight>{};
+  }
+
+  /// @brief Computes call signature help overloads and active parameter info at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @param trigger_character Optional character that triggered signature help (for example `"("`, `","`).
+  /// @return Active `SignatureHelp` payload, or `std::nullopt` when outside a call expression.
+  IDE_CONCURRENT virtual Task<std::optional<SignatureHelp>> SignatureHelpAsync(
+      std::string uri,
+      TextPosition position,
+      std::optional<std::string> trigger_character
+  ) {
+    (void)uri;
+    (void)position;
+    (void)trigger_character;
+    co_return std::nullopt;
+  }
+
+  /// @brief Computes formatting edits for an entire document or a selected source range.
+  /// @param uri Canonical document URI.
+  /// @param range Optional non-empty selection range to format; when omitted formats the full document.
+  /// @param options Indentation and whitespace formatting preferences.
+  /// @return Ordered pre-edit `TextEdit` operations to apply atomically.
+  IDE_CONCURRENT virtual Task<std::vector<TextEdit>> FormatDocumentAsync(
+      std::string uri,
+      std::optional<TextRange> range,
+      FormattingOptions options
+  ) {
+    (void)uri;
+    (void)range;
+    (void)options;
+    co_return std::vector<TextEdit>{};
+  }
 };
 
 /// @brief Extension point identifier for registering `LanguageProvider` contributions.

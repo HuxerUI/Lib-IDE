@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -68,26 +69,44 @@ namespace detail {
 
 /// @brief Shared teardown state backing in-process fallback `Subscription` handles.
 struct SubscriptionCore final {
+  mutable std::mutex mutex;
   std::function<void()> on_close;
   std::function<void(std::optional<std::string>)> closed_listener;
   bool closed = false;
 
-  void CloseSync() noexcept {
-    if (closed) {
-      return;
+  void CloseSync(std::optional<std::string> error_reason = std::nullopt) noexcept {
+    std::function<void()> close_fn;
+    std::function<void(std::optional<std::string>)> listener;
+    {
+      std::lock_guard lock(mutex);
+      if (closed) {
+        return;
+      }
+      closed = true;
+      close_fn = std::exchange(on_close, {});
+      listener = std::exchange(closed_listener, {});
     }
-    closed = true;
-    auto close_fn = std::exchange(on_close, {});
-    auto listener = std::exchange(closed_listener, {});
     try {
-      if (close_fn) {
+      if (!error_reason && close_fn) {
         close_fn();
       }
       if (listener) {
-        listener(std::nullopt);
+        listener(std::move(error_reason));
       }
     } catch (...) {
     }
+  }
+
+  void SetClosedListener(std::function<void(std::optional<std::string>)> handler) {
+    std::lock_guard lock(mutex);
+    if (!closed) {
+      closed_listener = std::move(handler);
+    }
+  }
+
+  bool IsOpen() const noexcept {
+    std::lock_guard lock(mutex);
+    return !closed;
   }
 };
 
@@ -111,7 +130,7 @@ public:
   /// @param handler Listener receiving `std::nullopt` on normal close or a diagnostic reason on failure.
   void OnClosed(std::function<void(std::optional<std::string>)> handler) {
     if (core_) {
-      core_->closed_listener = std::move(handler);
+      core_->SetClosedListener(std::move(handler));
     }
   }
 
@@ -126,7 +145,7 @@ public:
 
   /// @brief Reports whether this handle owns an active, unclosed subscription.
   /// @return `true` while open; `false` when default-constructed, moved-from, or closed.
-  bool IsOpen() const noexcept { return core_ && !core_->closed; }
+  bool IsOpen() const noexcept { return core_ && core_->IsOpen(); }
 
 protected:
   explicit SubscriptionBase(std::shared_ptr<SubscriptionCore> core) noexcept : core_(std::move(core)) {}
@@ -181,12 +200,29 @@ public:
   Subscription() noexcept = default;
 
   /// @brief Creates an active in-process void subscription.
-  /// @param on_close Optional teardown callback invoked at most once on close or destruction.
+  /// @param on_close Optional teardown callback invoked at most once on normal close or destruction.
   /// @return Move-only open `Subscription<void>` handle.
   static Subscription Create(std::function<void()> on_close = {}) {
     auto core = std::make_shared<detail::SubscriptionCore>();
     core->on_close = std::move(on_close);
     return Subscription(std::move(core));
+  }
+
+  /// @brief Creates an active in-process void subscription paired with a server-side failure notifier.
+  /// @param on_close Optional teardown callback invoked on normal host close or destruction.
+  /// @return Pair of the open `Subscription<void>` handle and a notifier closing it with an error reason.
+  static std::pair<Subscription, std::function<void(std::string)>> CreateWithNotifier(
+      std::function<void()> on_close = {}
+  ) {
+    auto core = std::make_shared<detail::SubscriptionCore>();
+    core->on_close = std::move(on_close);
+    std::weak_ptr<detail::SubscriptionCore> weak_core = core;
+    auto fail = [weak_core](std::string reason) {
+      if (auto locked = weak_core.lock()) {
+        locked->CloseSync(std::move(reason));
+      }
+    };
+    return {Subscription(std::move(core)), std::move(fail)};
   }
 
 private:

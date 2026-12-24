@@ -1,6 +1,7 @@
 #include "ui/internal_ui.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,46 +19,6 @@ namespace {
 
 constexpr std::size_t kSearchAutoThreshold = 8U;
 constexpr std::size_t kInlineVariantMaxChars = 12U;
-
-/// Paints a rounded card border strictly in `PaintPhase::Foreground` (after descendants and child clips)
-/// so full-bleed header/footer/divider children can never overdraw or break the card outline or corners.
-struct PopoverCardOutline final {
-  class Extension;
-  Color color = Color::Transparent();
-  float width = 1.0F;
-  float radius = 0.0F;
-
-  bool operator==(const PopoverCardOutline&) const = default;
-};
-
-class PopoverCardOutline::Extension final : public NodeExtension {
-public:
-  Extension(ViewNode& node, const PopoverCardOutline& value) {
-    Update(node, value);
-  }
-
-  void Update(ViewNode&, const PopoverCardOutline& value) {
-    if (color_ == value.color && width_ == value.width && radius_ == value.radius) {
-      return;
-    }
-    color_ = value.color;
-    width_ = value.width;
-    radius_ = value.radius;
-    InvalidatePaint(PaintInvalidation::Foreground);
-  }
-
-  void PaintAboveContent(const ViewNode& node, PaintContext& context) const override {
-    if (width_ <= 0.0F || color_.alpha <= 0.0F) {
-      return;
-    }
-    context.DrawBorder(node.Bounds(), color_, StrokeStyle{.width = width_}, CornerRadii{radius_});
-  }
-
-private:
-  Color color_ = Color::Transparent();
-  float width_ = 1.0F;
-  float radius_ = 0.0F;
-};
 
 struct PickerItem final {
   std::string key;
@@ -782,7 +743,7 @@ View IdePickerCard(std::vector<PickerItem> all_items,
       Background{pal.elevated_bg},
       CornerRadius(card_radius),
       ClipChildren(),
-      PopoverCardOutline{
+      IdeCardOutline{
           .color = is_m3 ? pal.hairline : pal.strong_border,
           .width = 1.0F,
           .radius = card_radius,

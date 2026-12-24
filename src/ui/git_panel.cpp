@@ -1155,7 +1155,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           : View{},
     }.With(
         Frame{.height = 30.0F},
-        Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 6.0F}),
+        Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 8.0F}),
         Spacing(2.0F),
         CrossAlign(CrossAxisAlignment::Center)
     ),

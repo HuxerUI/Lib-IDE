@@ -25,6 +25,7 @@
 #include <huxerui/ide/command.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
+#include <huxerui/ide/language.h>
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
@@ -203,6 +204,10 @@ public:
   /// @brief Returns the project system manager coordinating multi-project sync, build, run, and devices.
   /// @return Non-null shared pointer to `ProjectManager`.
   std::shared_ptr<ProjectManager> Projects() const noexcept;
+
+  /// @brief Returns the language intelligence manager coordinating LSP and plugin language providers.
+  /// @return Non-null shared pointer to `LanguageManager`.
+  std::shared_ptr<LanguageManager> Languages() const noexcept;
 
   // -- High-Level Workspace, Document & Editor Actions ---------------------
 

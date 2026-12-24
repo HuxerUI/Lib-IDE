@@ -91,6 +91,24 @@ struct ActiveEditorHooks final {
   std::function<bool(TextPosition)> goto_position;
   /// Optional fallback text reader for non-CodeEditor surfaces.
   std::function<std::optional<std::string>()> read_text;
+  /// Triggers interactive completion popup at the active caret.
+  std::function<void()> trigger_completion;
+  /// Displays hover documentation and diagnostics at the active caret.
+  std::function<void()> show_hover;
+  /// Navigates to symbol definition at the active caret.
+  std::function<void()> goto_definition;
+  /// Lists all symbol references at the active caret.
+  std::function<void()> find_references;
+  /// Opens the inline rename prompt for the symbol at the active caret.
+  std::function<void()> rename_symbol;
+  /// Opens the Quick Fix / Code Actions menu for the active selection or caret.
+  std::function<void()> quick_fix;
+  /// Displays parameter signature help for the active call expression.
+  std::function<void()> show_signature_help;
+  /// Formats the active selection or entire document via the active language server.
+  std::function<void()> format_document;
+  /// Dismisses any visible editor language overlays (hover, signature help, references, code actions, rename).
+  std::function<bool()> dismiss_overlays;
 };
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
@@ -223,6 +241,7 @@ struct RuntimeInternal final {
   static std::optional<TextPosition> ConsumePendingNavigation(IdeRuntime& runtime, std::string_view uri);
   static void SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks);
   static void ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view uri);
+  static std::optional<ActiveEditorHooks> GetActiveEditorHooks(const IdeRuntime& runtime);
   static std::optional<std::string> ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri);
   static std::optional<TaskScope> AppTaskScope(const IdeRuntime& runtime);
 

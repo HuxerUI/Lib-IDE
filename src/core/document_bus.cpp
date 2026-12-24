@@ -34,6 +34,7 @@ DocumentTabSummary MakeSummary(const DocumentModel& model) {
       .is_dirty = model.IsDirty(),
       .is_read_only = model.is_read_only,
       .is_large_file = model.is_large_file,
+      .is_synthetic = model.is_synthetic,
       .is_pinned = model.is_pinned,
       .line_ending = model.line_ending,
   };
@@ -433,6 +434,7 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
       existing->language_id = std::move(language_id);
     }
     existing->is_read_only = read_only;
+    existing->is_synthetic = true;
     impl_->active_uri = canonical;
     impl_->SyncObservables();
     impl_->bus.Publish(DocumentEvent{
@@ -441,6 +443,7 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
         .version = existing->version,
         .language_id = existing->language_id,
         .is_large_file = false,
+        .is_synthetic = true,
     });
     return existing;
   }
@@ -453,7 +456,8 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
   model->saved_version = 1;
   model->is_large_file = false;
   model->is_read_only = read_only;
-  model->is_untitled = true;
+  model->is_untitled = false;
+  model->is_synthetic = true;
   impl_->documents.push_back(model);
   impl_->active_uri = canonical;
   impl_->SyncObservables();
@@ -464,6 +468,7 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
       .version = model->version,
       .language_id = model->language_id,
       .is_large_file = false,
+      .is_synthetic = true,
   });
   impl_->bus.Publish(DocumentEvent{
       .kind = DocumentEventKind::DidActivate,
@@ -471,6 +476,7 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
       .version = model->version,
       .language_id = model->language_id,
       .is_large_file = false,
+      .is_synthetic = true,
   });
   return model;
 }
@@ -503,6 +509,7 @@ bool DocumentManager::UpdateDocumentText(
       .language_id = model->language_id,
       .changes = std::move(changes),
       .is_large_file = model->is_large_file,
+      .is_synthetic = model->is_synthetic,
       .origin_view_id = std::move(origin_view_id),
   });
   return true;
@@ -731,9 +738,7 @@ bool DocumentManager::Close(std::string_view uri) {
   auto closed = *it;
   const std::size_t idx = static_cast<std::size_t>(std::distance(impl_->documents.begin(), it));
   impl_->documents.erase(it);
-  if (!closed->is_untitled && VfsRegistry::ExtractScheme(closed->uri) != "diff" &&
-      VfsRegistry::ExtractScheme(closed->uri) != "settings" &&
-      VfsRegistry::ExtractScheme(closed->uri) != "memory") {
+  if (!closed->is_untitled && !closed->is_synthetic && VfsRegistry::ExtractScheme(closed->uri) != "memory") {
     auto& hist = impl_->closed_history;
     hist.erase(std::remove(hist.begin(), hist.end(), closed->uri), hist.end());
     hist.push_back(closed->uri);
@@ -758,6 +763,7 @@ bool DocumentManager::Close(std::string_view uri) {
       .version = closed->version,
       .language_id = closed->language_id,
       .is_large_file = closed->is_large_file,
+      .is_synthetic = closed->is_synthetic,
   });
   if (!impl_->active_uri.empty()) {
     if (auto next = Find(impl_->active_uri)) {

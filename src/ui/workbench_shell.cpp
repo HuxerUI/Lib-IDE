@@ -1,5 +1,6 @@
 #include <huxerui/ide/workbench.h>
 #include <huxerui/ide/app.h>
+#include "core/runtime_internal.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -366,6 +367,9 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
 
   for (const auto& tab : tabs) {
     if (tab.uri == active_uri) {
+      if (tab.is_synthetic) {
+        return View{};
+      }
       const LineEnding eol = tab.line_ending;
       return Row {
         tab.is_large_file
@@ -513,6 +517,146 @@ View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
+View StatusProblemsBadge(std::shared_ptr<IdeRuntime> runtime) {
+  const LanguageServiceSnapshot snap = runtime->Languages()->ObservableSnapshot();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const auto err_icon = ui::ResolveIdeIcon("circle_x", 11.5F);
+  const auto warn_icon = ui::ResolveIdeIcon("warning", 11.5F);
+  const Color err_fg = snap.error_count > 0 ? pal.git_deleted : theme.colors.on_surface_variant;
+  const Color warn_fg = snap.warning_count > 0 ? pal.git_warning : theme.colors.on_surface_variant;
+
+  return Row {
+    err_icon ? View(Image(*err_icon).Tint(err_fg).With(Frame{.width = 11.5F, .height = 11.5F})) : View{},
+    Text(std::to_string(snap.error_count))
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(snap.error_count > 0 ? FontWeight::SemiBold
+                                                                                        : FontWeight::Regular),
+                         .foreground = err_fg}),
+    warn_icon ? View(Image(*warn_icon).Tint(warn_fg).With(Frame{.width = 11.5F, .height = 11.5F})) : View{},
+    Text(std::to_string(snap.warning_count))
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(snap.warning_count > 0 ? FontWeight::SemiBold
+                                                                                          : FontWeight::Regular),
+                         .foreground = warn_fg}),
+  }.With(
+      Frame{.height = 20.0F},
+      Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+      Spacing(4.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip("Problems (" + std::to_string(snap.error_count) + " errors, " +
+              std::to_string(snap.warning_count) + " warnings)")
+  )
+      .Key("status-problems-badge")
+      .OnClick([runtime] { runtime->Workbench()->ShowPanel("ide.problems", true); });
+}
+
+[[huxerui::composable]]
+View StatusLanguageServerBadge(std::shared_ptr<IdeRuntime> runtime) {
+  const std::string active_uri = runtime->Documents()->ObservableActiveUri();
+  const LanguageServiceSnapshot snap = runtime->Languages()->ObservableSnapshot();
+  if (!runtime->Languages()->IsSemanticDocument(active_uri)) {
+    return View{};
+  }
+  const auto doc = runtime->Documents()->Find(active_uri);
+  if (!doc || doc->language_id.empty()) {
+    return View{};
+  }
+  const std::string lang_id = doc->language_id;
+  const auto active_primary = runtime->Languages()->ActivePrimaryForLanguage(lang_id);
+  const auto menu = UseMenu();
+  const auto anchor = UseViewHandle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const auto tasks = UseApplicationTaskScope();
+
+  bool has_matching_primary = false;
+  const LanguageServerStatus* active_status = nullptr;
+  for (const auto& s : snap.servers) {
+    const bool handles = std::find(s.language_ids.begin(), s.language_ids.end(), lang_id) != s.language_ids.end();
+    if (!handles) {
+      continue;
+    }
+    if (s.role == sdk::ProviderRole::Primary) {
+      has_matching_primary = true;
+    }
+    if (active_primary && s.provider_id == active_primary->provider_id) {
+      active_status = &s;
+    }
+  }
+  if (!has_matching_primary) {
+    return View{};
+  }
+
+  std::string label = active_status ? active_status->display_name : std::string("LSP Off");
+  const bool indexing = active_status && active_status->indexing;
+  const bool has_err = active_status && !active_status->last_error.empty();
+  if (indexing) {
+    label += " · Indexing";
+  }
+  const Color fg = has_err ? pal.git_deleted
+                           : (indexing ? theme.colors.primary : theme.colors.on_surface_variant);
+  const auto icon = ui::ResolveIdeIcon(indexing ? "refresh" : "sparkles", 11.5F);
+  std::string tip = active_status ? ("Language Server: " + active_status->display_name)
+                                  : ("Language server disabled for " + lang_id);
+  if (active_status && !active_status->progress_message.empty()) {
+    tip += " (" + active_status->progress_message + ")";
+  } else if (has_err) {
+    tip += " — " + active_status->last_error;
+  }
+
+  return StatusActionItem(
+      std::move(label),
+      icon,
+      fg,
+      std::move(tip),
+      [runtime, tasks, menu, anchor, lang_id] {
+        runtime->Languages()->RefreshAvailability();
+        const LanguageServiceSnapshot fresh_snap = runtime->Languages()->Snapshot();
+        const std::string current_override = runtime->Languages()->PrimaryOverrideForLanguage(lang_id);
+        std::vector<MenuEntry> entries;
+        entries.push_back(ui::MakeIdeMenuItem("refresh", "Restart Language Server", [runtime, tasks, lang_id] {
+          tasks.Launch([runtime, lang_id]() -> Task<void> {
+            co_await runtime->Languages()->RestartLanguageAsync(lang_id);
+          });
+        }));
+        entries.push_back(MenuSection{});
+        entries.push_back(MenuItem("Auto (Highest Priority Available)", [runtime, lang_id] {
+                            runtime->Languages()->SetPrimaryOverride(lang_id, "auto");
+                          }).Checked(current_override == "auto" || current_override.empty()));
+        for (const auto& s : fresh_snap.servers) {
+          if (s.role != sdk::ProviderRole::Primary) {
+            continue;
+          }
+          const bool handles =
+              std::find(s.language_ids.begin(), s.language_ids.end(), lang_id) != s.language_ids.end();
+          if (!handles) {
+            continue;
+          }
+          const std::string pid = s.provider_id;
+          const std::string item_label = s.available ? s.display_name : (s.display_name + " (not installed)");
+          entries.push_back(MenuItem(item_label, [runtime, lang_id, pid] {
+                              runtime->Languages()->SetPrimaryOverride(lang_id, pid);
+                            })
+                                .Checked(current_override == pid)
+                                .Enabled(s.available));
+        }
+        entries.push_back(MenuItem("Disable for " + ui::FormatLanguageLabel(lang_id), [runtime, lang_id] {
+                            runtime->Languages()->SetPrimaryOverride(lang_id, "disabled");
+                          }).Checked(current_override == "disabled"));
+        entries.push_back(MenuSection{});
+        entries.push_back(ui::MakeIdeMenuItem("settings", "Language Settings...", [runtime] {
+          runtime->OpenSettingsTab("Language");
+        }));
+        menu.Show(anchor, std::move(entries),
+                  MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::End}});
+      },
+      indexing || has_err,
+      anchor
+  ).Key("status-language-badge");
+}
+
+[[huxerui::composable]]
 View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -526,6 +670,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
     StatusWorkspaceBadge(runtime, runtime->Workspace()->ObservableSnapshot()),
     StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
     compact ? View{} : StatusProjectBadge(runtime),
+    StatusProblemsBadge(runtime),
     StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
     StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
     !compact && custom_zoom
@@ -538,6 +683,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
               true
           )
         : View{},
+    compact ? View{} : StatusLanguageServerBadge(runtime),
     compact ? View{} : StatusDocumentMeta(runtime),
   }.With(
       Frame{.height = std::max(22.0F, wb_style.status_bar_height)},
@@ -906,17 +1052,18 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
       wb_style.tab_chrome == IdeTabChrome::MaterialIndicator
           ? (is_active ? theme.colors.primary : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant))
           : ((is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant);
-  const std::string scheme = VfsRegistry::ExtractScheme(tab.uri);
-  const auto file_icon = scheme == "settings"
-                             ? ui::ResolveIdeIcon("settings", 13.0F)
-                             : (scheme == "diff" ? ui::ResolveIdeIcon("diff", 13.0F)
-                                                 : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F));
+  const auto custom_view =
+      tab.is_synthetic ? runtime->DocumentViews()->MatchDocument(tab.uri, VfsRegistry::ExtractExtension(tab.uri))
+                       : std::nullopt;
+  const bool use_custom_icon = custom_view && !custom_view->descriptor.icon_id.empty();
+  const auto file_icon = use_custom_icon
+                             ? ui::ResolveIdeIcon(custom_view->descriptor.icon_id, 13.0F)
+                             : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F);
   const Color file_tint =
       (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_active)
           ? theme.colors.primary
-          : (scheme == "settings" || scheme == "diff"
-                 ? theme.colors.primary
-                 : ui::ResolveFileIconTint(tab.display_name, false, pal, theme.colors));
+          : (use_custom_icon ? theme.colors.primary
+                             : ui::ResolveFileIconTint(tab.display_name, false, pal, theme.colors));
   const auto close_icon = ui::ResolveIdeIcon("close", 11.5F);
   const auto pin_icon = ui::ResolveIdeIcon("pin", 11.0F);
   const std::string uri = tab.uri;
@@ -980,15 +1127,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     trailing = Column {}.With(Frame{.width = 16.0F, .height = 16.0F});
   }
 
-  std::string tab_tooltip = ui::DisplayPathForUri(tab.uri);
-  if (scheme == "diff") {
-    constexpr std::string_view kGitDiffPrefix = "diff://git/";
-    if (tab.uri.starts_with(kGitDiffPrefix)) {
-      tab_tooltip = tab.uri.substr(kGitDiffPrefix.size()) + " (HEAD ↔ Working Tree)";
-    }
-  } else if (scheme == "settings") {
-    tab_tooltip = "Settings";
-  }
+  std::string tab_tooltip = tab.is_synthetic ? tab.display_name : ui::DisplayPathForUri(tab.uri);
 
   View content_row = Row {
     file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
@@ -1112,14 +1251,21 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
             [runtime, u, next = !tab.is_pinned] { (void)runtime->Documents()->SetPinned(u, next); }
         ));
         entries.push_back(MenuSection{});
-        entries.push_back(ui::MakeIdeMenuItem("copy", "Copy Path", [runtime, clipboard, u] {
-          ui::CopyTextWithFeedback(runtime, clipboard, ui::DisplayPathForUri(u), "file path");
-        }));
+        entries.push_back(ui::MakeIdeMenuItem(
+            "copy",
+            "Copy Path",
+            [runtime, clipboard, u] {
+              ui::CopyTextWithFeedback(runtime, clipboard, ui::DisplayPathForUri(u), "file path");
+            },
+            !tab.is_synthetic
+        ));
         entries.push_back(MenuItem("Copy Relative Path", [runtime, clipboard, u] {
-          ui::CopyTextWithFeedback(runtime, clipboard, ui::RelativePathForUri(runtime, u), "relative path");
-        }));
+                            ui::CopyTextWithFeedback(runtime, clipboard, ui::RelativePathForUri(runtime, u),
+                                                     "relative path");
+                          }).Enabled(!tab.is_synthetic));
         entries.push_back(ui::MakeIdeMenuItem("folder_tree", "Reveal in Explorer",
-                                              [runtime, u] { runtime->Workbench()->RevealInExplorer(u); }, has_ws));
+                                              [runtime, u] { runtime->Workbench()->RevealInExplorer(u); },
+                                              has_ws && !tab.is_synthetic));
 
         const std::string ext = VfsRegistry::ExtractExtension(u);
         if (const auto custom = runtime->DocumentViews()->MatchDocument(u, ext);
@@ -1198,8 +1344,8 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
             },
             13.5F
         );
-      } else if (VfsRegistry::ExtractScheme(active_uri) != "diff" &&
-                 VfsRegistry::ExtractScheme(active_uri) != "settings") {
+      } else if (const auto active_doc = runtime->Documents()->Find(active_uri);
+                 !active_doc || !active_doc->is_synthetic) {
         const std::size_t idx = current == DocumentViewMode::Source ? 0U : 1U;
         mode_controls = ui::IdeIconSegmentGroup(
             {
@@ -1416,9 +1562,8 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
   const std::uint64_t settings_rev = runtime->Settings()->ObservableRevision();
   (void)settings_rev;
   const auto doc = runtime->Documents()->Find(active_uri);
-  const std::string scheme = VfsRegistry::ExtractScheme(active_uri);
   const bool show_breadcrumbs = runtime->Settings()->GetBool("workbench.showBreadcrumbs", true);
-  if (!doc || !show_breadcrumbs || scheme == "diff" || scheme == "settings") {
+  if (!doc || !show_breadcrumbs || doc->is_synthetic) {
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
@@ -1529,13 +1674,17 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
   });
 
   if (floating_island && wb_style.panel_corner_radius > 0.0F) {
-    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
-      region = std::move(region).With(Border{.color = pal.hairline, .width = 1.0F});
-    }
     region = std::move(region).With(
         CornerRadius(wb_style.panel_corner_radius),
         ClipChildren()
     );
+    if (wb_style.control_chrome != IdeControlChrome::MaterialTonal) {
+      region = std::move(region).With(ui::IdeCardOutline{
+          .color = pal.hairline,
+          .width = 1.0F,
+          .radius = wb_style.panel_corner_radius,
+      });
+    }
     if (wb_style.panel_shadow.has_value()) {
       region = std::move(region).With(*wb_style.panel_shadow);
     }
@@ -1746,9 +1895,13 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
           Frame{.width = 560.0F, .max_width = 600.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
           CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
           ClipChildren(),
+          ui::IdeCardOutline{
+              .color = is_m3 ? pal.hairline : pal.strong_border,
+              .width = 1.0F,
+              .radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F),
+          },
           Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
       ).Key("quick-open-card"),
     }.With(
@@ -1888,9 +2041,13 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
           Frame{.width = 560.0F, .max_width = 600.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
           CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
           ClipChildren(),
+          ui::IdeCardOutline{
+              .color = is_m3 ? pal.hairline : pal.strong_border,
+              .width = 1.0F,
+              .radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F),
+          },
           Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
       ).Key("command-palette-card"),
     }.With(
@@ -1994,9 +2151,13 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
           Frame{.width = 380.0F, .max_width = 420.0F},
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.elevated_bg},
-          Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
           CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
           ClipChildren(),
+          ui::IdeCardOutline{
+              .color = is_m3 ? pal.hairline : pal.strong_border,
+              .width = 1.0F,
+              .radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F),
+          },
           Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.52F : 0.18F), .offset = {0.0F, 8.0F}, .blur_radius = 24.0F}
       ).Key("goto-line-card"),
     }.With(
@@ -2754,7 +2915,16 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
         if (ev.type != KeyEventType::Down || ev.repeat) {
           return false;
         }
-        return runtime->Commands()->DispatchShortcut(ev.key, ev.modifiers);
+        if (runtime->Commands()->DispatchShortcut(ev.key, ev.modifiers)) {
+          return true;
+        }
+        if (ev.key == Key::Escape) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*runtime);
+              hooks && hooks->dismiss_overlays && hooks->dismiss_overlays()) {
+            return true;
+          }
+        }
+        return false;
       });
 }
 

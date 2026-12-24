@@ -197,6 +197,10 @@ struct LanguageCapabilities {
   static constexpr std::uint64_t kFoldingRanges = 1ull << 13;
   /// On-demand pull diagnostics via `PullDiagnosticsAsync()` (LSP 3.17 compatible).
   static constexpr std::uint64_t kPullDiagnostics = 1ull << 14;
+  /// Same-symbol occurrence highlights via `DocumentHighlightsAsync()`.
+  static constexpr std::uint64_t kDocumentHighlights = 1ull << 15;
+  /// Function/method call signature help via `SignatureHelpAsync()`.
+  static constexpr std::uint64_t kSignatureHelp = 1ull << 16;
 };
 
 /// @brief Scheduling role of a `LanguageProvider` registered for a language identifier.
@@ -221,6 +225,8 @@ struct LanguageDescriptor {
   std::int32_t priority = 0;
   /// Bitwise OR of `LanguageCapabilities` flags supported by this provider.
   std::uint64_t capabilities = LanguageCapabilities::kNone;
+  /// Optional completion trigger characters declared by this provider (for example `{"."}` or `{".", ":", ">"}`).
+  std::vector<std::string> trigger_characters;
 
   bool operator==(const LanguageDescriptor&) const = default;
 };
@@ -391,6 +397,166 @@ struct InlayHint {
   bool padding_right = false;
 
   bool operator==(const InlayHint&) const = default;
+};
+
+/// @brief Canonical language-agnostic semantic token classification aligned with LSP 3.17.
+enum class SemanticTokenKind : std::uint8_t {
+  /// Namespace, package, or module identifier.
+  Namespace = 0,
+  /// Generic or alias type name.
+  Type = 1,
+  /// Class type.
+  Class = 2,
+  /// Enumeration type.
+  Enum = 3,
+  /// Interface or protocol type.
+  Interface = 4,
+  /// Aggregate struct type.
+  Struct = 5,
+  /// Generic or template type parameter.
+  TypeParameter = 6,
+  /// Function or method parameter.
+  Parameter = 7,
+  /// Local or global variable.
+  Variable = 8,
+  /// Member field or property.
+  Property = 9,
+  /// Enumeration constant member.
+  EnumMember = 10,
+  /// Free function.
+  Function = 11,
+  /// Member method.
+  Method = 12,
+  /// Preprocessor macro.
+  Macro = 13,
+  /// Language keyword.
+  Keyword = 14,
+  /// Source comment.
+  Comment = 15,
+  /// String literal.
+  String = 16,
+  /// Numeric literal.
+  Number = 17,
+  /// Operator token.
+  Operator = 18,
+  /// Attribute, annotation, or decorator.
+  Decorator = 19,
+};
+
+/// @brief Bitmask constants describing semantic token modifiers aligned with LSP 3.17.
+struct SemanticTokenModifiers {
+  /// No modifiers set.
+  static constexpr std::uint32_t kNone = 0;
+  /// Symbol declaration site.
+  static constexpr std::uint32_t kDeclaration = 1u << 0;
+  /// Symbol definition site.
+  static constexpr std::uint32_t kDefinition = 1u << 1;
+  /// Immutable or `const` symbol.
+  static constexpr std::uint32_t kReadonly = 1u << 2;
+  /// Static class/file member.
+  static constexpr std::uint32_t kStatic = 1u << 3;
+  /// Deprecated symbol (rendered with strikethrough).
+  static constexpr std::uint32_t kDeprecated = 1u << 4;
+  /// Abstract type or method.
+  static constexpr std::uint32_t kAbstract = 1u << 5;
+  /// Asynchronous function or callable.
+  static constexpr std::uint32_t kAsync = 1u << 6;
+  /// Write/mutation access.
+  static constexpr std::uint32_t kModification = 1u << 7;
+  /// Documentation comment or symbol.
+  static constexpr std::uint32_t kDocumentation = 1u << 8;
+  /// Standard library or built-in runtime symbol.
+  static constexpr std::uint32_t kDefaultLibrary = 1u << 9;
+};
+
+/// @brief Single decoded semantic highlight token on a zero-based logical line in UTF-16 columns.
+struct SemanticToken {
+  /// Zero-based logical line index.
+  std::uint32_t line = 0;
+  /// Zero-based UTF-16 starting column.
+  std::uint32_t start_column = 0;
+  /// Token length in UTF-16 code units.
+  std::uint32_t length = 0;
+  /// Canonical semantic classification.
+  SemanticTokenKind kind = SemanticTokenKind::Variable;
+  /// Bitwise OR of `SemanticTokenModifiers` flags.
+  std::uint32_t modifiers = SemanticTokenModifiers::kNone;
+
+  bool operator==(const SemanticToken&) const = default;
+};
+
+/// @brief Semantic access classification for one occurrence returned by `DocumentHighlightsAsync()`.
+enum class DocumentHighlightKind : std::uint8_t {
+  /// Generic textual occurrence.
+  Text = 1,
+  /// Read access to the symbol.
+  Read = 2,
+  /// Write or mutation access to the symbol.
+  Write = 3,
+};
+
+/// @brief Highlighted same-symbol occurrence within the active document.
+struct DocumentHighlight {
+  /// Half-open UTF-16 source range of this occurrence.
+  TextRange range;
+  /// Read/write/text classification.
+  DocumentHighlightKind kind = DocumentHighlightKind::Text;
+
+  bool operator==(const DocumentHighlight&) const = default;
+};
+
+/// @brief Single parameter entry within a `SignatureInfo` overload signature.
+struct ParameterInfo {
+  /// Display label for this parameter (either explicit text or slice of `SignatureInfo::label`).
+  std::string label;
+  /// Optional Markdown or plain-text parameter documentation.
+  std::string documentation;
+  /// Optional inclusive UTF-16 start offset within `SignatureInfo::label` (when `label_end > label_start`).
+  std::uint32_t label_start = 0;
+  /// Optional exclusive UTF-16 end offset within `SignatureInfo::label`.
+  std::uint32_t label_end = 0;
+
+  bool operator==(const ParameterInfo&) const = default;
+};
+
+/// @brief Single function or method overload signature returned by `SignatureHelpAsync()`.
+struct SignatureInfo {
+  /// Full formatted call signature label.
+  std::string label;
+  /// Optional Markdown or plain-text overload documentation.
+  std::string documentation;
+  /// Ordered parameter descriptors for this overload.
+  std::vector<ParameterInfo> parameters;
+  /// Optional overload-specific active parameter index overriding `SignatureHelp::active_parameter`.
+  std::optional<std::uint32_t> active_parameter;
+
+  bool operator==(const SignatureInfo&) const = default;
+};
+
+/// @brief Active call signature help response returned by `SignatureHelpAsync()`.
+struct SignatureHelp {
+  /// Available overload signatures.
+  std::vector<SignatureInfo> signatures;
+  /// Zero-based index of the currently active signature inside `signatures`.
+  std::uint32_t active_signature = 0;
+  /// Zero-based index of the currently active parameter inside the active signature.
+  std::uint32_t active_parameter = 0;
+
+  bool operator==(const SignatureHelp&) const = default;
+};
+
+/// @brief Indentation and whitespace options passed to `FormatDocumentAsync()`.
+struct FormattingOptions {
+  /// Number of columns per indentation level.
+  std::uint32_t tab_size = 2;
+  /// `true` to indent with spaces, `false` for literal tab characters.
+  bool insert_spaces = true;
+  /// `true` to trim trailing whitespace on formatted lines.
+  bool trim_trailing_whitespace = true;
+  /// `true` to ensure a trailing newline at end of file.
+  bool insert_final_newline = false;
+
+  bool operator==(const FormattingOptions&) const = default;
 };
 
 // ---------------------------------------------------------------------------
@@ -593,6 +759,8 @@ struct DocumentViewDescriptor {
   std::string id;
   /// User-facing view title.
   std::string title;
+  /// Optional logical icon identifier used for synthetic document tabs (empty uses default file icons).
+  std::string icon_id;
   /// Matched lowercase file extensions without leading dot (for example `"md"`, `"markdown"`).
   std::vector<std::string> extensions;
   /// Matched lowercase URI schemes (for example `"diff"`, `"git"`).

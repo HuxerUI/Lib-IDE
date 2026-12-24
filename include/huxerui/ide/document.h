@@ -79,6 +79,8 @@ struct DocumentEvent {
   std::vector<DocumentChange> changes;
   /// `true` when the document is in large-file mode (providers should bypass heavy semantic sync).
   bool is_large_file = false;
+  /// `true` for synthetic non-file custom view tabs opened via `OpenSyntheticDocument()`.
+  bool is_synthetic = false;
   /// Optional identifier of the view/pane originating this mutation to prevent mirror echo loops.
   std::string origin_view_id;
 };
@@ -157,6 +159,8 @@ struct DocumentModel {
   bool is_read_only = false;
   /// `true` for unsaved `memory://` scratch drafts not yet saved to a persistent URI.
   bool is_untitled = false;
+  /// `true` for synthetic non-file custom view tabs (such as Diff, Settings, or plugin views).
+  bool is_synthetic = false;
   /// `true` when the tab is pinned to the leading tab group.
   bool is_pinned = false;
   /// Detected or selected line-ending style.
@@ -189,6 +193,8 @@ struct DocumentTabSummary {
   bool is_read_only = false;
   /// `true` when large-file mode is active.
   bool is_large_file = false;
+  /// `true` for synthetic non-file custom view tabs (such as Diff, Settings, or plugin views).
+  bool is_synthetic = false;
   /// `true` when the tab is pinned to the leading tab group.
   bool is_pinned = false;
   /// Active line-ending style.

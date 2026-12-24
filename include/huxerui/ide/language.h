@@ -1,0 +1,503 @@
+#pragma once
+
+/// @file
+/// @brief Domain-agnostic language intelligence manager and generic stdio LSP adapter.
+///
+/// Orchestrates `sdk::LanguageProvider` implementations (both built-in stdio LSP servers such as
+/// `clice`, `clangd`, `jdtls`, `rust-analyzer`, or `pyright` and external `Lib-PluginKit` plugins).
+/// Supports exclusive `ProviderRole::Primary` replacement (suppressing lower-priority primaries
+/// without spawning them), parallel `ProviderRole::Supplement` overlays, per-provider bucketed
+/// diagnostics, `DocumentEventBus` incremental synchronization, `ProjectManager` compile-environment
+/// propagation, and cross-file workspace edit application.
+///
+/// @see huxerui/ide/contracts.h
+/// @see huxerui/ide/document.h
+/// @see huxerui/ide/project.h
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <huxerui/ide/contracts.h>
+#include <huxerui/ide/document.h>
+#include <huxerui/ide/types.h>
+#include <huxerui/ide/vfs.h>
+#include <huxerui/ide/workspace.h>
+#include <huxerui/state.h>
+#include <huxerui/task.h>
+
+namespace huxerui::ide {
+
+class DocumentViewRegistry;
+
+// ---------------------------------------------------------------------------
+// Executable Discovery & Generic Stdio LSP Server Configuration
+// ---------------------------------------------------------------------------
+
+/// @brief Resolves an executable basename on `PATH` or verifies an explicit executable file path.
+/// @param executable_or_path Bare program name (for example `"clice"`, `"clangd"`) or filesystem path.
+/// @return Resolved local filesystem path when found and executable, or `std::nullopt`.
+std::optional<std::string> FindExecutableOnPath(std::string_view executable_or_path);
+
+/// @brief Configuration describing an external stdio Language Server Protocol (LSP 3.17) server.
+///
+/// Consumed by `LspLanguageAdapter` to drive any standard stdio LSP server (`clice`, `clangd`,
+/// `jdtls`, `rust-analyzer`, `pyright`, `typescript-language-server`, etc.) with zero hardcoded
+/// server logic inside `Lib-IDE`.
+struct LspServerConfig {
+  /// Stable unique provider identifier (for example `"nib.lsp.clice"`, `"nib.lsp.clangd"`).
+  std::string provider_id;
+  /// User-facing server display name shown in status and diagnostics UI.
+  std::string display_name;
+  /// Default executable basename on `PATH` or explicit filesystem path.
+  std::string executable;
+  /// Default command-line arguments passed when launching the server (for example `{"--mode=pipe"}`).
+  std::vector<std::string> base_arguments;
+  /// Optional callback returning a dynamic executable override (for example read from `SettingsRegistry`).
+  std::function<std::string()> resolve_executable;
+  /// Optional callback producing launch arguments for a synchronized `LanguageWorkspaceEnv`.
+  std::function<std::vector<std::string>(const sdk::LanguageWorkspaceEnv&)> resolve_arguments;
+  /// Optional JSON object string sent as `initializationOptions` in the LSP `initialize` request.
+  std::string initialization_options_json;
+  /// Default completion trigger characters merged with server-advertised `triggerCharacters`.
+  std::vector<std::string> trigger_characters = {"."};
+  /// Per-request JSON-RPC timeout in milliseconds (default `10000`).
+  std::int64_t request_timeout_ms = 10000;
+  /// Optional callback receiving server stderr and `window/logMessage` lines for Output-panel logging.
+  std::function<void(std::string_view line, bool is_error)> log_callback;
+};
+
+/// @brief Generic stdio LSP 3.17 client implementing `sdk::LanguageProvider`.
+///
+/// Communicates with any standard stdio LSP server using `Content-Length`-framed JSON-RPC 2.0 over
+/// `HuxerUI::Process`. Handles incremental document synchronization, push/pull diagnostics,
+/// `$/progress`, completion, hover, definition, references, rename, document symbols, code actions,
+/// inlay hints, and clean shutdown/restart. Safely reports unavailable on platforms without local
+/// subprocess support (iOS and WebAssembly).
+class LspLanguageAdapter final : public sdk::LanguageProvider {
+public:
+  /// @brief Constructs a lazy LSP adapter; the child process starts only on first `SubscribeEventsAsync()`.
+  /// @param config Server executable, arguments, timeout, and optional logging hooks.
+  explicit LspLanguageAdapter(LspServerConfig config);
+  LspLanguageAdapter(const LspLanguageAdapter&) = delete;
+  LspLanguageAdapter& operator=(const LspLanguageAdapter&) = delete;
+  ~LspLanguageAdapter() override;
+
+  /// @brief Checks whether local subprocess execution is supported and the configured server binary exists.
+  /// @return `true` when the server executable can be located on this host.
+  bool IsAvailable() const;
+
+  /// @brief Binds the application `TaskScope` used to marshal push notifications onto the UI thread.
+  ///
+  /// Automatically invoked by `LanguageManager` when registering an `LspLanguageAdapter`.
+  ///
+  /// @param scope Active UI-thread `TaskScope`.
+  void BindTaskScope(TaskScope scope);
+
+  /// @brief Returns completion trigger characters advertised by the server (or configured fallbacks).
+  /// @return Vector of single-character UTF-8 trigger strings.
+  std::vector<std::string> TriggerCharacters() const;
+
+  /// @brief Returns signature-help trigger and retrigger characters advertised by the server.
+  /// @return Vector of single-character UTF-8 trigger strings (for example `{"(", ","}`).
+  std::vector<std::string> SignatureTriggerCharacters() const;
+
+  /// @brief Gracefully sends LSP `shutdown`/`exit` and terminates any running server process.
+  /// @return Lazy `Task` completing once the transport threads and process have exited.
+  Task<void> ShutdownAsync();
+
+  // -- sdk::LanguageProvider -----------------------------------------------
+
+  Task<sdk::Subscription<>> SubscribeEventsAsync(
+      sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink
+  ) override;
+
+  Task<sdk::DocumentSyncResult> DidOpenAsync(
+      std::string uri,
+      std::string language_id,
+      std::uint64_t version,
+      std::string text
+  ) override;
+
+  Task<sdk::DocumentSyncResult> DidChangeAsync(
+      std::string uri,
+      std::uint64_t version,
+      std::vector<sdk::DocumentChange> changes
+  ) override;
+
+  Task<sdk::DocumentSyncResult> DidSaveAsync(std::string uri, std::uint64_t version) override;
+
+  Task<void> DidCloseAsync(std::string uri) override;
+
+  Task<sdk::DiagnosticsReport> PullDiagnosticsAsync(sdk::DiagnosticsRequest request) override;
+
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::optional<std::string> trigger_character
+  ) override;
+
+  Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string uri, sdk::TextPosition position) override;
+
+  Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, sdk::TextPosition position) override;
+
+  Task<std::vector<sdk::Location>> ReferencesAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      bool include_declaration
+  ) override;
+
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::string new_name
+  ) override;
+
+  Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri) override;
+
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
+      std::string uri,
+      sdk::TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics
+  ) override;
+
+  Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string uri, sdk::TextRange range) override;
+
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
+      std::string uri,
+      std::optional<sdk::TextRange> range
+  ) override;
+
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
+      std::string uri,
+      sdk::TextPosition position
+  ) override;
+
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::optional<std::string> trigger_character
+  ) override;
+
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
+      std::string uri,
+      std::optional<sdk::TextRange> range,
+      sdk::FormattingOptions options
+  ) override;
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
+// ---------------------------------------------------------------------------
+// LanguageManager & Observable Diagnostics / Server State
+// ---------------------------------------------------------------------------
+
+/// @brief Flattened diagnostic entry pairing a canonical document URI and provider bucket with a diagnostic.
+struct LanguageDiagnosticItem {
+  /// Canonical `VirtualFile` URI of the document containing this diagnostic.
+  std::string uri;
+  /// Originating `sdk::LanguageDescriptor::provider_id`.
+  std::string provider_id;
+  /// Structured diagnostic range, severity, code, source, and message.
+  sdk::Diagnostic diagnostic;
+
+  bool operator==(const LanguageDiagnosticItem&) const = default;
+};
+
+/// @brief Live operational status for one registered `sdk::LanguageProvider`.
+struct LanguageServerStatus {
+  /// Stable unique provider identifier.
+  std::string provider_id;
+  /// Human-readable server display name.
+  std::string display_name;
+  /// Canonical lowercase language identifiers handled by this provider.
+  std::vector<std::string> language_ids;
+  /// Scheduling role (`Primary` or `Supplement`).
+  sdk::ProviderRole role = sdk::ProviderRole::Primary;
+  /// `true` when this provider currently has an active initialized session.
+  bool active = false;
+  /// `true` when this provider is available on the host (executable present or custom probe passed).
+  bool available = true;
+  /// `true` while background indexing or analysis progress is active.
+  bool indexing = false;
+  /// Concise current progress title/message (empty when idle).
+  std::string progress_message;
+  /// Most recent non-empty launch or runtime error string (cleared on successful sync).
+  std::string last_error;
+
+  bool operator==(const LanguageServerStatus&) const = default;
+};
+
+/// @brief Immutable observable snapshot published by `LanguageManager` for the status bar and Problems panel.
+struct LanguageServiceSnapshot {
+  /// Status summaries for all registered language providers ordered by descending priority.
+  std::vector<LanguageServerStatus> servers;
+  /// Total `DiagnosticSeverity::Error` count across all open diagnostic buckets.
+  std::uint32_t error_count = 0;
+  /// Total `DiagnosticSeverity::Warning` count across all open diagnostic buckets.
+  std::uint32_t warning_count = 0;
+  /// Total `DiagnosticSeverity::Information` count across all open diagnostic buckets.
+  std::uint32_t info_count = 0;
+  /// Total `DiagnosticSeverity::Hint` count across all open diagnostic buckets.
+  std::uint32_t hint_count = 0;
+
+  bool operator==(const LanguageServiceSnapshot&) const = default;
+};
+
+/// @brief Coordinates registered `sdk::LanguageProvider` instances, document sync, and bucketed diagnostics.
+///
+/// Enforces exclusive `ProviderRole::Primary` replacement per language (suppressing lower-priority
+/// primaries without starting them), parallel `ProviderRole::Supplement` overlays, lazy activation on
+/// first opened document, automatic bypass of large files, and reactive updates for `CodeEditor`,
+/// the Problems panel, the Outline panel, and the workbench status bar.
+class LanguageManager final {
+public:
+  /// @brief Constructs a `LanguageManager` bound to workspace, document, and VFS services.
+  LanguageManager(
+      std::shared_ptr<WorkspaceService> workspace,
+      std::shared_ptr<DocumentManager> documents,
+      std::shared_ptr<VfsRegistry> vfs
+  );
+  LanguageManager(const LanguageManager&) = delete;
+  LanguageManager& operator=(const LanguageManager&) = delete;
+  ~LanguageManager();
+
+  /// @brief Binds the owning application `TaskScope` for asynchronous document sync and server tasks.
+  /// @param scope Active UI-thread `TaskScope`.
+  void BindTaskScope(TaskScope scope);
+
+  /// @brief Binds an optional live editor buffer reader used when syncing or applying workspace edits.
+  /// @param reader Callback returning the current in-memory UTF-8 text of an open editor, or `std::nullopt`.
+  void SetLiveTextReader(std::function<std::optional<std::string>(std::string_view uri)> reader);
+
+  /// @brief Attaches `DocumentViewRegistry` so non-code custom viewers are automatically excluded from LSP sync.
+  /// @param document_views Shared `DocumentViewRegistry` inspected by `IsSemanticDocument()`.
+  void AttachDocumentViews(std::shared_ptr<DocumentViewRegistry> document_views);
+
+  /// @brief Reports whether `uri` represents a text/source document eligible for language intelligence.
+  ///
+  /// Returns `false` for synthetic non-file view tabs (`DocumentModel::is_synthetic`), large files,
+  /// and files handled by non-split custom viewers (`DocumentViewDescriptor::supports_split == false`).
+  ///
+  /// @param uri Canonical document URI.
+  /// @return `true` when language services and document outline apply to `uri`.
+  bool IsSemanticDocument(std::string_view uri) const;
+
+  /// @brief Re-evaluates cached availability probes for all registered language providers.
+  ///
+  /// Call after updating custom executable path settings so newly installed or reconfigured servers
+  /// become eligible immediately without scanning `PATH` on every status snapshot.
+  void RefreshAvailability();
+
+  /// @brief Subscribes to changes made via `SetPrimaryOverride()` (for example from the status bar menu).
+  /// @param listener Callback invoked with `(language_id, override_value)`.
+  /// @return Unsubscribe closure.
+  std::function<void()> SubscribePrimaryOverrideChanged(
+      std::function<void(std::string_view language_id, std::string_view override_value)> listener
+  );
+
+  /// @brief Registers or replaces a `sdk::LanguageProvider` keyed by `descriptor.provider_id`.
+  /// @param descriptor Provider identity, supported languages, role, priority, and capabilities.
+  /// @param provider Shared provider instance (ignored when null).
+  /// @param plugin_id Optional owning plugin identifier for unloading via `UnregisterPlugin()`.
+  /// @param availability_probe Optional predicate checking whether this provider can run on the host.
+  void RegisterProvider(
+      sdk::LanguageDescriptor descriptor,
+      std::shared_ptr<sdk::LanguageProvider> provider,
+      std::string plugin_id = {},
+      std::function<bool()> availability_probe = {}
+  );
+
+  /// @brief Unregisters one provider by identifier, releasing its subscription and clearing its diagnostics.
+  /// @param provider_id Registered `sdk::LanguageDescriptor::provider_id`.
+  /// @return `true` when a provider was removed.
+  bool UnregisterProvider(std::string_view provider_id);
+
+  /// @brief Unregisters every provider contributed by `plugin_id`.
+  /// @param plugin_id Owning plugin identifier.
+  /// @return Number of removed providers.
+  std::size_t UnregisterPlugin(std::string_view plugin_id);
+
+  /// @brief Returns metadata for all registered providers sorted by descending priority.
+  /// @return Ordered vector of `sdk::LanguageDescriptor`.
+  std::vector<sdk::LanguageDescriptor> RegisteredProviders() const;
+
+  /// @brief Resolves the highest-priority available `Primary` provider for `language_id`.
+  /// @param language_id Canonical lowercase language identifier (for example `"cpp"`).
+  /// @return Selected provider descriptor, or `std::nullopt` when disabled or none available.
+  std::optional<sdk::LanguageDescriptor> ActivePrimaryForLanguage(std::string_view language_id) const;
+
+  /// @brief Sets a user override for the active primary provider of `language_id`.
+  /// @param language_id Canonical lowercase language identifier.
+  /// @param provider_id_or_auto `""` or `"auto"` for priority auto-selection, `"disabled"` to disable,
+  ///        or an explicit registered `provider_id`.
+  void SetPrimaryOverride(std::string language_id, std::string provider_id_or_auto);
+
+  /// @brief Returns the configured primary override for `language_id` (`"auto"` when unset).
+  /// @param language_id Canonical lowercase language identifier.
+  /// @return Override value string.
+  std::string PrimaryOverrideForLanguage(std::string_view language_id) const;
+
+  /// @brief Controls whether inline type/parameter hints are requested and rendered in editors.
+  /// @param enabled `true` to enable inlay hints; `false` to hide them.
+  void SetInlayHintsEnabled(bool enabled);
+
+  /// @brief Reports whether inlay hints are currently enabled.
+  /// @return `true` when inlay hints are enabled.
+  bool IsInlayHintsEnabled() const noexcept;
+
+  /// @brief Returns the reactive inlay-hints enabled state for editor observation.
+  /// @return Observable `State<bool>`.
+  State<bool> ObservableInlayHintsEnabled() const;
+
+  /// @brief Controls whether LSP semantic highlighting spans are layered on top of lexical syntax highlighting.
+  /// @param enabled `true` to enable semantic highlighting; `false` to use lexical highlighting only.
+  void SetSemanticHighlightingEnabled(bool enabled);
+
+  /// @brief Reports whether semantic highlighting is currently enabled.
+  /// @return `true` when semantic highlighting is enabled.
+  bool IsSemanticHighlightingEnabled() const noexcept;
+
+  /// @brief Returns the reactive semantic-highlighting enabled state for editor observation.
+  /// @return Observable `State<bool>`.
+  State<bool> ObservableSemanticHighlightingEnabled() const;
+
+  /// @brief Updates aggregated toolchain/compile environments published by `ProjectManager`.
+  ///
+  /// When an active provider's environment changes (for example a newly generated `compile_commands.json`),
+  /// that provider session is cleanly re-initialized and open documents are re-synchronized.
+  ///
+  /// @param envs Latest `LanguageWorkspaceEnv` records across detected projects.
+  void UpdateWorkspaceEnvs(std::vector<sdk::LanguageWorkspaceEnv> envs);
+
+  /// @brief Forwards a `DocumentEventBus` lifecycle or incremental edit event to matching providers.
+  /// @param event Published document event (`is_large_file` events are bypassed automatically).
+  void HandleDocumentEvent(const DocumentEvent& event);
+
+  /// @brief Shuts down active language sessions and clears diagnostics when switching workspaces.
+  void ResetForWorkspaceChange();
+
+  /// @brief Restarts the active primary provider for `language_id` and re-synchronizes open documents.
+  /// @param language_id Canonical lowercase language identifier.
+  /// @return Lazy `Task` completing once restart and re-sync finish.
+  Task<void> RestartLanguageAsync(std::string language_id);
+
+  /// @brief Returns completion trigger characters for the active primary provider of `language_id`.
+  /// @param language_id Canonical lowercase language identifier.
+  /// @return Vector of UTF-8 trigger character strings.
+  std::vector<std::string> TriggerCharactersForLanguage(std::string_view language_id) const;
+
+  /// @brief Returns signature-help trigger characters for the active primary provider of `language_id`.
+  /// @param language_id Canonical lowercase language identifier.
+  /// @return Vector of UTF-8 trigger character strings (for example `{"(", ","}`).
+  std::vector<std::string> SignatureTriggerCharactersForLanguage(std::string_view language_id) const;
+
+  // -- Semantic Query Facade -----------------------------------------------
+
+  /// @brief Computes completion candidates at `position` in `uri`.
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
+      std::string uri,
+      TextPosition position,
+      std::optional<std::string> trigger_character = std::nullopt
+  );
+
+  /// @brief Computes hover documentation at `position` in `uri`.
+  Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string uri, TextPosition position);
+
+  /// @brief Resolves symbol definition targets at `position` in `uri`.
+  Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, TextPosition position);
+
+  /// @brief Finds workspace-wide symbol references at `position` in `uri`.
+  Task<std::vector<sdk::Location>> ReferencesAsync(
+      std::string uri,
+      TextPosition position,
+      bool include_declaration = true
+  );
+
+  /// @brief Computes workspace rename edits for the symbol at `position` in `uri`.
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
+      std::string uri,
+      TextPosition position,
+      std::string new_name
+  );
+
+  /// @brief Computes the flat parent-indexed outline symbol tree for `uri`.
+  Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri);
+
+  /// @brief Computes quick fixes and refactoring code actions intersecting `range` in `uri`.
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
+      std::string uri,
+      TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics = {}
+  );
+
+  /// @brief Computes inline type and parameter hints within visible `range` of `uri`.
+  Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string uri, TextRange range);
+
+  /// @brief Computes semantic highlight tokens for `uri` (optionally scoped to visible `range`).
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
+      std::string uri,
+      std::optional<TextRange> range = std::nullopt
+  );
+
+  /// @brief Resolves read/write same-symbol highlights for `position` within `uri`.
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(std::string uri, TextPosition position);
+
+  /// @brief Computes function/method call signature help at `position` within `uri`.
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
+      std::string uri,
+      TextPosition position,
+      std::optional<std::string> trigger_character = std::nullopt
+  );
+
+  /// @brief Computes document or selection formatting edits for `uri`.
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
+      std::string uri,
+      std::optional<TextRange> range = std::nullopt,
+      sdk::FormattingOptions options = {}
+  );
+
+  /// @brief Applies multi-file workspace edits (from Rename or Code Actions) to open buffers and disk files.
+  /// @param file_edits Ordered per-file edit batches in pre-edit UTF-16 coordinates.
+  /// @return Number of modified files on success, or an `IoError`.
+  Task<IoResult<std::size_t>> ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits);
+
+  // -- Diagnostics & Reactive State ----------------------------------------
+
+  /// @brief Returns merged diagnostics from all active provider buckets for `uri`.
+  /// @param uri Canonical document URI.
+  /// @return Diagnostics sorted by severity, start line, and start column.
+  std::vector<sdk::Diagnostic> DiagnosticsForUri(std::string_view uri) const;
+
+  /// @brief Returns all diagnostics across all documents sorted by URI, severity, line, and column.
+  /// @return Flattened list of `LanguageDiagnosticItem`.
+  std::vector<LanguageDiagnosticItem> AllDiagnostics() const;
+
+  /// @brief Returns a thread-safe copy of the latest `LanguageServiceSnapshot`.
+  LanguageServiceSnapshot Snapshot() const;
+
+  /// @brief Returns the reactive `State<LanguageServiceSnapshot>` for UI observation.
+  State<LanguageServiceSnapshot> ObservableSnapshot() const;
+
+  /// @brief Returns a monotonic revision counter incremented whenever any diagnostic bucket updates.
+  State<std::uint64_t> ObservableDiagnosticsRevision() const;
+
+  /// @brief Subscribes to per-URI diagnostic updates (used by mounted editor decoration providers).
+  /// @param listener Callback invoked with the affected canonical URI (or empty string on global clear).
+  /// @return Unsubscribe closure.
+  std::function<void()> SubscribeDiagnosticsChanged(std::function<void(std::string_view uri)> listener);
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
+} // namespace huxerui::ide

@@ -130,6 +130,46 @@ inline MenuItem MakeIdeMenuItem(std::string_view icon_id,
   return MenuItem(std::move(label), std::move(on_click)).Enabled(enabled);
 }
 
+/// Paints a rounded card outline in `PaintPhase::Foreground` (after descendants and child clips)
+/// so full-bleed header, footer, divider, or editor children never overdraw or break card borders.
+struct IdeCardOutline final {
+  class Extension;
+  Color color = Color::Transparent();
+  float width = 1.0F;
+  float radius = 0.0F;
+
+  bool operator==(const IdeCardOutline&) const = default;
+};
+
+class IdeCardOutline::Extension final : public NodeExtension {
+public:
+  Extension(ViewNode& node, const IdeCardOutline& value) {
+    Update(node, value);
+  }
+
+  void Update(ViewNode&, const IdeCardOutline& value) {
+    if (color_ == value.color && width_ == value.width && radius_ == value.radius) {
+      return;
+    }
+    color_ = value.color;
+    width_ = value.width;
+    radius_ = value.radius;
+    InvalidatePaint(PaintInvalidation::Foreground);
+  }
+
+  void PaintAboveContent(const ViewNode& node, PaintContext& context) const override {
+    if (width_ <= 0.0F || color_.alpha <= 0.0F) {
+      return;
+    }
+    context.DrawBorder(node.Bounds(), color_, StrokeStyle{.width = width_}, CornerRadii{radius_});
+  }
+
+private:
+  Color color_ = Color::Transparent();
+  float width_ = 1.0F;
+  float radius_ = 0.0F;
+};
+
 /// Formats a byte count into a compact human-readable size label (e.g. `512 B`, `14.2 KB`, `2.4 MB`).
 inline std::string FormatByteSize(std::size_t bytes) {
   char buf[48];

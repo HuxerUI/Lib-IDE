@@ -551,6 +551,21 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   );
 #endif
 
+  // Document Outline symbol hierarchy panel (Left/Right sidebar).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.outline",
+          .title = "Outline",
+          .icon_id = "tree_view",
+          .preferred_zone = PanelZone::Left,
+          .allowed_zones = {PanelZone::Left, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 260,
+          .order = 40,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return OutlinePanelView(rt); }
+  );
+
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
   // Embedded Terminal panel (Bottom, lazy-mounted only when opened).
   runtime.Panels()->RegisterPanel(
@@ -567,6 +582,21 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       [](const std::shared_ptr<IdeRuntime>& rt) { return TerminalPanelView(rt); }
   );
 #endif
+
+  // Workspace Problems diagnostic list panel (Bottom, alongside Terminal and Build).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.problems",
+          .title = "Problems",
+          .icon_id = "warning",
+          .preferred_zone = PanelZone::Bottom,
+          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 240,
+          .order = 12,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return ProblemsPanelView(rt); }
+  );
 
   // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).
   runtime.Panels()->RegisterPanel(
@@ -620,6 +650,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       DocumentViewDescriptor{
           .id = "ide.diff.viewer",
           .title = "Diff Viewer",
+          .icon_id = "diff",
           .schemes = {"diff"},
           .supports_split = false,
           .priority = 200,
@@ -635,6 +666,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       DocumentViewDescriptor{
           .id = "ide.settings.editor",
           .title = "Settings",
+          .icon_id = "settings",
           .schemes = {"settings"},
           .supports_split = false,
           .priority = 300,

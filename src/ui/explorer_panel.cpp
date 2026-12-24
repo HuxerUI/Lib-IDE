@@ -748,8 +748,8 @@ View ExplorerTreeBody(
           : View{},
     }.With(
         Frame{.height = 28.0F},
-        Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 10.0F}),
-        Spacing(1.0F),
+        Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
+        Spacing(2.0F),
         CrossAlign(CrossAxisAlignment::Center)
     ),
     std::move(filter_bar),

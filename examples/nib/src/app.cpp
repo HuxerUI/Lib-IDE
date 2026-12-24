@@ -8,11 +8,212 @@
 #include "projects/huxerui_project_system.h"
 #include "projects/makefile_project_system.h"
 
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 using namespace huxerui;
 
 namespace {
+
+/// Keeps Nib's C/C++ language settings and LanguageManager primary overrides synchronized
+/// for the lifetime of the owning IdeRuntime without global state or reference cycles.
+struct NibCppLanguageBridge final {
+  ide::SettingsRegistry::Subscription settings_sub;
+  std::function<void()> override_unsub;
+  std::atomic<bool> syncing{false};
+
+  ~NibCppLanguageBridge() {
+    if (override_unsub) {
+      override_unsub();
+    }
+  }
+};
+
+void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
+  auto settings = runtime.Settings();
+  auto languages = runtime.Languages();
+  auto wb = runtime.Workbench();
+  auto bridge = std::make_shared<NibCppLanguageBridge>();
+
+  settings->Register(ide::SettingDescriptor{
+      .id = "language.cpp.server",
+      .category = "Language",
+      .subcategory = "C / C++",
+      .title = "C/C++ Language Server",
+      .description = "Select the primary C/C++ language server. Auto prefers clice when installed and falls back to clangd.",
+      .keywords = {"cpp", "c++", "lsp", "clice", "clangd"},
+      .kind = ide::SettingKind::Enum,
+      .default_value = std::string("auto"),
+      .enum_options = {
+          {.value = "auto", .label = "Auto (clice / clangd)"},
+          {.value = "nib.lsp.clice", .label = "clice"},
+          {.value = "nib.lsp.clangd", .label = "clangd"},
+          {.value = "disabled", .label = "Disabled"},
+      },
+      .order = 10,
+  });
+  settings->Register(ide::SettingDescriptor{
+      .id = "language.cpp.clicePath",
+      .category = "Language",
+      .subcategory = "C / C++",
+      .title = "clice Executable Path",
+      .description = "Optional custom path to the clice binary (searches PATH when empty).",
+      .keywords = {"clice", "path", "binary", "lsp"},
+      .kind = ide::SettingKind::String,
+      .default_value = std::string{},
+      .order = 20,
+  });
+  settings->Register(ide::SettingDescriptor{
+      .id = "language.cpp.clangdPath",
+      .category = "Language",
+      .subcategory = "C / C++",
+      .title = "clangd Executable Path",
+      .description = "Optional custom path to the clangd binary (searches PATH when empty).",
+      .keywords = {"clangd", "path", "binary", "lsp"},
+      .kind = ide::SettingKind::String,
+      .default_value = std::string{},
+      .order = 30,
+  });
+
+  constexpr std::uint64_t kCppCaps =
+      ide::sdk::LanguageCapabilities::kDiagnostics |
+      ide::sdk::LanguageCapabilities::kCompletion |
+      ide::sdk::LanguageCapabilities::kHover |
+      ide::sdk::LanguageCapabilities::kDefinition |
+      ide::sdk::LanguageCapabilities::kReferences |
+      ide::sdk::LanguageCapabilities::kRename |
+      ide::sdk::LanguageCapabilities::kDocumentSymbols |
+      ide::sdk::LanguageCapabilities::kSemanticTokens |
+      ide::sdk::LanguageCapabilities::kCodeActions |
+      ide::sdk::LanguageCapabilities::kInlayHints |
+      ide::sdk::LanguageCapabilities::kFormatting |
+      ide::sdk::LanguageCapabilities::kDocumentHighlights |
+      ide::sdk::LanguageCapabilities::kSignatureHelp;
+
+  auto clice_adapter = std::make_shared<ide::LspLanguageAdapter>(ide::LspServerConfig{
+      .provider_id = "nib.lsp.clice",
+      .display_name = "clice",
+      .executable = "clice",
+      .base_arguments = {"--mode=pipe"},
+      .resolve_executable = [settings]() { return settings->GetString("language.cpp.clicePath", ""); },
+      .resolve_arguments =
+          [](const ide::sdk::LanguageWorkspaceEnv&) { return std::vector<std::string>{"--mode=pipe"}; },
+      .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      .log_callback =
+          [wb](std::string_view line, bool is_err) { wb->AppendOutput("clice", std::string(line), is_err); },
+  });
+  languages->RegisterProvider(
+      ide::sdk::LanguageDescriptor{
+          .provider_id = "nib.lsp.clice",
+          .display_name = "clice",
+          .language_ids = {"c", "cpp", "objc"},
+          .role = ide::sdk::ProviderRole::Primary,
+          .priority = 100,
+          .capabilities = kCppCaps,
+          .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      },
+      clice_adapter,
+      {},
+      [clice_adapter, bridge]() { return clice_adapter->IsAvailable(); }
+  );
+
+  auto clangd_adapter = std::make_shared<ide::LspLanguageAdapter>(ide::LspServerConfig{
+      .provider_id = "nib.lsp.clangd",
+      .display_name = "clangd",
+      .executable = "clangd",
+      .base_arguments = {"--background-index", "--pch-storage=memory", "--header-insertion=iwyu"},
+      .resolve_executable = [settings]() { return settings->GetString("language.cpp.clangdPath", ""); },
+      .resolve_arguments =
+          [](const ide::sdk::LanguageWorkspaceEnv& env) {
+            std::vector<std::string> args = {
+                "--background-index",
+                "--pch-storage=memory",
+                "--header-insertion=iwyu",
+            };
+            if (env.compile_commands_dir && !env.compile_commands_dir->empty()) {
+              args.push_back("--compile-commands-dir=" + *env.compile_commands_dir);
+            }
+            return args;
+          },
+      .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      .log_callback =
+          [wb](std::string_view line, bool is_err) { wb->AppendOutput("clangd", std::string(line), is_err); },
+  });
+  languages->RegisterProvider(
+      ide::sdk::LanguageDescriptor{
+          .provider_id = "nib.lsp.clangd",
+          .display_name = "clangd",
+          .language_ids = {"c", "cpp", "objc"},
+          .role = ide::sdk::ProviderRole::Primary,
+          .priority = 50,
+          .capabilities = kCppCaps,
+          .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      },
+      clangd_adapter,
+      {},
+      [clangd_adapter]() { return clangd_adapter->IsAvailable(); }
+  );
+
+  std::weak_ptr<NibCppLanguageBridge> weak_bridge = bridge;
+  std::weak_ptr<ide::LanguageManager> weak_langs = languages;
+  std::weak_ptr<ide::SettingsRegistry> weak_settings = settings;
+
+  bridge->settings_sub = settings->Subscribe(
+      "language.cpp.",
+      [weak_bridge, weak_langs, weak_settings](const std::string& id, const ide::SettingValue&) {
+        auto b = weak_bridge.lock();
+        auto langs = weak_langs.lock();
+        auto s = weak_settings.lock();
+        if (!b || !langs || !s || b->syncing.exchange(true)) {
+          return;
+        }
+        struct ResetGuard {
+          std::atomic<bool>& flag;
+          ~ResetGuard() { flag.store(false); }
+        } guard{b->syncing};
+
+        if (id == "language.cpp.clicePath" || id == "language.cpp.clangdPath") {
+          langs->RefreshAvailability();
+        }
+        if (id == "language.cpp.server" || id == "language.cpp.clicePath" || id == "language.cpp.clangdPath") {
+          const std::string selected = s->GetString("language.cpp.server", "auto");
+          langs->SetPrimaryOverride("c", selected);
+          langs->SetPrimaryOverride("cpp", selected);
+          langs->SetPrimaryOverride("objc", selected);
+        }
+      }
+  );
+
+  bridge->override_unsub = languages->SubscribePrimaryOverrideChanged(
+      [weak_bridge, weak_langs, weak_settings](std::string_view lang_id, std::string_view override_val) {
+        if (lang_id != "c" && lang_id != "cpp" && lang_id != "objc") {
+          return;
+        }
+        auto b = weak_bridge.lock();
+        auto langs = weak_langs.lock();
+        auto s = weak_settings.lock();
+        if (!b || !langs || !s || b->syncing.exchange(true)) {
+          return;
+        }
+        struct ResetGuard {
+          std::atomic<bool>& flag;
+          ~ResetGuard() { flag.store(false); }
+        } guard{b->syncing};
+
+        const std::string ov(override_val);
+        for (const char* peer : {"c", "cpp", "objc"}) {
+          if (lang_id != peer) {
+            langs->SetPrimaryOverride(peer, ov);
+          }
+        }
+        (void)s->Set("language.cpp.server", ov);
+      }
+  );
+}
 
 /// Loads Nib's bundled SweetLine syntax grammars from HuxerUI app resources and registers them
 /// strictly through Lib-IDE's public SyntaxRegistry API (`<huxerui/ide.h>`).
@@ -67,6 +268,7 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
 void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
+  RegisterNibLanguageServers(runtime);
 
   // Register Nib's built-in ProjectSystems strictly through Lib-IDE's public ProjectManager API.
   const std::weak_ptr<ide::ProjectManager> projects = runtime.Projects();
