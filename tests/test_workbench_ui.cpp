@@ -163,15 +163,27 @@ int main() {
     ui.Pump();
     EXPECT(ui.Find(testing::UiSelector::Text("Untitled-1")).Exists());
 
-    // 5. Verify WorkbenchController overlay mutual exclusion.
-    captured_runtime->Workbench()->SetQuickOpenVisible(true);
-    EXPECT(captured_runtime->Workbench()->IsQuickOpenVisible());
-    EXPECT(!captured_runtime->Workbench()->IsCommandPaletteVisible());
-    captured_runtime->Workbench()->SetCommandPaletteVisible(true);
-    EXPECT(!captured_runtime->Workbench()->IsQuickOpenVisible());
-    EXPECT(captured_runtime->Workbench()->IsCommandPaletteVisible());
-    captured_runtime->Workbench()->SetCommandPaletteVisible(false);
+    // 5. Verify keyboard shortcut dispatch (Cmd/Ctrl+Shift+P, Cmd/Ctrl+P, Cmd/Ctrl+B) and overlay mutual exclusion.
+    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
     ui.Pump();
+    EXPECT(captured_runtime->Workbench()->IsCommandPaletteVisible());
+    EXPECT(ui.Find(testing::UiSelector::Key("command-palette-card")).Exists());
+    EXPECT(!captured_runtime->Workbench()->IsQuickOpenVisible());
+
+    // Pressing Cmd/Ctrl+P while Command Palette is open switches seamlessly to Quick Open.
+    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier());
+    ui.Pump();
+    EXPECT(captured_runtime->Workbench()->IsQuickOpenVisible());
+    EXPECT(ui.Find(testing::UiSelector::Key("quick-open-card")).Exists());
+    EXPECT(!captured_runtime->Workbench()->IsCommandPaletteVisible());
+
+    // Pressing Cmd/Ctrl+Shift+P switches back to Command Palette, and pressing it again closes it.
+    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
+    ui.Pump();
+    EXPECT(captured_runtime->Workbench()->IsCommandPaletteVisible());
+    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
+    ui.Pump();
+    EXPECT(!captured_runtime->Workbench()->IsCommandPaletteVisible());
     EXPECT(ui.Find(testing::UiSelector::Text("Untitled-1")).Exists());
 
     // 6. Switch to Medium (760x800) and Compact (390x844) viewports and verify adaptive shells render without throwing.

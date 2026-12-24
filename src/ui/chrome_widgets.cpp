@@ -2,6 +2,7 @@
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -162,26 +163,35 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
 
 [[huxerui::composable]]
 View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
-  auto exec = [runtime](std::string id) {
-    return [runtime, id = std::move(id)] { (void)runtime->Commands()->Execute(id); };
+  std::vector<KeyChord> bound_chords;
+  auto cmd_item = [runtime, &bound_chords](std::string label, std::string id) {
+    MenuItem item(std::move(label), [runtime, id] { (void)runtime->Commands()->Execute(id); });
+    if (const auto desc = runtime->Commands()->Find(id); desc && desc->default_shortcut) {
+      const KeyChord chord = *desc->default_shortcut;
+      if (std::find(bound_chords.begin(), bound_chords.end(), chord) == bound_chords.end()) {
+        bound_chords.push_back(chord);
+        item = std::move(item).Shortcut(chord.key, chord.modifiers);
+      }
+    }
+    return item;
   };
 
   std::vector<MenuItem> menus;
   menus.push_back(MenuItem(
       "File",
       std::vector<MenuEntry>{
-          MenuItem("New Untitled File", exec("ide.file.newDraft")),
-          MenuItem("Save", exec("ide.file.save")),
-          MenuItem("Save All", exec("ide.file.saveAll")),
+          cmd_item("New Untitled File", "ide.file.newDraft"),
+          cmd_item("Save", "ide.file.save"),
+          cmd_item("Save All", "ide.file.saveAll"),
           MenuSection{},
-          MenuItem("Close Tab", exec("ide.file.close")),
-          MenuItem("Reopen Closed Tab", exec("ide.file.reopenClosed")),
-          MenuItem("Close Other Tabs", exec("ide.file.closeOthers")),
-          MenuItem("Close Saved Tabs", exec("ide.file.closeSaved")),
-          MenuItem("Close All Tabs", exec("ide.file.closeAll")),
+          cmd_item("Close Tab", "ide.file.close"),
+          cmd_item("Reopen Closed Tab", "ide.file.reopenClosed"),
+          cmd_item("Close Other Tabs", "ide.file.closeOthers"),
+          cmd_item("Close Saved Tabs", "ide.file.closeSaved"),
+          cmd_item("Close All Tabs", "ide.file.closeAll"),
           MenuSection{},
-          MenuItem("Quick Open...", exec("ide.quickOpen")),
-          MenuItem("Settings...", exec("ide.view.settings")),
+          cmd_item("Quick Open...", "ide.quickOpen"),
+          cmd_item("Settings...", "ide.view.settings"),
       }
   ));
   menus.push_back(MenuItem(
@@ -190,37 +200,37 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
           MenuItem("Undo", [runtime] { (void)runtime->UndoActiveEditor(); }),
           MenuItem("Redo", [runtime] { (void)runtime->RedoActiveEditor(); }),
           MenuSection{},
-          MenuItem("Find in File...", exec("ide.edit.find")),
-          MenuItem("Find and Replace...", exec("ide.edit.replace")),
-          MenuItem("Find in Files", exec("ide.search.findInFiles")),
+          cmd_item("Find in File...", "ide.edit.find"),
+          cmd_item("Find and Replace...", "ide.edit.replace"),
+          cmd_item("Find in Files", "ide.search.findInFiles"),
           MenuSection{},
-          MenuItem("Go to Line...", exec("ide.edit.gotoLine")),
+          cmd_item("Go to Line...", "ide.edit.gotoLine"),
       }
   ));
   menus.push_back(MenuItem(
       "View",
       std::vector<MenuEntry>{
-          MenuItem("Command Palette...", exec("ide.commandPalette")),
+          cmd_item("Command Palette...", "ide.commandPalette"),
           MenuSection{},
-          MenuItem("Explorer", exec("ide.explorer.focus")),
-          MenuItem("Search", exec("ide.search.findInFiles")),
-          MenuItem("Source Control", exec("ide.git.focus")),
-          MenuItem("Terminal", exec("ide.terminal.toggle")),
-          MenuItem("Output", exec("ide.output.toggle")),
+          cmd_item("Explorer", "ide.explorer.focus"),
+          cmd_item("Search", "ide.search.findInFiles"),
+          cmd_item("Source Control", "ide.git.focus"),
+          cmd_item("Terminal", "ide.terminal.toggle"),
+          cmd_item("Output", "ide.output.toggle"),
           MenuSection{},
-          MenuItem("Zoom In", exec("ide.view.zoomIn")),
-          MenuItem("Zoom Out", exec("ide.view.zoomOut")),
-          MenuItem("Reset Font Size", exec("ide.view.zoomReset")),
+          cmd_item("Zoom In", "ide.view.zoomIn"),
+          cmd_item("Zoom Out", "ide.view.zoomOut"),
+          cmd_item("Reset Font Size", "ide.view.zoomReset"),
           MenuSection{},
-          MenuItem("Toggle Word Wrap", exec("ide.view.toggleWordWrap")),
-          MenuItem("Toggle Whitespace", exec("ide.view.toggleWhitespace")),
-          MenuItem("Toggle Line Numbers", exec("ide.view.toggleLineNumbers")),
+          cmd_item("Toggle Word Wrap", "ide.view.toggleWordWrap"),
+          cmd_item("Toggle Whitespace", "ide.view.toggleWhitespace"),
+          cmd_item("Toggle Line Numbers", "ide.view.toggleLineNumbers"),
           MenuSection{},
-          MenuItem("Toggle Left Sidebar", exec("ide.view.toggleLeftZone")),
-          MenuItem("Toggle Right Sidebar", exec("ide.view.toggleRightZone")),
-          MenuItem("Toggle Bottom Panel", exec("ide.view.toggleBottomZone")),
+          cmd_item("Toggle Left Sidebar", "ide.view.toggleLeftZone"),
+          cmd_item("Toggle Right Sidebar", "ide.view.toggleRightZone"),
+          cmd_item("Toggle Bottom Panel", "ide.view.toggleBottomZone"),
           MenuSection{},
-          MenuItem("Toggle Light / Dark Theme", exec("ide.view.toggleTheme")),
+          cmd_item("Toggle Light / Dark Theme", "ide.view.toggleTheme"),
       }
   ));
 

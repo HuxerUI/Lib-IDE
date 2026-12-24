@@ -167,6 +167,8 @@ public:
   CommandContext ContextSnapshot() const;
 
   /// @brief Binds all currently registered shortcut chords to a HuxerUI window via `WindowHandle::OnShortcut()`.
+  /// @note Must be invoked from an active composition (`[[huxerui::composable]]`) targeting `window`.
+  ///       `IdeWorkbench()` dispatches `CommandRegistry` shortcuts automatically without requiring this call.
   /// @param window Target host window handle.
   void BindShortcutsToWindow(const WindowHandle& window) const;
 

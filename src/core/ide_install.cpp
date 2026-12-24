@@ -1510,13 +1510,10 @@ ApplicationHook Install(IdeOptions options) {
 }
 
 WindowHook InstallWindow() {
-  return [](WindowContext&) {
-    try {
-      auto runtime = UseService<IdeRuntime>();
-      runtime->Commands()->BindShortcutsToWindow(UseWindow());
-    } catch (...) {
-    }
-  };
+  // Workbench keyboard shortcuts are dispatched dynamically inside IdeWorkbench() via
+  // root ViewEvents::KeyIntercept and native DesktopMenuBar shortcuts; keep this hook
+  // as a forward-compatible window attachment point.
+  return [](WindowContext&) {};
 }
 
 } // namespace huxerui::ide

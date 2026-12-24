@@ -2527,7 +2527,13 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
     QuickOpenOverlay(runtime),
     CommandPaletteOverlay(runtime),
     GotoLineOverlay(runtime),
-  }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch));
+  }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
+      .On<ViewEvents::KeyIntercept>([runtime](const KeyEvent& ev) {
+        if (ev.type != KeyEventType::Down || ev.repeat) {
+          return false;
+        }
+        return runtime->Commands()->DispatchShortcut(ev.key, ev.modifiers);
+      });
 }
 
 } // namespace
