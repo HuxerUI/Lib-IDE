@@ -25,6 +25,7 @@
 #include <huxerui/ide/command.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
+#include <huxerui/ide/project.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
 #include <huxerui/ide/theme.h>
@@ -198,6 +199,10 @@ public:
   /// @brief Returns the multi-design-system theme registry driving dynamic theme selection.
   /// @return Non-null shared pointer to `IdeThemeRegistry`.
   std::shared_ptr<IdeThemeRegistry> Themes() const noexcept;
+
+  /// @brief Returns the project system manager coordinating multi-project sync, build, run, and devices.
+  /// @return Non-null shared pointer to `ProjectManager`.
+  std::shared_ptr<ProjectManager> Projects() const noexcept;
 
   // -- High-Level Workspace, Document & Editor Actions ---------------------
 

@@ -100,7 +100,7 @@ View BinaryDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequ
 }
 
 [[huxerui::composable]]
-View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequest session_val) {
+View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string session_uri, DiffSessionRequest session_val) {
   const ThemeSpec& theme = UseTheme();
   const auto* session = &session_val;
 
@@ -151,6 +151,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionReques
   auto active_hunk = UseState<std::optional<std::size_t>>(std::nullopt);
   auto added_lines = UseState<std::size_t>(0);
   auto deleted_lines = UseState<std::size_t>(0);
+  const auto initial_jump_done = UseState(std::make_shared<bool>(false)).Get();
 
   auto build_diff_settings = [](bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline,
                                 bool is_sync, ce::DiffWhitespaceMode whitespace, bool show_hunk_actions) {
@@ -228,6 +229,55 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionReques
   } else {
     hunk_text = "No changes";
   }
+
+  auto sync_hunk_cursor = [runtime, diff_ctrl, session_uri](std::optional<std::size_t> hunk_index) {
+    if (!hunk_index.has_value()) {
+      return;
+    }
+    const auto res = diff_ctrl.GetDiffResult();
+    if (!res || *hunk_index >= res->hunks.size()) {
+      return;
+    }
+    const auto& hunk = res->hunks[*hunk_index];
+    std::size_t target_line = hunk.modified_range.start_line;
+    if (const auto mod_doc = diff_ctrl.GetModifiedDocument(); mod_doc.has_value()) {
+      const std::size_t total = mod_doc->GetLineCount();
+      target_line = total > 0 ? std::min(target_line, total - 1) : 0;
+    }
+    float scroll_y = 0.0F;
+    if (const auto metrics = diff_ctrl.GetModifiedEditor().GetScrollMetrics(); metrics.has_value()) {
+      scroll_y = static_cast<float>(metrics->scroll_y);
+    }
+    runtime->Documents()->UpdateCursorState(
+        session_uri, TextPosition{static_cast<std::uint32_t>(target_line), 0U}, scroll_y);
+  };
+
+  // Scroll once to the first changed hunk when a Diff session finishes initial load and layout.
+  auto schedule_initial_jump = [diff_ctrl, initial_jump_done, tasks, sync_hunk_cursor] {
+    auto attempt = std::make_shared<std::function<void(int)>>();
+    *attempt = [diff_ctrl, initial_jump_done, tasks, sync_hunk_cursor, attempt](int retries_left) {
+      if (*initial_jump_done) {
+        return;
+      }
+      const auto res = diff_ctrl.GetDiffResult();
+      if (!res) {
+        return;
+      }
+      if (res->hunks.empty()) {
+        *initial_jump_done = true;
+        return;
+      }
+      const auto metrics = diff_ctrl.GetModifiedEditor().GetScrollMetrics();
+      if ((!metrics || metrics->viewport_size.height <= 1.0F) && retries_left > 0) {
+        tasks.Post([attempt, retries_left] { (*attempt)(retries_left - 1); });
+        return;
+      }
+      *initial_jump_done = true;
+      (void)diff_ctrl.GoToHunk(0U);
+      sync_hunk_cursor(0U);
+    };
+    (*attempt)(4);
+  };
 
   return Column {
     Row {
@@ -424,6 +474,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionReques
     Divider(),
     ce::DiffEditor(diff_ctrl, std::move(opts))
         .With(Grow())
+        .On<ce::DiffEvents::Ready>(schedule_initial_jump)
         .On<ce::DiffEvents::DiffUpdated>(
             [hunk_count, active_hunk, added_lines, deleted_lines](const ce::DiffUpdatedEvent& ev) {
               hunk_count = ev.result.stats.hunk_count;
@@ -431,8 +482,9 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionReques
               added_lines = ev.result.stats.added_lines + ev.result.stats.modified_lines;
               deleted_lines = ev.result.stats.deleted_lines + ev.result.stats.modified_lines;
             })
-        .On<ce::DiffEvents::ActiveHunkChanged>([active_hunk](const ce::ActiveHunkChangedEvent& ev) {
+        .On<ce::DiffEvents::ActiveHunkChanged>([active_hunk, sync_hunk_cursor](const ce::ActiveHunkChangedEvent& ev) {
           active_hunk = ev.hunk_index;
+          sync_hunk_cursor(ev.hunk_index);
         }),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
 #else
@@ -462,7 +514,7 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   if (detail::IsBinaryContent(session->original_text) || detail::IsBinaryContent(session->modified_text)) {
     return BinaryDiffDocumentView(std::move(runtime), *session);
   }
-  return TextDiffDocumentView(std::move(runtime), *session);
+  return TextDiffDocumentView(std::move(runtime), std::move(uri), *session);
 }
 
 } // namespace huxerui::ide::ui

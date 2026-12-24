@@ -453,6 +453,28 @@ struct ProjectTask {
   bool operator==(const ProjectTask&) const = default;
 };
 
+/// @brief Structured compiler, build-tool, or runtime diagnostic emitted by a `ProjectSystem`.
+///
+/// Preferred over host-side log scraping for project systems and plugins that already produce
+/// structured diagnostics (such as Gradle Problems API, Maven/javac/kotlinc parsers, or resolved
+/// stack frames whose source files require module-root lookup).
+struct BuildDiagnostic {
+  /// Canonical `VirtualFile` URI of the referenced source file (empty when unlocated).
+  std::string uri;
+  /// Zero-based logical line index.
+  std::uint32_t line = 0;
+  /// Zero-based UTF-16 column index.
+  std::uint32_t column = 0;
+  /// Diagnostic severity (`Error`, `Warning`, `Information`, or `Hint`).
+  DiagnosticSeverity severity = DiagnosticSeverity::Error;
+  /// Human-readable diagnostic message displayed in the Build/Run console.
+  std::string message;
+  /// Optional concise location label (defaults to `<filename>:<line+1>:<column+1>` when empty).
+  std::string display_location;
+
+  bool operator==(const BuildDiagnostic&) const = default;
+};
+
 /// @brief Launchable run or debug configuration synthesized by a `ProjectSystem`.
 struct RunConfig {
   /// Stable configuration identifier.
@@ -463,6 +485,8 @@ struct RunConfig {
   std::string module_id;
   /// Optional `ProjectTask::id` executed before launching.
   std::string build_task_id;
+  /// Configuration kind (`"app"`, `"test"`, `"service"`, or empty for default runnable).
+  std::string kind;
   /// `true` when this configuration can produce a `DapLaunchSpec` via `PrepareDebugAsync()`.
   bool supports_debug = false;
 

@@ -33,6 +33,7 @@
 #include <huxerui/ide/contracts.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
+#include <huxerui/ide/project.h>
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>

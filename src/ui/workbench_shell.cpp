@@ -263,7 +263,7 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
-  const auto menu = UseMenu();
+  const auto popup = UsePopup();
   const auto anchor = UseViewHandle();
   auto tasks = UseTaskScope();
 
@@ -300,36 +300,25 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
       ui::ResolveIdeIcon("git_branch", 12.0F),
       theme.colors.on_surface_variant,
       busy ? "Scanning Git status..." : "Switch Git Branch",
-      [runtime, menu, anchor, tasks] {
-        tasks.Launch([runtime, menu, anchor, tasks]() -> Task<void> {
+      [runtime, popup, anchor, tasks] {
+        tasks.Launch([runtime, popup, anchor]() -> Task<void> {
           auto res = co_await runtime->Git()->ListBranchesAsync();
-          std::vector<MenuEntry> entries;
-          if (res.Succeeded() && !res->empty()) {
-            for (const auto& b : res.Value()) {
-              if (b.is_remote) {
-                continue;
-              }
-              const std::string name = b.name;
-              entries.push_back(ui::MakeIdeMenuItem("git_branch", name,
-                                                    [runtime, tasks, name] {
-                                                      tasks.Launch([runtime, name]() -> Task<void> {
-                                                        auto sw = co_await runtime->Git()->SwitchBranchAsync(name);
-                                                        if (sw.Succeeded()) {
-                                                          runtime->Workbench()->SetStatusMessage("Switched to " + name);
-                                                        } else {
-                                                          runtime->Workbench()->SetStatusMessage(sw.Error().message, true);
-                                                        }
-                                                      });
-                                                    },
-                                                    !b.is_current)
-                                    .Checked(b.is_current));
-            }
-            entries.push_back(MenuSection{});
+          std::vector<GitBranchInfo> branches;
+          if (res.Succeeded()) {
+            branches = std::move(res.Value());
           }
-          entries.push_back(ui::MakeIdeMenuItem("git", "Open Source Control",
-                                                [runtime] { runtime->Workbench()->ShowPanel("ide.git", false); }));
-          menu.Show(anchor, std::move(entries),
-                    MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::Start}});
+          ui::ShowGitBranchPickerPopup(
+              popup,
+              anchor,
+              runtime,
+              std::move(branches),
+              AnchorPlacement{AnchorSide::Above, AnchorAlignment::Start},
+              ui::PickerFooterAction{
+                  .icon_id = "git",
+                  .label = "Open Source Control",
+                  .on_click = [runtime] { runtime->Workbench()->ShowPanel("ide.git", false); },
+              }
+          );
         });
       },
       false,
@@ -471,6 +460,59 @@ View StatusMessageLeaf(State<std::string> message_state, State<bool> is_error_st
 }
 
 [[huxerui::composable]]
+View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
+  const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
+  if (snap.projects.empty()) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const bool busy = (snap.state == ProjectRunState::Probing || snap.state == ProjectRunState::Syncing ||
+                     snap.state == ProjectRunState::Building || snap.state == ProjectRunState::Running);
+  const bool stale = !snap.stale_project_keys.empty();
+
+  std::string label = "Project";
+  for (std::size_t i = 0; i < snap.projects.size() && i < snap.project_keys.size(); ++i) {
+    if (snap.project_keys[i] == snap.active_project_key) {
+      label = snap.projects[i].name;
+      if (!snap.active_variant_id.empty()) {
+        for (const auto& v : snap.projects[i].variants) {
+          if (v.id == snap.active_variant_id) {
+            label += " · " + v.name;
+            break;
+          }
+        }
+      }
+      break;
+    }
+  }
+  if (busy) {
+    label += snap.state == ProjectRunState::Running
+                 ? " · Running"
+                 : (snap.state == ProjectRunState::Building ? " · Building" : " · Syncing");
+  } else if (stale) {
+    label += " · Sync";
+  }
+
+  const auto icon = ui::ResolveIdeIcon(busy ? "refresh" : "layers", 12.0F);
+  const Color fg = (busy || stale) ? theme.colors.primary : theme.colors.on_surface_variant;
+  return StatusActionItem(
+      std::move(label),
+      icon,
+      fg,
+      stale ? "Build files changed — Click to Sync Projects" : "Show Build & Run Output",
+      [runtime, stale] {
+        if (stale) {
+          (void)runtime->Commands()->Execute("ide.project.sync");
+        } else {
+          runtime->Workbench()->ShowPanel("ide.build", false);
+        }
+      },
+      busy || stale
+  ).Key("status-project-badge");
+}
+
+[[huxerui::composable]]
 View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -483,6 +525,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   View bar = Row {
     StatusWorkspaceBadge(runtime, runtime->Workspace()->ObservableSnapshot()),
     StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
+    compact ? View{} : StatusProjectBadge(runtime),
     StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
     StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
     !compact && custom_zoom
@@ -1999,6 +2042,8 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
   const float pill_h = is_m3 ? 28.0F : (is_flat ? 24.0F : 26.0F);
   const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 8.0F);
 
+  const bool has_projects = (ws.mode == WorkspaceMode::L2_Projects);
+  const float pill_w = has_projects ? 240.0F : 360.0F;
   View pill = Row {
     search_icon
         ? View(Image(*search_icon).Tint(pal.muted_text).With(Frame{.width = 13.0F, .height = 13.0F}))
@@ -2015,7 +2060,7 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
               Background{pal.hover_bg},
               CornerRadius(is_m3 ? 8.0F : 4.0F)),
   }.With(
-      Frame{.width = 360.0F, .height = pill_h, .max_width = 440.0F},
+      Frame{.width = pill_w, .height = pill_h, .max_width = 440.0F},
       Padding(EdgeInsets{.top = 0.0F, .right = is_m3 ? 10.0F : 6.0F, .bottom = 0.0F, .left = is_m3 ? 12.0F : 10.0F}),
       Spacing(7.0F),
       CrossAlign(CrossAxisAlignment::Center),
@@ -2114,6 +2159,175 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
 }
 
 [[huxerui::composable]]
+View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
+  const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
+  if (snap.projects.empty()) {
+    return View{};
+  }
+  const auto hovered = UseState(false);
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const auto popup = UsePopup();
+  const auto config_anchor = UseViewHandle();
+
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const bool is_busy = (snap.state == ProjectRunState::Probing || snap.state == ProjectRunState::Syncing ||
+                        snap.state == ProjectRunState::Building || snap.state == ProjectRunState::Running);
+  const bool is_stale = !snap.stale_project_keys.empty();
+  const bool can_spawn = runtime->Capabilities().local_process;
+
+  const ProjectSnapshot* active_proj = nullptr;
+  for (std::size_t i = 0; i < snap.projects.size() && i < snap.project_keys.size(); ++i) {
+    if (snap.project_keys[i] == snap.active_project_key) {
+      active_proj = &snap.projects[i];
+      break;
+    }
+  }
+  if (!active_proj && !snap.projects.empty()) {
+    active_proj = &snap.projects.front();
+  }
+
+  std::string active_label = active_proj ? active_proj->name : std::string("Project");
+  if (active_proj) {
+    for (const auto& rc : active_proj->run_configs) {
+      if (rc.id == snap.active_run_config_id) {
+        active_label = rc.name;
+        break;
+      }
+    }
+  }
+
+  std::string device_icon_id = "layers";
+  std::string active_device_name;
+  for (const auto& dev : snap.devices) {
+    if (dev.id == snap.active_device_id) {
+      active_device_name = dev.name;
+      if (dev.platform == "android" || dev.platform == "ios") {
+        device_icon_id = "smartphone";
+      } else if (dev.platform == "web") {
+        device_icon_id = "globe";
+      } else {
+        device_icon_id = "laptop";
+      }
+      break;
+    }
+  }
+
+  const auto lead_icon = ui::ResolveIdeIcon(device_icon_id, 13.0F);
+  const auto chev_icon = ui::ResolveIdeIcon("chevron_down", 11.5F);
+  const auto build_icon = ui::ResolveIdeIcon("build", 13.5F);
+  const auto play_icon = ui::ResolveIdeIcon("play", 13.5F);
+  const auto stop_icon = ui::ResolveIdeIcon("stop", 12.5F);
+  const auto sync_icon = ui::ResolveIdeIcon("refresh", 13.0F);
+
+  const bool lit = static_cast<bool>(hovered);
+  const Color pill_bg = is_m3
+                            ? (lit ? theme.colors.surface_container_highest : theme.colors.surface_container_high)
+                            : (lit ? pal.elevated_bg : pal.chrome_bg);
+  const float pill_h = is_m3 ? 26.0F : (is_flat ? 24.0F : 25.0F);
+  const float radius = is_m3 ? 13.0F : (is_flat ? 4.0F : 7.0F);
+
+  std::string active_variant_name;
+  if (active_proj && !snap.active_variant_id.empty()) {
+    for (const auto& v : active_proj->variants) {
+      if (v.id == snap.active_variant_id) {
+        active_variant_name = v.name;
+        break;
+      }
+    }
+  }
+
+  std::string tip = "Run Configuration: " + active_label;
+  if (!active_variant_name.empty()) {
+    tip += " · " + active_variant_name;
+  }
+  if (!active_device_name.empty()) {
+    tip += " · " + active_device_name;
+  }
+
+  View selector_pill = Row {
+    lead_icon
+        ? View(Image(*lead_icon).Tint(theme.colors.primary).With(Frame{.width = 13.0F, .height = 13.0F}))
+        : View{},
+    Text(active_label)
+        .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
+                         .foreground = theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis),
+    chev_icon
+        ? View(Image(*chev_icon).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
+        : View{},
+  }.With(
+      config_anchor,
+      Frame{.height = pill_h, .max_width = 210.0F},
+      Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+      Spacing(5.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{pill_bg},
+      Border{.color = is_m3 ? Color::Transparent() : (lit ? pal.strong_border : pal.hairline),
+             .width = is_m3 ? 0.0F : 1.0F},
+      CornerRadius(radius),
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip(std::move(tip))
+  )
+      .Key("titlebar-project-config")
+      .OnClick([runtime, popup, config_anchor] {
+        ui::ShowRunConfigPickerPopup(
+            popup,
+            config_anchor,
+            runtime,
+            AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}
+        );
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+
+  return Row {
+    std::move(selector_pill),
+    build_icon
+        ? View(IconButton(*build_icon, "Build")
+                   .With(Enabled(can_spawn && !is_busy),
+                         Tooltip(can_spawn ? ("Build Active Target (" + PrimaryShortcutHint("⇧B") + ")")
+                                           : "Local build unavailable on this platform"))
+                   .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); })
+                   .Key("titlebar-project-build"))
+        : View{},
+    is_busy
+        ? (stop_icon
+               ? View(IconButton(*stop_icon, "Stop")
+                          .With(Foreground(pal.git_deleted),
+                                Tooltip("Stop Running Process (" + PrimaryShortcutHint(".") + ")"))
+                          .OnClick([runtime] { runtime->Projects()->StopActive(); })
+                          .Key("titlebar-project-stop"))
+               : View{})
+        : (play_icon
+               ? View(IconButton(*play_icon, "Run")
+                          .With(Enabled(can_spawn),
+                                Foreground(can_spawn ? pal.git_added : pal.muted_text),
+                                Tooltip(can_spawn ? ("Run Active Configuration (" + PrimaryShortcutHint("R") + ")")
+                                                  : "Local run unavailable on this platform"))
+                          .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
+                          .Key("titlebar-project-run"))
+               : View{}),
+    sync_icon
+        ? View(IconButton(*sync_icon, "Sync Projects")
+                   .With(Enabled(!is_busy),
+                         Foreground(is_stale ? theme.colors.primary : theme.colors.on_surface_variant),
+                         Tooltip(is_stale ? "Build files changed — Click to Sync" : "Sync Projects"))
+                   .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); })
+                   .Key("titlebar-project-sync"))
+        : View{},
+  }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)).Key("titlebar-project-cluster");
+}
+
+[[huxerui::composable]]
 View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -2174,9 +2388,10 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
     CommandCenterPill(runtime),
     Spacer().With(Grow()),
     Row {
+      ProjectRunControlCluster(runtime),
       std::move(layout_cluster),
       ThemeSwitcherButton(runtime, 14.0F),
-    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(
       Frame{.height = std::max(32.0F, wb_style.title_bar_height)},
       Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),

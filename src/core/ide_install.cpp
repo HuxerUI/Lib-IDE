@@ -145,9 +145,11 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<IdeGitService> git;
   std::shared_ptr<SettingsRegistry> settings;
   std::shared_ptr<IdeThemeRegistry> themes;
+  std::shared_ptr<ProjectManager> projects;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
   DocumentEventBus::Subscription doc_bus_subscription;
+  WorkspaceService::WatchSubscription project_watch_subscription;
   SettingsRegistry::Subscription settings_subscription;
   std::function<void()> themes_unsubscribe;
   std::vector<std::string> registered_theme_commands;
@@ -309,6 +311,7 @@ IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
   impl_->settings = std::make_shared<SettingsRegistry>();
   impl_->themes = std::make_shared<IdeThemeRegistry>();
+  impl_->projects = std::make_shared<ProjectManager>(impl_->workspace);
 }
 
 IdeRuntime::~IdeRuntime() {
@@ -333,6 +336,7 @@ std::shared_ptr<SyntaxRegistry> IdeRuntime::Syntaxes() const noexcept { return i
 std::shared_ptr<IdeGitService> IdeRuntime::Git() const noexcept { return impl_->git; }
 std::shared_ptr<SettingsRegistry> IdeRuntime::Settings() const noexcept { return impl_->settings; }
 std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return impl_->themes; }
+std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return impl_->projects; }
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   if (impl_->initialized) {
@@ -351,6 +355,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   impl_->commands->SetContext("hasLocalShell", impl_->capabilities.local_shell);
   impl_->commands->SetContext("hasLocalGit", impl_->capabilities.local_git);
   impl_->commands->SetContext("hasWorkspace", false);
+  impl_->commands->SetContext("hasProjects", false);
   impl_->commands->SetContext("hasActiveDocument", !impl_->documents->ActiveUri().empty());
 
   // Apply preferred default theme ID before host modules register their themes.
@@ -778,6 +783,19 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
   });
 
+  // Watch build manifests in open workspaces so external edits flag projects as needing Sync.
+  impl_->project_watch_subscription = impl_->workspace->SubscribeFileChanges(
+      [weak_impl](const std::vector<WorkspaceFileChange>& changes) {
+        auto impl = weak_impl.lock();
+        if (!impl || !impl->projects) {
+          return;
+        }
+        for (const auto& ch : changes) {
+          impl->projects->HandleWorkspaceFileChange(ch.uri);
+        }
+      }
+  );
+
   RegisterCoreCommands();
   if (impl_->options.enable_builtin_panels) {
     ui::RegisterBuiltinM1Modules(*this);
@@ -794,6 +812,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
   impl_->app_task_scope = scope;
   impl_->workspace->BindTaskScope(scope);
+  impl_->projects->BindTaskScope(scope);
   if (impl_->state_store) {
     impl_->settings->AttachStore(impl_->state_store, scope);
     auto settings = impl_->settings;
@@ -1220,6 +1239,126 @@ void IdeRuntime::RegisterCoreCommands() {
         }
       }
   );
+
+  // -- Project System Commands (Sync / Build / Run / Stop / Devices) -------
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.project.sync",
+          .title = "Sync Projects",
+          .category = "Project",
+          .when = "hasWorkspace",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->Workbench()->ShowPanel("ide.build", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            co_await self->Projects()->SyncAllAsync();
+            const auto snap = self->Projects()->Snapshot();
+            self->Commands()->SetContext("hasProjects", !snap.projects.empty());
+            if (snap.execution.status == ProjectExecutionStatus::Failed) {
+              self->Workbench()->SetStatusMessage("Project sync failed", true);
+            } else if (!snap.projects.empty()) {
+              self->Workbench()->SetStatusMessage(
+                  "Synced " + std::to_string(snap.projects.size()) + " project(s)", false);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.project.build",
+          .title = "Build Active Target",
+          .category = "Project",
+          .when = "hasProjects",
+          .default_shortcut = KeyChord{Key::B, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (!self->Capabilities().local_process) {
+            self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+            return;
+          }
+          self->Workbench()->ShowPanel("ide.build", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Projects()->BuildActiveAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Build failed: " + res.Error().message, true);
+            } else if (res.Value() == 0) {
+              self->Workbench()->SetStatusMessage("Build succeeded", false);
+            } else {
+              self->Workbench()->SetStatusMessage(
+                  "Build failed (exit " + std::to_string(res.Value()) + ")", true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.project.run",
+          .title = "Run Active Configuration",
+          .category = "Project",
+          .when = "hasProjects",
+          .default_shortcut = KeyChord{Key::R, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (!self->Capabilities().local_process) {
+            self->Workbench()->SetStatusMessage("Local run is unavailable on this platform", true);
+            return;
+          }
+          self->Workbench()->ShowPanel("ide.build", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Projects()->RunActiveAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Run failed: " + res.Error().message, true);
+            } else if (res.Value() == 0) {
+              self->Workbench()->SetStatusMessage("Run finished (exit 0)", false);
+            } else {
+              self->Workbench()->SetStatusMessage(
+                  "Run exited with code " + std::to_string(res.Value()), true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.project.stop",
+          .title = "Stop Running Task",
+          .category = "Project",
+          .when = "hasProjects",
+          .default_shortcut = KeyChord{Key::Period, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Projects()->StopActive();
+          self->Workbench()->SetStatusMessage("Stopping active process...", false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.project.refreshDevices",
+          .title = "Refresh Target Devices",
+          .category = "Project",
+          .when = "hasProjects",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto devs = co_await self->Projects()->RefreshDevicesAsync();
+            self->Workbench()->SetStatusMessage(
+                "Detected " + std::to_string(devs.size()) + " target device(s)", false);
+          });
+        }
+      }
+  );
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
@@ -1237,12 +1376,17 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
   if (!impl_->capabilities.is_mobile) {
     impl_->workbench->ShowPanel("ide.explorer", false);
   }
+  impl_->projects->ResetForWorkspaceChange();
+  impl_->commands->SetContext("hasProjects", false);
+
   // Start Git discovery and status scan immediately before persistence or full directory indexing
   // so Source Control and the Status Bar enter their indeterminate busy state with zero gap and
   // never flash "Not a Git Repository" while a newly opened folder is still being indexed.
   if (IdeGitService::IsSupported()) {
     (void)co_await impl_->git->AttachWorkspaceAsync(folder);
   }
+  auto detected_projects = co_await impl_->projects->ProbeAndSyncWorkspaceAsync();
+  impl_->commands->SetContext("hasProjects", !detected_projects.empty());
   if (impl_->state_store) {
     (void)co_await impl_->state_store->RecordRecentAsync(RecentEntry{
         .uri = opened->active_folder_uri,
@@ -1253,7 +1397,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
     });
   }
   (void)co_await impl_->paths->IndexDirectoryAsync(folder);
-  co_return opened;
+  co_return IoResult<WorkspaceSnapshot>::Success(impl_->workspace->Snapshot());
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenLocalDirectoryAsync(std::string directory_path) {

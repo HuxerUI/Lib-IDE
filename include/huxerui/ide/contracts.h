@@ -209,6 +209,19 @@ public:
       std::shared_ptr<OutputSink> output
   ) = 0;
 
+  /// @brief Launches a synthesized run configuration (building prerequisites as needed) and streams output.
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
+  /// @param device_id Optional target `TargetDevice::id` for local, simulator, emulator, or device launch.
+  /// @param output Receiver streaming build/launch stdout, stderr, and progress updates.
+  /// @return Process exit code (`0` on normal exit).
+  virtual Task<std::int32_t> RunConfigurationAsync(
+      std::string directory_uri,
+      std::string run_config_id,
+      std::optional<std::string> device_id,
+      std::shared_ptr<OutputSink> output
+  ) = 0;
+
   /// @brief Lists target execution devices currently visible to this project system.
   /// @param directory_uri Canonical URI of the project root directory.
   /// @return Snapshot of local, simulator, emulator, or remote target devices.

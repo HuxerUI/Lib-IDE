@@ -535,6 +535,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
+  const auto popup = UsePopup();
   const auto dialog = UseDialog();
   const auto branch_anchor = UseViewHandle();
   const auto more_anchor = UseViewHandle();
@@ -1034,35 +1035,30 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand),
           Tooltip("Switch Branch")
-      ).OnClick([runtime, tasks, menu, branch_anchor, creating_branch, commits_open, load_commits] {
-        tasks.Launch([runtime, tasks, menu, branch_anchor, creating_branch, commits_open, load_commits]() -> Task<void> {
+      ).OnClick([runtime, tasks, popup, branch_anchor, creating_branch, commits_open, load_commits] {
+        tasks.Launch([runtime, popup, branch_anchor, creating_branch, commits_open, load_commits]() -> Task<void> {
           auto res = co_await runtime->Git()->ListBranchesAsync();
-          std::vector<MenuEntry> entries;
+          std::vector<GitBranchInfo> branches;
           if (res.Succeeded()) {
-            for (const auto& b : res.Value()) {
-              if (b.is_remote) continue;
-              const std::string name = b.name;
-              entries.push_back(MakeIdeMenuItem("git_branch", name,
-                                                [runtime, tasks, name, commits_open, load_commits] {
-                                                  tasks.Launch([runtime, name, commits_open, load_commits]() -> Task<void> {
-                                                    auto sw = co_await runtime->Git()->SwitchBranchAsync(name);
-                                                    if (sw.Succeeded()) {
-                                                      runtime->Workbench()->SetStatusMessage("Switched to " + name);
-                                                      if (static_cast<bool>(commits_open)) load_commits();
-                                                    } else {
-                                                      runtime->Workbench()->SetStatusMessage(sw.Error().message, true);
-                                                    }
-                                                  });
-                                                },
-                                                !b.is_current)
-                                    .Checked(b.is_current));
-            }
-            entries.push_back(MenuSection{});
+            branches = std::move(res.Value());
           }
-          entries.push_back(MakeIdeMenuItem("plus", "Create New Branch...", [creating_branch] {
-            creating_branch = true;
-          }));
-          menu.Show(branch_anchor, std::move(entries));
+          ShowGitBranchPickerPopup(
+              popup,
+              branch_anchor,
+              runtime,
+              std::move(branches),
+              AnchorPlacement{AnchorSide::Below, AnchorAlignment::Start},
+              PickerFooterAction{
+                  .icon_id = "plus",
+                  .label = "Create New Branch...",
+                  .on_click = [creating_branch] { creating_branch = true; },
+              },
+              [commits_open, load_commits](const std::string&) {
+                if (static_cast<bool>(commits_open)) {
+                  load_commits();
+                }
+              }
+          );
         });
       }),
       Spacer().With(Grow()),

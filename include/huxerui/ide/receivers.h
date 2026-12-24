@@ -65,6 +65,16 @@ public:
   /// @param progress Current progress snapshot.
   /// @return Task completing once the progress update is recorded.
   virtual Task<void> OnProgressAsync(ProgressUpdate progress) = 0;
+
+  /// @brief Reports a structured compiler, build-tool, or runtime diagnostic directly from the project system.
+  ///
+  /// Allows in-process and out-of-process `ProjectSystem` plugins to deliver exact clickable source
+  /// locations (such as Gradle Problems API entries or resolved stack traces) without relying on
+  /// host-side regex log parsing.
+  ///
+  /// @param diagnostic Structured diagnostic entry with severity, message, and optional source location.
+  /// @return Task completing once the diagnostic has been recorded by the host.
+  virtual Task<void> OnDiagnosticAsync(BuildDiagnostic diagnostic) = 0;
 };
 
 /// @brief Host-implemented receiver granted to a `ProjectSystem` headless subscription.

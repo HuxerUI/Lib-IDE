@@ -4,6 +4,9 @@
 #include <app_resources.h>
 #include "nib_icon.h"
 #include "nib_themes.h"
+#include "projects/cmake_project_system.h"
+#include "projects/huxerui_project_system.h"
+#include "projects/makefile_project_system.h"
 
 #include <utility>
 
@@ -64,6 +67,39 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
 void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
+
+  // Register Nib's built-in ProjectSystems strictly through Lib-IDE's public ProjectManager API.
+  const std::weak_ptr<ide::ProjectManager> projects = runtime.Projects();
+  runtime.Projects()->RegisterSystem(
+      ide::ProjectSystemDescriptor{
+          .system_id = "huxerui",
+          .display_name = "HuxerUI",
+          .icon_id = "layers",
+          .priority = 95,
+          .manifest_patterns = {"HuxerUIProject.cmake"},
+      },
+      std::make_shared<nib::projects::HuxerUIProjectSystem>(projects)
+  );
+  runtime.Projects()->RegisterSystem(
+      ide::ProjectSystemDescriptor{
+          .system_id = "cmake",
+          .display_name = "CMake",
+          .icon_id = "build",
+          .priority = 85,
+          .manifest_patterns = {"CMakeLists.txt", "CMakePresets.json", "CMakeUserPresets.json", "*.cmake"},
+      },
+      std::make_shared<nib::projects::CMakeProjectSystem>(projects)
+  );
+  runtime.Projects()->RegisterSystem(
+      ide::ProjectSystemDescriptor{
+          .system_id = "makefile",
+          .display_name = "Makefile",
+          .icon_id = "wrench",
+          .priority = 50,
+          .manifest_patterns = {"Makefile", "GNUmakefile", "makefile", "*.mk"},
+      },
+      std::make_shared<nib::projects::MakefileProjectSystem>(projects)
+  );
 
   runtime.Commands()->RegisterCommand(
       ide::CommandDescriptor{

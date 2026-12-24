@@ -301,6 +301,20 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "zoom_out") return ic::ToVectorAsset(ic::zoom_out, opts);
   if (icon_id == "whitespace") return ic::ToVectorAsset(ic::pilcrow, opts);
   if (icon_id == "sparkles") return ic::ToVectorAsset(ic::sparkles, opts);
+  if (icon_id == "play" || icon_id == "run") return ic::ToVectorAsset(ic::play, opts);
+  if (icon_id == "stop") return ic::ToVectorAsset(ic::square, opts);
+  if (icon_id == "build" || icon_id == "hammer") return ic::ToVectorAsset(ic::hammer, opts);
+  if (icon_id == "wrench") return ic::ToVectorAsset(ic::wrench, opts);
+  if (icon_id == "layers" || icon_id == "project") return ic::ToVectorAsset(ic::layers, opts);
+  if (icon_id == "package") return ic::ToVectorAsset(ic::package, opts);
+  if (icon_id == "cpu") return ic::ToVectorAsset(ic::cpu, opts);
+  if (icon_id == "smartphone") return ic::ToVectorAsset(ic::smartphone, opts);
+  if (icon_id == "monitor") return ic::ToVectorAsset(ic::monitor, opts);
+  if (icon_id == "laptop") return ic::ToVectorAsset(ic::laptop, opts);
+  if (icon_id == "globe") return ic::ToVectorAsset(ic::globe, opts);
+  if (icon_id == "circle_check") return ic::ToVectorAsset(ic::circle_check, opts);
+  if (icon_id == "warning") return ic::ToVectorAsset(ic::triangle_exclamation_point, opts);
+  if (icon_id == "info") return ic::ToVectorAsset(ic::info, opts);
   return std::nullopt;
 #else
   (void)icon_id;

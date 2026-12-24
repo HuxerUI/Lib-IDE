@@ -457,21 +457,41 @@ int main() {
     ui.Pump();
   }
 
-  // 6. Open a Diff view -> default Align is ON, renders pure icon mode/align/collapse toolbar cleanly.
+  // Open a Diff view -> default Align is ON, renders pure icon mode/align/collapse toolbar cleanly,
+  // and automatically scrolls to reveal the first changed hunk far down the file.
   EXPECT(runtime->Workbench()->IsDiffAlignedByDefault());
+  std::string orig_long;
+  std::string mod_long;
+  for (int i = 0; i < 150; ++i) {
+    if (i == 119) {
+      orig_long += "int value_120 = 1;\n";
+      mod_long += "int value_120 = 42;\n";
+    } else if (i == 139) {
+      orig_long += "int value_140 = 1;\n";
+      mod_long += "int value_140 = 99;\n";
+    } else {
+      const std::string ln = "int line_" + std::to_string(i + 1) + " = " + std::to_string(i) + ";\n";
+      orig_long += ln;
+      mod_long += ln;
+    }
+  }
   const std::string diff_uri = runtime->OpenDiffView(DiffSessionRequest{
       .uri = "diff://test/main.cpp",
       .title = "main.cpp (Diff)",
       .language_id = "cpp",
-      .original_text = "int x = 1;\n",
-      .modified_text = "int x = 2;\n",
+      .original_text = orig_long,
+      .modified_text = mod_long,
   });
   EXPECT(!diff_uri.empty());
-  ui.Pump();
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto d = runtime->Documents()->Find(diff_uri);
+    return d != nullptr && d->cursor.line == 119U && d->scroll_y > 100.0F;
+  }));
   EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-unified")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("diff-toggle-align")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("diff-toggle-collapse")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("1 / 2")).Exists());
 
   // 7. Regression: closing the Diff tab automatically evicts its DiffSessionRequest on DidClose.
   EXPECT(runtime->Documents()->Close(diff_uri));

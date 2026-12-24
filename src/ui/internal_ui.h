@@ -3,11 +3,13 @@
 /// @file
 /// @brief Internal UI component declarations for panel docking hosts, built-in editors, views, panels, and chrome.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <huxerui/ide/app.h>
+#include <huxerui/presentation.h>
 #include <huxerui/view.h>
 
 namespace huxerui::ide::ui {
@@ -77,9 +79,35 @@ View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime);
 View SearchPanelView(std::shared_ptr<IdeRuntime> runtime);
 View GitPanelView(std::shared_ptr<IdeRuntime> runtime);
 View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime);
+View BuildPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);
 View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+
+// -- Searchable Scrollable Picker Popovers ---------------------------------
+
+/// Footer action displayed at the bottom of `ShowGitBranchPickerPopup`.
+struct PickerFooterAction {
+  std::string icon_id;
+  std::string label;
+  std::function<void()> on_click;
+};
+
+/// Shows the anchored three-section Run Configuration popover (Targets/Tasks tabs,
+/// threshold-gated search, height-capped scrollable VirtualList, and pinned Variant/Device/Sync footer).
+void ShowRunConfigPickerPopup(const PopupHandle& popup,
+                              const ViewHandle& anchor,
+                              std::shared_ptr<IdeRuntime> runtime,
+                              AnchorPlacement placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End});
+
+/// Shows the anchored searchable, height-capped scrollable Git branch picker popover.
+void ShowGitBranchPickerPopup(const PopupHandle& popup,
+                              const ViewHandle& anchor,
+                              std::shared_ptr<IdeRuntime> runtime,
+                              std::vector<GitBranchInfo> branches,
+                              AnchorPlacement placement,
+                              PickerFooterAction footer_action,
+                              std::function<void(const std::string&)> on_switched = {});
 
 } // namespace huxerui::ide::ui

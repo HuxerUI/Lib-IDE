@@ -216,6 +216,7 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
           cmd_item("Search", "ide.search.findInFiles"),
           cmd_item("Source Control", "ide.git.focus"),
           cmd_item("Terminal", "ide.terminal.toggle"),
+          cmd_item("Build & Run", "ide.build.toggle"),
           cmd_item("Output", "ide.output.toggle"),
           MenuSection{},
           cmd_item("Zoom In", "ide.view.zoomIn"),
@@ -231,6 +232,17 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
           cmd_item("Toggle Bottom Panel", "ide.view.toggleBottomZone"),
           MenuSection{},
           cmd_item("Toggle Light / Dark Theme", "ide.view.toggleTheme"),
+      }
+  ));
+  menus.push_back(MenuItem(
+      "Run",
+      std::vector<MenuEntry>{
+          cmd_item("Build Active Target", "ide.project.build"),
+          cmd_item("Run Active Configuration", "ide.project.run"),
+          cmd_item("Stop Running Task", "ide.project.stop"),
+          MenuSection{},
+          cmd_item("Sync Projects", "ide.project.sync"),
+          cmd_item("Refresh Target Devices", "ide.project.refreshDevices"),
       }
   ));
 
@@ -318,6 +330,75 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
   );
 }
 
+namespace {
+
+struct OutputFollowTracker final {
+  std::size_t last_row_count = 0;
+  std::uint64_t last_entry_id = 0;
+  float last_observed_offset = 0.0F;
+  bool paused_by_user_scroll = false;
+  bool was_follow_on = true;
+};
+
+[[huxerui::composable]]
+View OutputAutoScrollObserver(ScrollController scroll_ctrl,
+                              State<bool> auto_follow,
+                              std::shared_ptr<OutputFollowTracker> tracker,
+                              std::size_t row_count,
+                              std::uint64_t last_entry_id) {
+  const ScrollMetrics m = scroll_ctrl.Metrics();
+  const bool follow_on = static_cast<bool>(auto_follow);
+
+  Lifecycle(
+      [scroll_ctrl, tracker, auto_follow, row_count, last_entry_id, follow_on, m] {
+        if (row_count < tracker->last_row_count) {
+          tracker->last_observed_offset = 0.0F;
+        }
+        const bool content_changed = (row_count != tracker->last_row_count) || (last_entry_id != tracker->last_entry_id);
+        const bool turned_on = follow_on && !tracker->was_follow_on;
+        tracker->last_row_count = row_count;
+        tracker->last_entry_id = last_entry_id;
+        tracker->was_follow_on = follow_on;
+
+        if (row_count == 0 || !scroll_ctrl.IsConnected()) {
+          return;
+        }
+
+        const bool near_bottom = (m.maximum_offset <= 0.0F) || (m.offset >= m.maximum_offset - 4.0F);
+        if (!follow_on) {
+          tracker->last_observed_offset = m.offset;
+          if (tracker->paused_by_user_scroll && m.maximum_offset > 0.0F && near_bottom) {
+            tracker->paused_by_user_scroll = false;
+            auto_follow = true;
+          }
+          return;
+        }
+
+        if (!turned_on && m.maximum_offset > 0.0F && m.offset + 8.0F < tracker->last_observed_offset &&
+            m.offset + 24.0F < m.maximum_offset) {
+          tracker->paused_by_user_scroll = true;
+          tracker->last_observed_offset = m.offset;
+          auto_follow = false;
+          return;
+        }
+
+        tracker->last_observed_offset = near_bottom ? m.offset : std::max(tracker->last_observed_offset, m.offset);
+        if (content_changed || turned_on) {
+          (void)scroll_ctrl.ScrollToItem(row_count - 1, ScrollAlignment::End);
+        }
+      },
+      row_count,
+      last_entry_id,
+      follow_on,
+      m.offset,
+      m.maximum_offset
+  );
+
+  return View{};
+}
+
+} // namespace
+
 [[huxerui::composable]]
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
@@ -325,43 +406,47 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   auto only_errors = UseState(false);
+  auto auto_follow = UseState(true);
+  auto scroll_ctrl = UseScrollController();
+  const auto tracker = UseState(std::make_shared<OutputFollowTracker>()).Get();
 
   const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
-  std::vector<View> rows;
-  rows.reserve(logs.size());
+  auto visible = std::make_shared<std::vector<OutputLogEntry>>();
+  visible->reserve(logs.size());
   for (const auto& entry : logs) {
     if (static_cast<bool>(only_errors) && !entry.is_error) {
       continue;
     }
-    rows.push_back(
-        Row {
-          Text(entry.timestamp)
-              .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
-              .LineLimit(1),
-          Text("[" + entry.source + "]")
-              .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::Medium),
-                               .foreground = entry.is_error ? theme.colors.error : theme.colors.primary})
-              .LineLimit(1),
-          Text(entry.message)
-              .Style(TextStyle{.font = Font::Monospace(11.5F),
-                               .foreground = entry.is_error ? theme.colors.error : theme.colors.on_surface})
-              .LineLimit(1)
-              .Overflow(TextOverflow::Ellipsis)
-              .With(Grow()),
-        }.With(
-            Frame{.min_height = 20.0F},
-            Padding(EdgeInsets::Symmetric(10.0F, 1.5F)),
-            Spacing(8.0F),
-            CrossAlign(CrossAxisAlignment::Center)
-        ).Key("out-" + std::to_string(entry.id))
-    );
+    visible->push_back(entry);
   }
+
+  const std::size_t row_count = visible->size();
+  const std::uint64_t last_entry_id = visible->empty() ? 0 : visible->back().id;
+  const bool follow_on = static_cast<bool>(auto_follow);
+  const Color primary = theme.colors.primary;
+  const Color err_color = theme.colors.error;
+  const Color on_surface = theme.colors.on_surface;
 
   return Column {
     Row {
-      Text(std::to_string(rows.size()) + " event" + (rows.size() == 1 ? "" : "s"))
+      Text(std::to_string(row_count) + " event" + (row_count == 1 ? "" : "s"))
           .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
           .With(Grow()),
+      IdeIconToggle(
+          "arrow_down",
+          follow_on,
+          follow_on ? "Auto-Scroll to End (On)" : "Auto-Scroll to End (Paused — Click to Resume)",
+          [auto_follow, tracker, scroll_ctrl, row_count] {
+            const bool next = !static_cast<bool>(auto_follow);
+            tracker->paused_by_user_scroll = false;
+            tracker->last_observed_offset = 0.0F;
+            auto_follow = next;
+            if (next && row_count > 0 && scroll_ctrl.IsConnected()) {
+              (void)scroll_ctrl.ScrollToItem(row_count - 1, ScrollAlignment::End);
+            }
+          },
+          13.0F
+      ).Key("output-auto-follow"),
       Chip("Errors", static_cast<bool>(only_errors))
           .OnChanged([only_errors](bool v) { only_errors = v; })
           .With(Tooltip("Show Errors Only")),
@@ -377,25 +462,49 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Background{pal.chrome_bg}
     ),
     Divider(),
-    rows.empty()
+    visible->empty()
         ? View(Column {
             Spacer(),
             Text(static_cast<bool>(only_errors) ? "No error events recorded." : "Workbench activity output will appear here.")
                 .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
             Spacer(),
           }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg}))
-        : View(ScrollView(Column(std::move(rows))
-                              .With(Padding(EdgeInsets::Symmetric(0.0F, 4.0F)),
-                                    Spacing(1.0F),
-                                    CrossAlign(CrossAxisAlignment::Stretch)))
-                   .With(Grow(), ScrollBar(), Background{pal.editor_bg})),
+        : View(VirtualList(visible->size(),
+                           [visible, muted = pal.muted_text, primary, err_color, on_surface](std::size_t index) -> View {
+                             const auto& entry = (*visible)[index];
+                             return Row {
+                               Text(entry.timestamp)
+                                   .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = muted})
+                                   .LineLimit(1),
+                               Text("[" + entry.source + "]")
+                                   .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::Medium),
+                                                    .foreground = entry.is_error ? err_color : primary})
+                                   .LineLimit(1),
+                               Text(entry.message)
+                                   .Style(TextStyle{.font = Font::Monospace(11.5F),
+                                                    .foreground = entry.is_error ? err_color : on_surface})
+                                   .LineLimit(1)
+                                   .Overflow(TextOverflow::Ellipsis)
+                                   .With(Grow()),
+                             }.With(
+                                 Frame{.height = 20.0F},
+                                 Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+                                 Spacing(8.0F),
+                                 CrossAlign(CrossAxisAlignment::Center)
+                             );
+                           })
+                   .Controller(scroll_ctrl)
+                   .ItemExtent(20.0F)
+                   .With(Grow(), ScrollBar(), Background{pal.editor_bg})
+                   .Key("output-log-list")),
+    OutputAutoScrollObserver(scroll_ctrl, auto_follow, tracker, row_count, last_entry_id),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
 }
 
 void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   std::weak_ptr<IdeRuntime> weak_rt = runtime.weak_from_this();
 
-  // 1. Explorer panel (Left, default hidden -> 0px empty/collapsed footprint until opened).
+  // Explorer panel (Left, default hidden -> 0px empty/collapsed footprint until opened).
   runtime.Panels()->RegisterPanel(
       PanelDescriptor{
           .id = "ide.explorer",
@@ -410,7 +519,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       [](const std::shared_ptr<IdeRuntime>& rt) { return ExplorerPanelView(rt); }
   );
 
-  // 2. Global Workspace Search panel.
+  // Global Workspace Search panel.
   runtime.Panels()->RegisterPanel(
       PanelDescriptor{
           .id = "ide.search",
@@ -426,7 +535,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   );
 
 #if defined(HUXERUI_IDE_HAS_GIT)
-  // 3. Git Source Control panel (native platforms with libgit2).
+  // Git Source Control panel (native platforms with libgit2).
   runtime.Panels()->RegisterPanel(
       PanelDescriptor{
           .id = "ide.git",
@@ -443,7 +552,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
 #endif
 
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
-  // 4. Embedded Terminal panel (Bottom, lazy-mounted only when opened).
+  // Embedded Terminal panel (Bottom, lazy-mounted only when opened).
   runtime.Panels()->RegisterPanel(
       PanelDescriptor{
           .id = "ide.terminal",
@@ -459,7 +568,22 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   );
 #endif
 
-  // 4b. Output activity log panel (Bottom, alongside Terminal).
+  // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.build",
+          .title = "Build",
+          .icon_id = "build",
+          .preferred_zone = PanelZone::Bottom,
+          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 240,
+          .order = 15,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return BuildPanelView(rt); }
+  );
+
+  // Output activity log panel (Bottom, alongside Terminal and Build).
   runtime.Panels()->RegisterPanel(
       PanelDescriptor{
           .id = "ide.output",
@@ -475,7 +599,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   );
 
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
-  // 5. Markdown live split preview document view provider.
+  // Markdown live split preview document view provider.
   runtime.DocumentViews()->RegisterView(
       DocumentViewDescriptor{
           .id = "ide.markdown.preview",
@@ -491,7 +615,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
 #endif
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-  // 6. Side-by-side / Unified Diff document view provider (`diff://` scheme).
+  // Side-by-side / Unified Diff document view provider (`diff://` scheme).
   runtime.DocumentViews()->RegisterView(
       DocumentViewDescriptor{
           .id = "ide.diff.viewer",
@@ -506,7 +630,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
   );
 #endif
 
-  // 7. Categorized, searchable Settings editor tab (`settings://` scheme).
+  // Categorized, searchable Settings editor tab (`settings://` scheme).
   runtime.DocumentViews()->RegisterView(
       DocumentViewDescriptor{
           .id = "ide.settings.editor",
@@ -573,6 +697,19 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       [weak_rt](std::string_view) {
         if (auto rt = weak_rt.lock()) {
           rt->Workbench()->ShowPanel("ide.terminal", true);
+        }
+      }
+  );
+
+  runtime.Commands()->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.build.toggle",
+          .title = "Toggle Build & Run Panel",
+          .category = "View",
+      },
+      [weak_rt](std::string_view) {
+        if (auto rt = weak_rt.lock()) {
+          rt->Workbench()->ShowPanel("ide.build", false);
         }
       }
   );
