@@ -2,6 +2,7 @@
 #include <huxerui/ide.h>
 
 #include <app_resources.h>
+#include "nib_icon.h"
 #include "nib_themes.h"
 
 #include <utility>
@@ -108,7 +109,8 @@ const Application application{
         .application_hooks = {ide::Install({
             .app_name = "Nib",
             .url_scheme = "nib",
-            .default_theme_id = "tokyo.day",
+            .default_theme_id = "nib.light",
+            .app_icon_factory = nib::MakeNibBrandIcon,
             .enable_builtin_panels = true,
             .modules = {RegisterNibModules},
         })},

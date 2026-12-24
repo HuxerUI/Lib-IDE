@@ -200,12 +200,25 @@ int main() {
   //    title bar theme picker menu, Settings sync, Command Palette sync, and cold-start dual-pane DiffView.
   {
     std::shared_ptr<IdeRuntime> multi_runtime;
+    int icon_factory_calls = 0;
+    float max_icon_size = 0.0F;
     const Application multi_app{
         MultiThemeHostRoot,
         AppOptions{
             .application_hooks = {Install({
                 .app_name = "MultiThemeIDE",
                 .default_theme_id = "material.light",
+                .app_icon_factory =
+                    [&](float size_dp) {
+                      ++icon_factory_calls;
+                      if (size_dp > max_icon_size) {
+                        max_icon_size = size_dp;
+                      }
+                      return VectorAsset::Create({0.0F, 0.0F, 24.0F, 24.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
+                        b.FillPath(Path::RoundedRect({2.0F, 2.0F, 20.0F, 20.0F}, CornerRadii{5.0F}),
+                                   Color::Rgb(14, 165, 233));
+                      });
+                    },
                 .modules = {[&](IdeRuntime& runtime) {
                   multi_runtime = runtime.shared_from_this();
                   runtime.Themes()->RegisterTheme(
@@ -292,6 +305,8 @@ int main() {
     multi_ui.UpdateWindowLifecycleState(WindowLifecycleState::Active);
     multi_ui.PumpAndSettle();
     EXPECT(multi_runtime != nullptr);
+    EXPECT(icon_factory_calls >= 2);
+    EXPECT(max_icon_size >= 40.0F);
     EXPECT(multi_ui.Find(testing::UiSelector::Text("MultiThemeIDE")).Exists());
     EXPECT(multi_ui.Find(testing::UiSelector::Text("New File")).Exists());
     EXPECT(multi_runtime->Themes()->ActiveThemeId() == "material.light");

@@ -4,6 +4,8 @@
 /// @brief Internal runtime utilities shared across Lib-IDE core and UI sources:
 /// `ReactiveCell<T>`, `ActiveEditorHooks`, per-URI `EditorDocumentCache`, and `RuntimeInternal`.
 
+#include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -107,6 +109,113 @@ struct CachedEditorDocument final {
 };
 
 #endif // HUXERUI_IDE_HAS_CODEEDITOR
+
+/// Fast Git-style (`buffer_is_binary`) check: scans up to 8 KiB for NUL (`0x00`) bytes.
+/// Legacy non-UTF-8 text encodings (e.g. GBK / Latin-1) contain no NUL bytes and return `false`.
+inline bool IsBinaryContent(std::string_view data) noexcept {
+  constexpr std::size_t kSampleBytes = 8192;
+  const std::size_t limit = std::min(data.size(), kSampleBytes);
+  return data.substr(0, limit).find('\0') != std::string_view::npos;
+}
+
+/// Returns `true` iff the entire byte sequence is structurally valid UTF-8.
+inline bool IsValidUtf8(std::string_view data) noexcept {
+  const std::size_t n = data.size();
+  std::size_t i = 0;
+  while (i < n) {
+    const unsigned char c0 = static_cast<unsigned char>(data[i]);
+    if (c0 < 0x80U) {
+      ++i;
+      continue;
+    }
+    if (c0 >= 0xC2U && c0 <= 0xDFU) {
+      if (i + 1 >= n || (static_cast<unsigned char>(data[i + 1]) & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 2;
+      continue;
+    }
+    if (c0 >= 0xE0U && c0 <= 0xEFU) {
+      if (i + 2 >= n) {
+        return false;
+      }
+      const unsigned char c1 = static_cast<unsigned char>(data[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(data[i + 2]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U ||
+          (c0 == 0xE0U && c1 < 0xA0U) || (c0 == 0xEDU && c1 >= 0xA0U)) {
+        return false;
+      }
+      i += 3;
+      continue;
+    }
+    if (c0 >= 0xF0U && c0 <= 0xF4U) {
+      if (i + 3 >= n) {
+        return false;
+      }
+      const unsigned char c1 = static_cast<unsigned char>(data[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(data[i + 2]);
+      const unsigned char c3 = static_cast<unsigned char>(data[i + 3]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U || (c3 & 0xC0U) != 0x80U ||
+          (c0 == 0xF0U && c1 < 0x90U) || (c0 == 0xF4U && c1 >= 0x90U)) {
+        return false;
+      }
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/// Replaces any invalid UTF-8 byte sequences with U+FFFD (`\xEF\xBF\xBD`) so legacy non-UTF-8
+/// text files (e.g. GBK / Latin-1) remain viewable without crashing platform text shapers.
+inline std::string SanitizeUtf8Lossy(std::string_view data) {
+  if (IsValidUtf8(data)) {
+    return std::string(data);
+  }
+  std::string out;
+  out.reserve(data.size() + 16);
+  const std::size_t n = data.size();
+  std::size_t i = 0;
+  while (i < n) {
+    const unsigned char c0 = static_cast<unsigned char>(data[i]);
+    if (c0 < 0x80U) {
+      out.push_back(data[i]);
+      ++i;
+      continue;
+    }
+    if (c0 >= 0xC2U && c0 <= 0xDFU && i + 1 < n &&
+        (static_cast<unsigned char>(data[i + 1]) & 0xC0U) == 0x80U) {
+      out.append(data.data() + i, 2);
+      i += 2;
+      continue;
+    }
+    if (c0 >= 0xE0U && c0 <= 0xEFU && i + 2 < n) {
+      const unsigned char c1 = static_cast<unsigned char>(data[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(data[i + 2]);
+      if ((c1 & 0xC0U) == 0x80U && (c2 & 0xC0U) == 0x80U &&
+          !(c0 == 0xE0U && c1 < 0xA0U) && !(c0 == 0xEDU && c1 >= 0xA0U)) {
+        out.append(data.data() + i, 3);
+        i += 3;
+        continue;
+      }
+    }
+    if (c0 >= 0xF0U && c0 <= 0xF4U && i + 3 < n) {
+      const unsigned char c1 = static_cast<unsigned char>(data[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(data[i + 2]);
+      const unsigned char c3 = static_cast<unsigned char>(data[i + 3]);
+      if ((c1 & 0xC0U) == 0x80U && (c2 & 0xC0U) == 0x80U && (c3 & 0xC0U) == 0x80U &&
+          !(c0 == 0xF0U && c1 < 0x90U) && !(c0 == 0xF4U && c1 >= 0x90U)) {
+        out.append(data.data() + i, 4);
+        i += 4;
+        continue;
+      }
+    }
+    out.append("\xEF\xBF\xBD", 3);
+    ++i;
+  }
+  return out;
+}
 
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {

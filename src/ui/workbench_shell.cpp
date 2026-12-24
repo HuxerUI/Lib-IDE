@@ -677,6 +677,13 @@ View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
       });
 }
 
+std::optional<VectorAsset> ResolveHostAppIcon(const std::shared_ptr<IdeRuntime>& runtime, float size_dp) {
+  if (runtime && runtime->Options().app_icon_factory) {
+    return runtime->Options().app_icon_factory(size_dp);
+  }
+  return ui::ResolveIdeIcon("ide_default", size_dp);
+}
+
 [[huxerui::composable]]
 View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
@@ -706,7 +713,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
     }
   });
 
-  const auto nib_icon = ui::ResolveIdeIcon("nib", 46.0F);
+  const auto app_icon = ResolveHostAppIcon(runtime, 46.0F);
   const auto grammar_count = runtime->Syntaxes()->RegisteredLanguages().size();
   const auto recent_list = static_cast<std::vector<RecentEntry>>(recents);
 
@@ -794,14 +801,14 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
     Spacer(),
     Column {
       Row {
-        nib_icon
+        app_icon
             ? View(Row {
-                Image(*nib_icon).With(Frame{.width = 46.0F, .height = 46.0F}),
+                Image(*app_icon).With(Frame{.width = 46.0F, .height = 46.0F}),
               }.With(
-                  CornerRadius(12.0F),
+                  CornerRadius(11.0F),
                   Shadow{
-                      .color = ui::WithAlpha(theme.colors.primary, dark ? 0.34F : 0.20F),
-                      .offset = {0.0F, 5.0F},
+                      .color = dark ? Color::Rgb(0, 0, 0, 0.36F) : Color::Rgb(15, 23, 42, 0.11F),
+                      .offset = {0.0F, 4.0F},
                       .blur_radius = 14.0F,
                   }
               ))
@@ -1431,7 +1438,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
           custom->descriptor.supports_split ? DocumentViewMode::Split : DocumentViewMode::Preview;
       const DocumentViewMode mode = runtime->Workbench()->GetDocumentViewMode(active_uri, default_mode);
       if (mode == DocumentViewMode::Preview) {
-        body = custom->factory(runtime, active_uri);
+        body = custom->factory(runtime, active_uri).Key("preview-" + active_uri);
       } else if (mode == DocumentViewMode::Split && custom->descriptor.supports_split) {
         const float ratio = std::clamp(static_cast<float>(split_ratio), 0.2F, 0.8F);
         body = SplitLayout {
@@ -2124,7 +2131,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const bool has_bottom = !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
   const bool has_right = !ui::PanelsForEffectiveZone(runtime, PanelZone::Right).empty();
 
-  const auto nib_icon = ui::ResolveIdeIcon("nib", 21.0F);
+  const auto app_icon = ResolveHostAppIcon(runtime, 21.0F);
   const auto left_icon = ui::ResolveIdeIcon(left_open ? "panel_left_active" : "panel_left", 15.0F);
   const auto bottom_icon = ui::ResolveIdeIcon(bottom_open ? "panel_bottom_active" : "panel_bottom", 15.0F);
   const auto right_icon = ui::ResolveIdeIcon(right_open ? "panel_right_active" : "panel_right", 15.0F);
@@ -2156,8 +2163,8 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
 
   View bar = WindowTitleBar {
     Row {
-      nib_icon
-          ? View(Image(*nib_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
+      app_icon
+          ? View(Image(*app_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
           : View{},
       Text(runtime->Options().app_name)
           .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),

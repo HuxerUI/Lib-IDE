@@ -21,6 +21,7 @@
 
 #include <huxerui/app.h>
 #include <huxerui/file.h>
+#include <huxerui/vector.h>
 #include <huxerui/ide/command.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
@@ -99,6 +100,8 @@ struct IdeOptions {
   std::string url_scheme;
   /// Preferred theme identifier activated once registered in `IdeRuntime::Themes()` (empty = first registered theme).
   std::string default_theme_id;
+  /// Optional host brand icon factory rendered in the title bar and welcome surface (size in logical dp).
+  std::function<VectorAsset(float size_dp)> app_icon_factory;
   /// Byte and line thresholds activating automatic large-file mode.
   LargeFilePolicy large_file_policy{};
   /// When `true`, registers built-in core commands, Explorer/Search/Terminal/Git panels, and Markdown/Diff views.

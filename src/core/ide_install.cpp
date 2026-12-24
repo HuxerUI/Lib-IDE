@@ -82,6 +82,9 @@ ce::Document CreateEditorDocumentSync(const std::shared_ptr<DocumentModel>& doc)
   if (!doc) {
     return ce::Document{};
   }
+  if (!doc->text.empty() && !detail::IsValidUtf8(doc->text)) {
+    return ce::Document(detail::SanitizeUtf8Lossy(doc->text));
+  }
   if (doc->file) {
     if (const auto local = doc->file->TryLocalFile()) {
       try {

@@ -333,6 +333,24 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       Spacer(),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
   }
+  if (!doc->is_large_file && detail::IsBinaryContent(doc->text)) {
+    const auto wb_style = UseIdeWorkbenchStyle();
+    const auto pal = ResolveIdePalette(wb_style, theme);
+    const auto file_icon = ResolveIdeIcon("file_code", 28.0F);
+    return Column {
+      Spacer(),
+      file_icon
+          ? View(Image(*file_icon).Tint(pal.muted_text).With(Frame{.width = 28.0F, .height = 28.0F}))
+          : View{},
+      Text("Binary file cannot be displayed in the text editor")
+          .Style(TextStyle{.font = Font::System(13.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface}),
+      Text(doc->display_name + " · " + FormatByteSize(doc->text.size()))
+          .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = pal.muted_text}),
+      Spacer(),
+    }.With(Grow(), Padding(24.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg})
+        .Key("editor-binary-view");
+  }
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   const auto controller = ce::UseCodeEditor();
@@ -659,7 +677,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   return editor_with_find;
 #else
-  auto editing = UseState(TextEditingValue{.text = doc->text});
+  auto editing = UseState(TextEditingValue{.text = detail::SanitizeUtf8Lossy(doc->text)});
   return Column {
     TextField(editing)
         .LineLimits(TextFieldLineLimits::MultiLine(12))

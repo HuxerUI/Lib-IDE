@@ -25,107 +25,55 @@ inline StrokeStyle IdeStroke(float width) noexcept {
   return StrokeStyle{.width = width, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
 }
 
-/// Builds a closed quadrilateral whose four vertices are smoothly rounded via quadratic Bezier corners.
-inline Path RoundedQuad(Point p0, Point p1, Point p2, Point p3, float radius) {
-  const std::array<Point, 4> pts{p0, p1, p2, p3};
-  auto inset_toward = [](Point from, Point to, float dist) -> Point {
-    const float dx = to.x - from.x;
-    const float dy = to.y - from.y;
-    const float len = std::hypot(dx, dy);
-    if (len <= 1e-4F) {
-      return from;
-    }
-    const float t = std::min(dist, len * 0.42F) / len;
-    return Point{from.x + dx * t, from.y + dy * t};
-  };
+/// Neutral modern geometric IDE emblem used when a host application does not supply `IdeOptions::app_icon_factory`.
+inline VectorAsset MakeDefaultIdeEmblem(float size_dp) {
+  return VectorAsset::Create({0.0F, 0.0F, 300.0F, 300.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
+    const Path tile = Path::RoundedRect({3.0F, 3.0F, 294.0F, 294.0F}, CornerRadii{68.0F});
+    b.FillPath(tile, LinearGradient{
+                         .start = {0.0F, 0.0F},
+                         .end = {1.0F, 1.0F},
+                         .stops = {
+                             {0.0F, Color::Rgb(255, 255, 255)},
+                             {1.0F, Color::Rgb(244, 248, 252)},
+                         },
+                     });
+    b.StrokePath(tile, Color::Rgb(15, 23, 42, 0.095F), StrokeStyle{.width = 5.5F});
 
-  Path path;
-  for (std::size_t i = 0; i < 4; ++i) {
-    const Point prev = pts[(i + 3) % 4];
-    const Point curr = pts[i];
-    const Point next = pts[(i + 1) % 4];
-    const Point before = inset_toward(curr, prev, radius);
-    const Point after = inset_toward(curr, next, radius);
-    if (i == 0) {
-      path.MoveTo(after);
-    } else {
-      path.LineTo(before);
-      path.QuadraticTo(curr, after);
-    }
-  }
-  const Point before0 = inset_toward(pts[0], pts[3], radius);
-  const Point after0 = inset_toward(pts[0], pts[1], radius);
-  path.LineTo(before0);
-  path.QuadraticTo(pts[0], after0);
-  path.Close();
-  return path;
-}
+    // Clean dual-chevron geometric IDE mark (`<>`) in fresh sky-to-azure tones.
+    Path left_chev;
+    left_chev.MoveTo({132.0F, 72.0F});
+    left_chev.LineTo({64.0F, 150.0F});
+    left_chev.LineTo({132.0F, 228.0F});
+    left_chev.LineTo({158.0F, 202.0F});
+    left_chev.LineTo({112.0F, 150.0F});
+    left_chev.LineTo({158.0F, 98.0F});
+    left_chev.Close();
+    b.FillPath(left_chev, LinearGradient{
+                              .start = {0.0F, 0.0F},
+                              .end = {1.0F, 1.0F},
+                              .stops = {
+                                  {0.0F, Color::Rgb(56, 189, 248)},
+                                  {1.0F, Color::Rgb(37, 99, 235)},
+                              },
+                          });
 
-/// Enterprise-grade multi-layered full-color Nib brand emblem (cobalt-to-indigo gradient squircle
-/// housing twin softly-rounded floating geometric prism layers). Render without `.Tint(...)`.
-inline VectorAsset MakeNibEmblem(float size_dp) {
-  return VectorAsset::Create({0.0F, 0.0F, 24.0F, 24.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
-    const Path squircle = Path::RoundedRect({0.0F, 0.0F, 24.0F, 24.0F}, CornerRadii{6.0F});
-    // Rich cobalt-to-indigo gradient squircle base.
-    b.FillPath(squircle, LinearGradient{
-                             .start = {0.0F, 0.0F},
-                             .end = {1.0F, 1.0F},
-                             .stops = {
-                                 {0.0F, Color::Rgb(92, 142, 252)},
-                                 {0.50F, Color::Rgb(61, 102, 232)},
-                                 {1.0F, Color::Rgb(42, 66, 194)},
-                             },
-                         });
-
-    b.PushClip(squircle);
-    // Soft upper-left ambient glass sheen.
-    b.FillPath(squircle, RadialGradient{
-                             .center = {0.20F, 0.12F},
-                             .radius = {0.72F, 0.68F},
-                             .stops = {
-                                 {0.0F, Color::Rgb(255, 255, 255, 0.24F)},
-                                 {1.0F, Color::Rgb(255, 255, 255, 0.0F)},
-                             },
-                         });
-
-    // Secondary frosted-glass lower prism layer.
-    const Path lower_facet = RoundedQuad({12.0F, 10.8F}, {18.6F, 14.6F}, {12.0F, 18.7F}, {5.4F, 14.6F}, 1.65F);
-    b.FillPath(lower_facet, LinearGradient{
-                                .start = {0.0F, 0.0F},
-                                .end = {1.0F, 1.0F},
-                                .stops = {
-                                    {0.0F, Color::Rgb(230, 240, 255, 0.56F)},
-                                    {1.0F, Color::Rgb(186, 210, 255, 0.36F)},
-                                },
-                            });
-
-    // Subtle elevation shadow beneath upper prism facet for physical depth.
-    const Path upper_shadow = RoundedQuad({12.0F, 6.0F}, {18.6F, 9.8F}, {12.0F, 13.7F}, {5.4F, 9.8F}, 1.65F);
-    b.FillPath(upper_shadow, Color::Rgb(16, 30, 110, 0.22F));
-
-    // Primary luminous white upper prism layer.
-    const Path upper_facet = RoundedQuad({12.0F, 5.2F}, {18.6F, 9.0F}, {12.0F, 12.9F}, {5.4F, 9.0F}, 1.65F);
-    b.FillPath(upper_facet, LinearGradient{
-                                .start = {0.0F, 0.0F},
-                                .end = {1.0F, 1.0F},
-                                .stops = {
-                                    {0.0F, Color::Rgb(255, 255, 255, 1.0F)},
-                                    {1.0F, Color::Rgb(232, 241, 255, 0.94F)},
-                                },
-                            });
-
-    // Delicate top-lit specular inner rim.
-    b.StrokePath(Path::RoundedRect({0.55F, 0.55F, 22.9F, 22.9F}, CornerRadii{5.5F}),
-                 LinearGradient{
-                     .start = {0.0F, 0.0F},
-                     .end = {0.0F, 1.0F},
-                     .stops = {
-                         {0.0F, Color::Rgb(255, 255, 255, 0.30F)},
-                         {1.0F, Color::Rgb(255, 255, 255, 0.06F)},
-                     },
-                 },
-                 StrokeStyle{.width = 0.85F});
-    b.PopClip();
+    Path right_chev;
+    right_chev.MoveTo({168.0F, 72.0F});
+    right_chev.LineTo({236.0F, 150.0F});
+    right_chev.LineTo({168.0F, 228.0F});
+    right_chev.LineTo({142.0F, 202.0F});
+    right_chev.LineTo({188.0F, 150.0F});
+    right_chev.LineTo({142.0F, 98.0F});
+    right_chev.Close();
+    b.FillPath(right_chev, LinearGradient{
+                               .start = {0.0F, 0.0F},
+                               .end = {1.0F, 1.0F},
+                               .stops = {
+                                   {0.0F, Color::Rgb(52, 211, 153)},
+                                   {0.55F, Color::Rgb(34, 211, 238)},
+                                   {1.0F, Color::Rgb(14, 165, 233)},
+                               },
+                           });
   });
 }
 
@@ -254,7 +202,7 @@ inline VectorAsset MakeDiffAlignIcon(float size_dp) {
 /// Resolves a crisp, optically fine-weighted vector icon by logical IDE icon identifier.
 inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float size_dp = 15.0F) {
   // Bespoke precision-drafted geometric icons for core IDE identity & layout chrome.
-  if (icon_id == "nib") return icon_geom::MakeNibEmblem(size_dp);
+  if (icon_id == "ide_default" || icon_id == "nib") return icon_geom::MakeDefaultIdeEmblem(size_dp);
   if (icon_id == "panel_left") return icon_geom::MakePanelDockIcon(size_dp, 0, false);
   if (icon_id == "panel_left_active") return icon_geom::MakePanelDockIcon(size_dp, 0, true);
   if (icon_id == "panel_right") return icon_geom::MakePanelDockIcon(size_dp, 1, false);

@@ -166,6 +166,158 @@ inline huxerui::ThemeDefinition FinalizeHuxerIdeTheme(
 }
 
 // ===========================================================================
+// 0. Nib Signature Family (Nib Light / Nib Dark) — Flagship Fresh & Airy Default
+//    Sunlit porcelain & glacier sky-cyan aesthetic matching the HuxerUI / Nib brand.
+// ===========================================================================
+
+inline huxerui::ThemeDefinition BuildNibLight() {
+  using namespace huxerui;
+  ThemeSpec spec = HuxerLightThemeSpec();
+  auto& c = spec.colors;
+  const ide::IdeWorkbenchPalette pal{
+      .rail_bg = Color::Rgb(242, 245, 248),       // Sunlit glacier mist shell (#F2F5F8)
+      .chrome_bg = Color::Rgb(248, 250, 252),     // Crisp Slate-50 tab/header chrome (#F8FAFC)
+      .sidebar_bg = Color::Rgb(250, 252, 254),    // Airy porcelain sidebar island (#FAFCFE)
+      .editor_bg = Color::White(),                // Pure daylight gallery paper (#FFFFFF)
+      .elevated_bg = Color::White(),
+      .input_bg = Color::White(),
+      .hover_bg = Color::Rgb(15, 23, 42, 0.048F),
+      .active_bg = Color::Rgb(2, 132, 199, 0.105F),
+      .hairline = Color::Rgb(15, 23, 42, 0.068F),
+      .strong_border = Color::Rgb(15, 23, 42, 0.135F),
+      .muted_text = Color::Rgb(148, 163, 184),    // Clean neutral Slate-400 (#94A3B8)
+      .match_highlight_bg = Color::Rgb(245, 158, 11, 0.22F),
+      .match_highlight_fg = Color::Rgb(146, 64, 14),
+      .git_added = Color::Rgb(13, 148, 136),      // Fresh emerald-teal (#0D9488)
+      .git_modified = Color::Rgb(2, 132, 199),    // Clear sky-azure (#0284C7)
+      .git_deleted = Color::Rgb(225, 29, 72),     // Clean rose-crimson (#E11D48)
+      .git_warning = Color::Rgb(217, 119, 6),     // Bright amber (#D97706)
+      .icon_code_blue = Color::Rgb(2, 132, 199),
+      .icon_data_amber = Color::Rgb(217, 119, 6),
+      .icon_doc_violet = Color::Rgb(124, 58, 237),
+      .icon_build_green = Color::Rgb(13, 148, 136),
+      .icon_accent_coral = Color::Rgb(225, 29, 72),
+  };
+
+  c.primary = Color::Rgb(2, 132, 199);            // Sky-600 (#0284C7)
+  c.on_primary = Color::White();
+  c.primary_container = Color::Rgb(224, 242, 254);
+  c.on_primary_container = Color::Rgb(7, 89, 133);
+  c.secondary = Color::Rgb(13, 148, 136);         // Teal-600 (#0D9488)
+  c.on_secondary = Color::White();
+  c.secondary_container = Color::Rgb(224, 245, 242);
+  c.on_secondary_container = Color::Rgb(17, 94, 89);
+  c.background = pal.rail_bg;
+  c.surface = pal.editor_bg;
+  c.surface_container_low = pal.sidebar_bg;
+  c.surface_container = pal.chrome_bg;
+  c.surface_container_high = pal.elevated_bg;
+  c.surface_container_highest = pal.active_bg;
+  c.on_surface = Color::Rgb(15, 23, 42);          // Crisp Slate-900 ink (#0F172A)
+  c.on_surface_variant = Color::Rgb(71, 85, 105); // Slate-600 (#475569)
+  c.outline = pal.hairline;
+  c.error = pal.git_deleted;
+
+  auto wb = ide::IdeWorkbenchStyle::Studio(false);
+  wb.palette = pal;
+  wb.panel_corner_radius = 9.0F;
+  wb.panel_gap = 5.0F;
+  wb.panel_shadow = Shadow{
+      .color = Color::Rgb(15, 23, 42, 0.038F),
+      .offset = {0.0F, 1.0F},
+      .blur_radius = 4.0F,
+  };
+  wb.syntax_palette = ide::IdeSyntaxPalette{
+      .keyword = Color::Rgb(124, 58, 237),        // Luminous Violet-600 (#7C3AED)
+      .string_literal = Color::Rgb(13, 148, 136), // Fresh Emerald-Teal (#0D9488)
+      .comment = Color::Rgb(148, 163, 184),       // Clean Slate-400 (#94A3B8)
+      .number = Color::Rgb(217, 119, 6),          // Clear Amber-600 (#D97706)
+      .builtin = Color::Rgb(8, 145, 178),         // Cyan-600 (#0891B2)
+      .type_name = Color::Rgb(3, 105, 161),       // Deep Ocean Sky-700 (#0369A1)
+      .class_name = Color::Rgb(3, 105, 161),      // Deep Ocean Sky-700 (#0369A1)
+      .function_name = Color::Rgb(2, 132, 199),   // Clear Azure Sky-600 (#0284C7)
+      .variable = Color::Rgb(15, 23, 42),         // Crisp Slate-900 (#0F172A)
+      .punctuation = Color::Rgb(100, 116, 139),   // Calm Slate-500 (#64748B)
+      .annotation = Color::Rgb(217, 119, 6),      // Amber-600 (#D97706)
+      .preprocessor = Color::Rgb(124, 58, 237),   // Violet-600 (#7C3AED)
+      .url = Color::Rgb(2, 132, 199),             // Sky-600 (#0284C7)
+  };
+
+  return FinalizeHuxerIdeTheme(std::move(spec), std::move(wb), false, 6.0F);
+}
+
+inline huxerui::ThemeDefinition BuildNibDark() {
+  using namespace huxerui;
+  ThemeSpec spec = HuxerDarkThemeSpec();
+  auto& c = spec.colors;
+  const ide::IdeWorkbenchPalette pal{
+      .rail_bg = Color::Rgb(11, 15, 23),          // Deep clear obsidian shell (#0B0F17)
+      .chrome_bg = Color::Rgb(20, 26, 38),        // Calm lifted slate header (#141A26)
+      .sidebar_bg = Color::Rgb(17, 22, 33),       // Distinct floating dark island (#111621)
+      .editor_bg = Color::Rgb(15, 20, 30),        // Crisp deep ocean-obsidian canvas (#0F141E)
+      .elevated_bg = Color::Rgb(26, 34, 49),      // #1A2231
+      .input_bg = Color::Rgb(13, 18, 27),         // #0D121B
+      .hover_bg = Color::Rgb(226, 232, 240, 0.065F),
+      .active_bg = Color::Rgb(56, 189, 248, 0.165F),
+      .hairline = Color::Rgb(226, 232, 240, 0.082F),
+      .strong_border = Color::Rgb(226, 232, 240, 0.16F),
+      .muted_text = Color::Rgb(100, 116, 139),    // Slate-500 (#64748B)
+      .match_highlight_bg = Color::Rgb(251, 191, 36, 0.24F),
+      .match_highlight_fg = Color::Rgb(254, 240, 180),
+      .git_added = Color::Rgb(52, 211, 153),      // Luminous Emerald-400 (#34D399)
+      .git_modified = Color::Rgb(56, 189, 248),   // Luminous Sky-400 (#38BDF8)
+      .git_deleted = Color::Rgb(251, 113, 133),   // Rose-400 (#FB7185)
+      .git_warning = Color::Rgb(251, 191, 36),    // Amber-400 (#FBBF24)
+      .icon_code_blue = Color::Rgb(56, 189, 248),
+      .icon_data_amber = Color::Rgb(251, 191, 36),
+      .icon_doc_violet = Color::Rgb(167, 139, 250),
+      .icon_build_green = Color::Rgb(52, 211, 153),
+      .icon_accent_coral = Color::Rgb(251, 113, 133),
+  };
+
+  c.primary = Color::Rgb(56, 189, 248);           // Sky-400 (#38BDF8)
+  c.on_primary = Color::Rgb(11, 15, 23);
+  c.primary_container = Color::Rgb(18, 49, 72);
+  c.on_primary_container = Color::Rgb(186, 230, 253);
+  c.secondary = Color::Rgb(45, 212, 191);         // Teal-400 (#2DD4BF)
+  c.on_secondary = Color::Rgb(11, 15, 23);
+  c.secondary_container = Color::Rgb(19, 54, 56);
+  c.on_secondary_container = Color::Rgb(204, 251, 241);
+  c.background = pal.rail_bg;
+  c.surface = pal.editor_bg;
+  c.surface_container_low = pal.sidebar_bg;
+  c.surface_container = pal.chrome_bg;
+  c.surface_container_high = pal.elevated_bg;
+  c.surface_container_highest = pal.active_bg;
+  c.on_surface = Color::Rgb(226, 232, 240);       // Slate-200 (#E2E8F0)
+  c.on_surface_variant = Color::Rgb(148, 163, 184); // Slate-400 (#94A3B8)
+  c.outline = pal.hairline;
+  c.error = pal.git_deleted;
+
+  auto wb = ide::IdeWorkbenchStyle::Studio(true);
+  wb.palette = pal;
+  wb.panel_corner_radius = 9.0F;
+  wb.panel_gap = 5.0F;
+  wb.syntax_palette = ide::IdeSyntaxPalette{
+      .keyword = Color::Rgb(167, 139, 250),       // Violet-400 (#A78BFA)
+      .string_literal = Color::Rgb(52, 211, 153), // Emerald-400 (#34D399)
+      .comment = Color::Rgb(100, 116, 139),       // Slate-500 (#64748B)
+      .number = Color::Rgb(251, 191, 36),         // Amber-400 (#FBBF24)
+      .builtin = Color::Rgb(34, 211, 238),        // Cyan-400 (#22D3EE)
+      .type_name = Color::Rgb(125, 211, 252),     // Sky-300 (#7DD3FC)
+      .class_name = Color::Rgb(125, 211, 252),    // Sky-300 (#7DD3FC)
+      .function_name = Color::Rgb(56, 189, 248),  // Sky-400 (#38BDF8)
+      .variable = Color::Rgb(226, 232, 240),      // Slate-200 (#E2E8F0)
+      .punctuation = Color::Rgb(148, 163, 184),   // Slate-400 (#94A3B8)
+      .annotation = Color::Rgb(251, 191, 36),     // Amber-400 (#FBBF24)
+      .preprocessor = Color::Rgb(167, 139, 250),  // Violet-400 (#A78BFA)
+      .url = Color::Rgb(45, 212, 191),            // Teal-400 (#2DD4BF)
+  };
+
+  return FinalizeHuxerIdeTheme(std::move(spec), std::move(wb), true, 6.0F);
+}
+
+// ===========================================================================
 // 1. Material Theme Family (Material Lighter / Material Ocean / Palenight)
 //    Genuine Material 3 widgets & chrome powered by iconic IDE Material palettes.
 // ===========================================================================
@@ -775,12 +927,36 @@ inline huxerui::ThemeDefinition BuildCatppuccinMocha() {
 
 } // namespace detail
 
-/// Registers Nib's 9 mainstream IDE themes strictly via `IdeRuntime::Themes()`.
+/// Registers Nib's flagship and mainstream IDE themes strictly via `IdeRuntime::Themes()`.
 inline void RegisterNibThemes(huxerui::ide::IdeRuntime& runtime) {
   using namespace huxerui;
   auto themes = runtime.Themes();
 
-  // 1. Tokyo Night (Flagship Floating Islands 10dp — Tokyo Day default)
+  // 0. Nib Signature (Flagship sunlit porcelain & glacier sky-cyan default)
+  themes->RegisterTheme(
+      ide::IdeThemeDescriptor{
+          .id = "nib.light",
+          .label = "Nib Light",
+          .family = "Nib",
+          .brightness = ThemeBrightness::Light,
+          .paired_theme_id = "nib.dark",
+          .description = "Sunlit porcelain Floating Islands with clear sky-azure and emerald-teal syntax.",
+      },
+      [] { return detail::BuildNibLight(); }
+  );
+  themes->RegisterTheme(
+      ide::IdeThemeDescriptor{
+          .id = "nib.dark",
+          .label = "Nib Dark",
+          .family = "Nib",
+          .brightness = ThemeBrightness::Dark,
+          .paired_theme_id = "nib.light",
+          .description = "Clear deep obsidian Floating Islands with luminous glacier sky-cyan and mint highlights.",
+      },
+      [] { return detail::BuildNibDark(); }
+  );
+
+  // 1. Tokyo Night (Floating Islands 10dp)
   themes->RegisterTheme(
       ide::IdeThemeDescriptor{
           .id = "tokyo.day",

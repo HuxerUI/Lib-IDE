@@ -357,6 +357,16 @@ int main() {
       EXPECT(ui.Find(testing::UiSelector::Text("Not a Git Repository")).Exists());
     }
     WriteTextFile(ws_b / "nested" / "sub" / "file.cpp", "int n = 1;\n");
+    WriteTextFile(ws_b / "nested" / "sub" / "second.cpp", "int m = 2;\nint k = 3;\n");
+    {
+      // Write a real PNG binary header (contains NUL bytes) to verify binary diff placeholder.
+      const std::string png_bytes("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\xff\xfe", 22);
+      WriteTextFile(ws_b / "nested" / "sub" / "icon.png", png_bytes);
+      // Write a legacy GBK-encoded source file (invalid UTF-8 without NUL bytes) to verify it is NOT
+      // falsely classified as binary and opens cleanly in DiffView via lossy UTF-8 sanitization.
+      const std::string gbk_cpp("// \xD6\xD0\xCE\xC4\nint legacy = 7;\n");
+      WriteTextFile(ws_b / "nested" / "sub" / "legacy_gbk.cpp", gbk_cpp);
+    }
     std::atomic<bool> git_init_done{false};
     app_scope->Launch([&]() -> Task<void> {
       auto res = co_await runtime->Git()->InitRepositoryAsync(File(ws_b.string()));
@@ -402,14 +412,47 @@ int main() {
     EXPECT(ui.Find(testing::UiSelector::Text("file.cpp")).Exists());
 
     // Regression: clicking a file row in Git TreeView opens Side-by-Side DiffView (two concurrent
-    // SweetLine highlight workers) and survives live multi-theme switches without crashing.
+    // SweetLine highlight workers), clicking a SECOND file row switches cleanly to the second diff
+    // without reusing the first DiffEditor's mounted controller/options, clicking a BINARY `.png` file
+    // renders the binary diff placeholder instead of crashing CoreText, and live multi-theme switches succeed.
     ui.Find(testing::UiSelector::Text("file.cpp")).Tap();
     EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists(); }));
     ui.PumpAndSettle();
+    ui.Find(testing::UiSelector::Text("second.cpp")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return runtime->Documents()->ActiveUri() == "diff://git/nested/sub/second.cpp";
+    }));
+    ui.PumpAndSettle();
+    EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists());
+    ui.Find(testing::UiSelector::Text("icon.png")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return runtime->Documents()->ActiveUri() == "diff://git/nested/sub/icon.png";
+    }));
+    ui.PumpAndSettle();
+    EXPECT(ui.Find(testing::UiSelector::Key("diff-binary-view")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("Binary file not shown in text diff")).Exists());
+    // Legacy non-UTF-8 text file (no NUL bytes) opens in text DiffView rather than binary placeholder.
+    ui.Find(testing::UiSelector::Text("legacy_gbk.cpp")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return runtime->Documents()->ActiveUri() == "diff://git/nested/sub/legacy_gbk.cpp";
+    }));
+    ui.PumpAndSettle();
+    EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists());
+    EXPECT(!ui.Find(testing::UiSelector::Key("diff-binary-view")).Exists());
+    // Switch back to text diff and verify live theme switches.
+    ui.Find(testing::UiSelector::Text("second.cpp")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return runtime->Documents()->ActiveUri() == "diff://git/nested/sub/second.cpp";
+    }));
+    ui.PumpAndSettle();
+    EXPECT(ui.Find(testing::UiSelector::Key("diff-mode-sbs")).Exists());
     EXPECT(runtime->Themes()->SetActiveTheme("material.light"));
     ui.PumpAndSettle();
     EXPECT(runtime->Themes()->SetActiveTheme("studio.dark"));
     ui.PumpAndSettle();
+    EXPECT(runtime->Documents()->Close("diff://git/nested/sub/legacy_gbk.cpp"));
+    EXPECT(runtime->Documents()->Close("diff://git/nested/sub/icon.png"));
+    EXPECT(runtime->Documents()->Close("diff://git/nested/sub/second.cpp"));
     EXPECT(runtime->Documents()->Close("diff://git/nested/sub/file.cpp"));
     ui.Pump();
   }

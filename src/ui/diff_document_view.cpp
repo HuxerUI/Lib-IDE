@@ -23,18 +23,86 @@
 #endif
 
 namespace huxerui::ide::ui {
+namespace {
 
 [[huxerui::composable]]
-View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
+View BinaryDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequest session) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto session = detail::RuntimeInternal::FindDiffSession(*runtime, uri);
-  if (!session) {
-    return Column {
-      Spacer(),
-      Text("Diff session unavailable.").With(Foreground(theme.colors.on_surface_variant)),
-      Spacer(),
-    }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto diff_icon = ResolveIdeIcon("diff", 14.0F);
+  const auto file_icon = ResolveIdeIcon("file_code", 28.0F);
+  const auto open_icon = ResolveIdeIcon("external_link", 13.5F);
+  const auto tasks = UseTaskScope();
+
+  const std::size_t orig_size = session.original_text.size();
+  const std::size_t mod_size = session.modified_text.size();
+  std::string size_summary;
+  if (orig_size == 0U && mod_size > 0U) {
+    size_summary = "New binary file · " + FormatByteSize(mod_size);
+  } else if (orig_size > 0U && mod_size == 0U) {
+    size_summary = "Deleted binary file · was " + FormatByteSize(orig_size);
+  } else {
+    size_summary = FormatByteSize(orig_size) + " → " + FormatByteSize(mod_size);
+    if (mod_size > orig_size) {
+      size_summary += " (+" + FormatByteSize(mod_size - orig_size) + ")";
+    } else if (orig_size > mod_size) {
+      size_summary += " (-" + FormatByteSize(orig_size - mod_size) + ")";
+    } else {
+      size_summary += " (same size)";
+    }
   }
+
+  return Column {
+    Row {
+      diff_icon ? View(Image(*diff_icon).Tint(theme.colors.primary).With(Frame{.width = 14.0F, .height = 14.0F}))
+                : View{},
+      Text(session.title)
+          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1)
+          .Overflow(TextOverflow::MiddleEllipsis),
+      Text("BINARY")
+          .Style(TextStyle{.font = Font::Monospace(10.0F).WithWeight(FontWeight::SemiBold),
+                           .foreground = pal.muted_text})
+          .With(Padding(EdgeInsets::Symmetric(6.0F, 1.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
+      Spacer().With(Grow()),
+      !session.modified_target_uri.empty() && open_icon
+          ? View(IconButton(*open_icon, "Open Working File")
+                     .With(Tooltip("Open File"))
+                     .OnClick([runtime, tasks, target = session.modified_target_uri] {
+                       tasks.Launch([runtime, target]() -> Task<void> {
+                         (void)co_await runtime->Documents()->OpenUriAsync(target);
+                       });
+                     }))
+          : View{},
+    }.With(
+        Frame{.height = 32.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg}
+    ),
+    Divider(),
+    Column {
+      Spacer(),
+      file_icon
+          ? View(Image(*file_icon).Tint(pal.muted_text).With(Frame{.width = 28.0F, .height = 28.0F}))
+          : View{},
+      Text("Binary file not shown in text diff")
+          .Style(TextStyle{.font = Font::System(13.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface}),
+      Text(std::move(size_summary))
+          .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = pal.muted_text}),
+      Spacer(),
+    }.With(Grow(), Padding(24.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg}).Key("diff-binary-view");
+}
+
+[[huxerui::composable]]
+View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequest session_val) {
+  const ThemeSpec& theme = UseTheme();
+  const auto* session = &session_val;
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   namespace ce = huxerui::codeeditor;
@@ -102,9 +170,9 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   const bool can_edit_modified = !session->modified_read_only;
 
   ce::DiffOptions opts;
-  opts.original.document = session->original_text;
+  opts.original.document = detail::SanitizeUtf8Lossy(session->original_text);
   opts.original.read_only = true;
-  opts.modified.document = session->modified_text;
+  opts.modified.document = detail::SanitizeUtf8Lossy(session->modified_text);
   opts.modified.read_only = session->modified_read_only;
   opts.diff_settings = build_diff_settings(static_cast<bool>(unified), static_cast<bool>(aligned),
                                            static_cast<bool>(collapse_unchanged), static_cast<bool>(inline_changes),
@@ -375,6 +443,26 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
     Spacer(),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
 #endif
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
+  const ThemeSpec& theme = UseTheme();
+  const auto session = detail::RuntimeInternal::FindDiffSession(*runtime, uri);
+  if (!session) {
+    return Column {
+      Spacer(),
+      Text("Diff session unavailable.").With(Foreground(theme.colors.on_surface_variant)),
+      Spacer(),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
+  }
+
+  if (detail::IsBinaryContent(session->original_text) || detail::IsBinaryContent(session->modified_text)) {
+    return BinaryDiffDocumentView(std::move(runtime), *session);
+  }
+  return TextDiffDocumentView(std::move(runtime), *session);
 }
 
 } // namespace huxerui::ide::ui

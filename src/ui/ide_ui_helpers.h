@@ -9,6 +9,9 @@
 #include <huxerui/huxerui.h>
 #include <huxerui/ide/app.h>
 
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -125,6 +128,19 @@ inline MenuItem MakeIdeMenuItem(std::string_view icon_id,
     }
   }
   return MenuItem(std::move(label), std::move(on_click)).Enabled(enabled);
+}
+
+/// Formats a byte count into a compact human-readable size label (e.g. `512 B`, `14.2 KB`, `2.4 MB`).
+inline std::string FormatByteSize(std::size_t bytes) {
+  char buf[48];
+  if (bytes < 1024U) {
+    std::snprintf(buf, sizeof(buf), "%zu B", bytes);
+  } else if (bytes < 1024U * 1024U) {
+    std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  }
+  return std::string(buf);
 }
 
 } // namespace huxerui::ide::ui
