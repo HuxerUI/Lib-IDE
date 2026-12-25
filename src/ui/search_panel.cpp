@@ -18,7 +18,7 @@
 namespace huxerui::ide::ui {
 namespace {
 
-struct SearchPanelState final {
+struct SearchController final {
   TaskHandle active_job;
   std::atomic<std::uint64_t> generation{0};
   std::set<std::string, std::less<>> collapsed_uris;
@@ -215,9 +215,9 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto results = UseState<std::vector<TextSearchFileResult>>({});
   auto ui_rev = UseState<std::uint64_t>(0);
 
-  auto holder = UseState<std::shared_ptr<SearchPanelState>>(nullptr);
+  auto holder = UseState<std::shared_ptr<SearchController>>(nullptr);
   if (!holder.Get()) {
-    holder = std::make_shared<SearchPanelState>();
+    holder = std::make_shared<SearchController>();
   }
   const auto state = holder.Get();
 

@@ -186,7 +186,7 @@ int main() {
                 auto store = CreateFileStateStore(File(temp_dir.string()).Child("state.json"));
                 EXPECT((co_await store->InitializeAsync()).Succeeded());
                 EXPECT((co_await store->SetPreferenceAsync("theme", "dark")).Succeeded());
-                WorkspaceSessionState sess;
+                WorkspaceSessionRecord sess;
                 sess.workspace_uri = dir_vf->GetUri();
                 sess.active_tab_uri = "file:///tmp/a.cpp";
                 sess.layout.left_visible = true;

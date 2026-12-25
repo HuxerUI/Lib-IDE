@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/debug_gutter_icons.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -39,10 +40,12 @@ std::string ShortcutText(std::string_view mac_text, std::string_view other_text)
 }
 
 /// Holds per-mounted-pane CodeEditor event-bus and language-intelligence synchronization state.
-struct MountedEditorState final {
+struct EditorPaneBinding final {
   std::string pane_id;
   DocumentEventBus::Subscription bus_subscription;
   std::function<void()> diag_unsubscribe;
+  std::function<void()> debug_bp_unsubscribe;
+  std::function<void()> debug_frame_unsubscribe;
   TaskHandle doc_highlight_task;
   TaskHandle hover_dwell_task;
   TaskHandle sig_help_task;
@@ -371,6 +374,135 @@ private:
   std::string uri_;
 };
 
+/// Bridges DebugManager breakpoints and active stopped stack frames into CodeEditor's native
+/// gutter icon and full-row LineBackground decoration layers without disturbing syntax foregrounds.
+class IdeDebugDecorationProvider final : public ce::DecorationProvider {
+public:
+  IdeDebugDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
+      : runtime_(std::move(runtime)), uri_(VfsRegistry::NormalizeUri(uri)) {}
+
+  void SetDarkTheme(bool dark) noexcept {
+    dark_.store(dark, std::memory_order_relaxed);
+  }
+
+  std::set<ce::DecorationType> GetCapabilities() const override {
+    return {
+        ce::DecorationType::GutterIcon,
+        ce::DecorationType::LineBackground,
+    };
+  }
+
+  Task<void> ProvideDecorations(ce::DecorationContext, ce::DecorationReceiver receiver) override {
+    auto rt = runtime_.lock();
+    if (!rt || receiver.IsCancelled()) {
+      co_return;
+    }
+
+    const auto bps = rt->Debug()->BreakpointsForUri(uri_);
+    const auto snap = rt->Debug()->Snapshot();
+    const bool session_live =
+        (snap.status == DebugSessionStatus::Running || snap.status == DebugSessionStatus::Paused);
+    const bool paused_here =
+        (snap.status == DebugSessionStatus::Paused && snap.active_frame.has_value() &&
+         VfsRegistry::NormalizeUri(snap.active_frame->source_uri) == uri_);
+
+    ce::LineDecorations<ce::GutterIcon> gutter_icons;
+    for (const auto& bp : bps) {
+      const std::size_t ln =
+          (bp.verified && bp.verified_line.has_value()) ? static_cast<std::size_t>(*bp.verified_line)
+                                                        : static_cast<std::size_t>(bp.line);
+      std::string icon_id = "debug.bp.verified";
+      if (!bp.enabled) {
+        icon_id = "debug.bp.disabled";
+      } else if (session_live && !bp.verified) {
+        icon_id = "debug.bp.unverified";
+      } else if (!bp.log_message.empty()) {
+        icon_id = "debug.bp.logpoint";
+      } else if (!bp.condition.empty() || !bp.hit_condition.empty()) {
+        icon_id = "debug.bp.conditional";
+      }
+      gutter_icons[ln] = {ce::GutterIcon{.icon_id = std::move(icon_id)}};
+    }
+
+    std::map<std::size_t, ce::LineBackground> line_bgs;
+    if (paused_here) {
+      const std::size_t pc_line = static_cast<std::size_t>(snap.active_frame->line);
+      const bool has_bp = gutter_icons.find(pc_line) != gutter_icons.end();
+      gutter_icons[pc_line] = {ce::GutterIcon{.icon_id = has_bp ? "debug.pc.bp" : "debug.pc"}};
+
+      const bool dark = dark_.load(std::memory_order_relaxed);
+      line_bgs[pc_line] = ce::LineBackground{
+          .line_color = dark ? Color::Rgb(245, 158, 11, 0.22F) : Color::Rgb(245, 158, 11, 0.19F),
+          .gutter_color = dark ? Color::Rgb(245, 158, 11, 0.14F) : Color::Rgb(245, 158, 11, 0.12F),
+      };
+    }
+
+    ce::DecorationResult res;
+    res.gutter_icons = {std::move(gutter_icons), ce::ApplyMode::ReplaceAll};
+    res.line_backgrounds = {std::move(line_bgs), ce::ApplyMode::ReplaceAll};
+    (void)receiver.Accept(std::move(res));
+    co_return;
+  }
+
+private:
+  std::weak_ptr<IdeRuntime> runtime_;
+  std::string uri_;
+  std::atomic<bool> dark_{false};
+};
+
+/// Extracts an evaluatable identifier or member access chain (for example `foo`, `obj.bar`, `ptr->val`)
+/// around `(line, utf16_col)` for paused-state hover evaluation.
+std::string ExtractDebugHoverExpression(const ce::EditorController& controller, TextPosition pos) {
+  const auto doc = controller.GetDocument();
+  if (!doc || pos.line >= doc->GetLineCount()) {
+    return {};
+  }
+  const std::string line = doc->GetLineText(pos.line);
+  if (line.empty()) {
+    return {};
+  }
+  std::size_t idx = Utf16OffsetToUtf8Byte(line, pos.column);
+  if (idx >= line.size() && !line.empty()) {
+    idx = line.size() - 1;
+  }
+  auto is_ident = [](char c) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return std::isalnum(u) != 0 || c == '_';
+  };
+  if (idx < line.size() && !is_ident(line[idx])) {
+    if (idx > 0 && is_ident(line[idx - 1])) {
+      --idx;
+    } else {
+      return {};
+    }
+  }
+  std::size_t end = idx;
+  while (end < line.size() && is_ident(line[end])) {
+    ++end;
+  }
+  std::size_t start = idx;
+  while (start > 0) {
+    if (is_ident(line[start - 1])) {
+      --start;
+    } else if (line[start - 1] == '.') {
+      --start;
+    } else if (start >= 2 && line[start - 2] == '-' && line[start - 1] == '>') {
+      start -= 2;
+    } else if (start >= 2 && line[start - 2] == ':' && line[start - 1] == ':') {
+      start -= 2;
+    } else {
+      break;
+    }
+  }
+  while (start < end && !is_ident(line[start])) {
+    ++start;
+  }
+  if (end <= start || end - start > 120) {
+    return {};
+  }
+  return line.substr(start, end - start);
+}
+
 /// Bridges LanguageManager completion queries into CodeEditor's native CompletionProvider pipeline.
 class IdeLanguageCompletionProvider final : public ce::CompletionProvider {
 public:
@@ -439,34 +571,44 @@ private:
   std::string language_id_;
 };
 
-struct HoverOverlayState final {
+struct DebugHoverEval final {
+  std::string expression;
+  std::string value;
+  std::string type;
+
+  bool operator==(const DebugHoverEval&) const = default;
+};
+
+struct HoverOverlayPayload final {
+  std::optional<DebugHoverEval> debug_eval;
   std::vector<sdk::Diagnostic> diagnostics;
   std::string markdown;
   std::optional<Point> anchor_offset;
   bool from_mouse = false;
 
-  bool operator==(const HoverOverlayState&) const = default;
+  bool operator==(const HoverOverlayPayload&) const = default;
 };
 
-struct SignatureOverlayState final {
+struct SignatureOverlayPayload final {
   sdk::SignatureHelp help;
   std::uint32_t active_signature = 0;
   std::uint32_t trigger_line = 0;
   std::optional<Point> anchor_offset;
 
-  bool operator==(const SignatureOverlayState&) const = default;
+  bool operator==(const SignatureOverlayPayload&) const = default;
 };
 
-struct LocationsOverlayState final {
+struct LocationsOverlayPayload final {
   std::string title;
   std::vector<sdk::Location> locations;
 
-  bool operator==(const LocationsOverlayState&) const = default;
+  bool operator==(const LocationsOverlayPayload&) const = default;
 };
 
 [[huxerui::composable]]
 View EditorHoverCard(
-    std::optional<HoverOverlayState> hover_state,
+    std::optional<HoverOverlayPayload> hover_state,
+    std::function<void(std::string)> on_add_watch,
     std::function<void()> on_close
 ) {
   if (!hover_state) {
@@ -479,8 +621,47 @@ View EditorHoverCard(
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
+  const auto plus_icon = ResolveIdeIcon("plus", 12.0F);
 
   std::vector<View> rows;
+  if (hover_state->debug_eval) {
+    const auto& ev = *hover_state->debug_eval;
+    rows.push_back(
+        Column {
+          Row {
+            Text(ev.expression)
+                .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold),
+                                 .foreground = theme.colors.primary})
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
+                .With(Grow()),
+            !ev.type.empty()
+                ? View(Text(ev.type)
+                           .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                           .LineLimit(1)
+                           .Overflow(TextOverflow::Ellipsis))
+                : View{},
+            on_add_watch && plus_icon
+                ? View(IconButton(*plus_icon, "Add to Watch")
+                           .With(Tooltip("Add '" + ev.expression + "' to Watch"))
+                           .OnClick([on_add_watch, expr = ev.expression] { on_add_watch(expr); }))
+                : View{},
+          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+          Text(ev.value)
+              .Style(TextStyle{.font = Font::Monospace(12.0F), .foreground = theme.colors.on_surface}),
+        }.With(
+            Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
+            Spacing(4.0F),
+            CrossAlign(CrossAxisAlignment::Stretch),
+            Background{WithAlpha(theme.colors.primary, dark ? 0.14F : 0.08F)},
+            Border{.color = WithAlpha(theme.colors.primary, 0.28F), .width = 1.0F},
+            CornerRadius(6.0F)
+        )
+    );
+    if (!hover_state->diagnostics.empty() || !hover_state->markdown.empty()) {
+      rows.push_back(Divider());
+    }
+  }
   for (const auto& d : hover_state->diagnostics) {
     const Color dot = d.severity == sdk::DiagnosticSeverity::Error
                           ? pal.git_deleted
@@ -525,7 +706,7 @@ View EditorHoverCard(
 
   return Column {
     Row {
-      Text("Symbol Info")
+      Text(hover_state->debug_eval ? "Debug Value" : "Symbol Info")
           .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = pal.muted_text})
           .With(Grow()),
@@ -548,7 +729,7 @@ View EditorHoverCard(
 
 [[huxerui::composable]]
 View EditorSignatureHelpCard(
-    std::optional<SignatureOverlayState> sig_state,
+    std::optional<SignatureOverlayPayload> sig_state,
     std::function<void(std::uint32_t)> on_select_signature,
     std::function<void()> on_close
 ) {
@@ -657,7 +838,7 @@ View EditorSignatureHelpCard(
 [[huxerui::composable]]
 View EditorLocationsCard(
     std::shared_ptr<IdeRuntime> runtime,
-    std::optional<LocationsOverlayState> state,
+    std::optional<LocationsOverlayPayload> state,
     std::function<void()> on_close
 ) {
   if (!state) {
@@ -1235,33 +1416,41 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   if (!lang_deco_state.Get() && !doc->is_large_file) {
     lang_deco_state = std::make_shared<IdeLanguageDecorationProvider>(runtime, uri);
   }
+  auto debug_deco_state = UseState<std::shared_ptr<IdeDebugDecorationProvider>>(nullptr);
+  if (!debug_deco_state.Get() && !doc->is_synthetic) {
+    debug_deco_state = std::make_shared<IdeDebugDecorationProvider>(runtime, uri);
+  }
+  const bool is_dark_theme = theme.brightness == ThemeBrightness::Dark;
+  if (const auto dbg_deco = debug_deco_state.Get()) {
+    dbg_deco->SetDarkTheme(is_dark_theme);
+  }
   auto lang_comp_state = UseState<std::shared_ptr<ce::CompletionProvider>>(nullptr);
   if (!lang_comp_state.Get() && !doc->is_large_file && !doc->is_read_only) {
     lang_comp_state = std::make_shared<IdeLanguageCompletionProvider>(runtime, uri, doc->language_id);
   }
 
-  auto hover_overlay = UseState<std::optional<HoverOverlayState>>(std::nullopt);
-  auto signature_overlay = UseState<std::optional<SignatureOverlayState>>(std::nullopt);
-  auto locations_overlay = UseState<std::optional<LocationsOverlayState>>(std::nullopt);
+  auto hover_overlay = UseState<std::optional<HoverOverlayPayload>>(std::nullopt);
+  auto signature_overlay = UseState<std::optional<SignatureOverlayPayload>>(std::nullopt);
+  auto locations_overlay = UseState<std::optional<LocationsOverlayPayload>>(std::nullopt);
   auto code_actions_overlay = UseState<std::optional<std::vector<sdk::CodeAction>>>(std::nullopt);
   auto rename_open = UseState(false);
   auto rename_input = UseState(TextEditingValue{});
   auto rename_pos = UseState(TextPosition{});
 
-  auto holder = UseState<std::shared_ptr<MountedEditorState>>(nullptr);
+  auto holder = UseState<std::shared_ptr<EditorPaneBinding>>(nullptr);
   if (!holder.Get()) {
-    auto created = std::make_shared<MountedEditorState>();
+    auto created = std::make_shared<EditorPaneBinding>();
     created->pane_id = "pane-" + std::to_string(g_next_pane_id.fetch_add(1, std::memory_order_relaxed));
     holder = created;
   }
-  const std::shared_ptr<MountedEditorState> state = holder.Get();
+  const std::shared_ptr<EditorPaneBinding> state = holder.Get();
   auto loading_large = UseState(doc->is_large_file && !cached->loaded_from_disk);
 
   Lifecycle([controller, state] {
     if (state->ready) {
       (void)controller.RequestDecorationRefresh();
     }
-  }, inlay_enabled, semantic_enabled);
+  }, inlay_enabled, semantic_enabled, is_dark_theme);
 
   auto current_cursor_pos = [controller]() -> TextPosition {
     if (const auto c = controller.GetCursorPosition()) {
@@ -1281,25 +1470,43 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       anchor_rect = controller.GetCursorRect();
     }
     const auto offset = ComputeAnchoredOverlayOffset(controller, anchor_rect, 400.0F, 180.0F, false);
-    tasks.Launch([runtime, uri, pos, offset, from_mouse, hover_overlay]() -> Task<void> {
+    const bool debug_paused = runtime->Debug()->Snapshot().status == DebugSessionStatus::Paused;
+    const bool allow_dbg_hover = debug_paused && runtime->Settings()->GetBool("debug.hoverEvaluate", true);
+    const std::string debug_expr = allow_dbg_hover ? ExtractDebugHoverExpression(controller, pos) : std::string{};
+    tasks.Launch([runtime, uri, pos, offset, from_mouse, debug_expr, hover_overlay]() -> Task<void> {
+      std::optional<DebugHoverEval> debug_eval;
+      if (!debug_expr.empty()) {
+        auto eval_res = co_await runtime->Debug()->EvaluateAsync(debug_expr, "hover");
+        if (eval_res.Succeeded() && !eval_res.Value().value.empty()) {
+          debug_eval = DebugHoverEval{
+              .expression = debug_expr,
+              .value = std::move(eval_res.Value().value),
+              .type = std::move(eval_res.Value().type),
+          };
+        }
+      }
       std::vector<sdk::Diagnostic> diags_at_pos;
       for (const auto& d : runtime->Languages()->DiagnosticsForUri(uri)) {
         if (pos.line >= d.range.start.line && pos.line <= d.range.end.line) {
           diags_at_pos.push_back(d);
         }
       }
-      auto hover = co_await runtime->Languages()->HoverAsync(uri, pos);
-      const std::string md = hover ? hover->markdown : std::string{};
-      if (diags_at_pos.empty() && md.empty()) {
+      std::string md;
+      if (!debug_eval) {
+        auto hover = co_await runtime->Languages()->HoverAsync(uri, pos);
+        md = hover ? hover->markdown : std::string{};
+      }
+      if (!debug_eval && diags_at_pos.empty() && md.empty()) {
         if (!from_mouse) {
           hover_overlay = std::nullopt;
           runtime->Workbench()->SetStatusMessage("No hover information available", false);
         }
         co_return;
       }
-      hover_overlay = HoverOverlayState{
+      hover_overlay = HoverOverlayPayload{
+          .debug_eval = std::move(debug_eval),
           .diagnostics = std::move(diags_at_pos),
-          .markdown = md,
+          .markdown = std::move(md),
           .anchor_offset = offset,
           .from_mouse = from_mouse,
       };
@@ -1331,7 +1538,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
             co_return;
           }
           const std::uint32_t active_sig = res->active_signature;
-          signature_overlay = SignatureOverlayState{
+          signature_overlay = SignatureOverlayPayload{
               .help = std::move(*res),
               .active_signature = active_sig,
               .trigger_line = pos.line,
@@ -1409,7 +1616,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         (void)co_await runtime->OpenFileAtPositionAsync(locs.front().uri, locs.front().range.start);
         co_return;
       }
-      locations_overlay = LocationsOverlayState{.title = "Definitions", .locations = std::move(locs)};
+      locations_overlay = LocationsOverlayPayload{.title = "Definitions", .locations = std::move(locs)};
     });
   };
 
@@ -1424,7 +1631,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         runtime->Workbench()->SetStatusMessage("No references found", false);
         co_return;
       }
-      locations_overlay = LocationsOverlayState{.title = "References", .locations = std::move(locs)};
+      locations_overlay = LocationsOverlayPayload{.title = "References", .locations = std::move(locs)};
     });
   };
 
@@ -1514,6 +1721,25 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
     );
 
+    const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+    state->debug_bp_unsubscribe = runtime->Debug()->SubscribeBreakpointsChanged(
+        [norm_uri, controller, state](std::string_view changed_uri) {
+          if (!state->ready) {
+            return;
+          }
+          if (changed_uri.empty() || changed_uri == norm_uri) {
+            (void)controller.RequestDecorationRefresh();
+          }
+        }
+    );
+    state->debug_frame_unsubscribe = runtime->Debug()->SubscribeStoppedFrameChanged(
+        [controller, state](const std::optional<DebugStackFrame>&) {
+          if (state->ready) {
+            (void)controller.RequestDecorationRefresh();
+          }
+        }
+    );
+
     // Bind active editor imperative hooks so menus, shortcuts, mobile symbol bar, and language actions work seamlessly.
     detail::RuntimeInternal::SetActiveEditorHooks(
         *runtime,
@@ -1541,6 +1767,17 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
             .quick_fix = invoke_quick_fix,
             .show_signature_help = [invoke_signature_help]() { invoke_signature_help(std::nullopt, true); },
             .format_document = invoke_format_document,
+            .toggle_breakpoint =
+                [runtime, uri, doc, controller]() {
+                  if (doc->is_synthetic) {
+                    return;
+                  }
+                  const std::uint32_t line =
+                      controller.GetCursorPosition()
+                          ? static_cast<std::uint32_t>(controller.GetCursorPosition()->line)
+                          : doc->cursor.line;
+                  (void)runtime->Debug()->ToggleBreakpoint(uri, line);
+                },
             .dismiss_overlays = dismiss_editor_overlays,
         }
     );
@@ -1581,6 +1818,14 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         state->diag_unsubscribe();
         state->diag_unsubscribe = nullptr;
       }
+      if (state->debug_bp_unsubscribe) {
+        state->debug_bp_unsubscribe();
+        state->debug_bp_unsubscribe = nullptr;
+      }
+      if (state->debug_frame_unsubscribe) {
+        state->debug_frame_unsubscribe();
+        state->debug_frame_unsubscribe = nullptr;
+      }
       detail::RuntimeInternal::ClearActiveEditorHooks(*runtime, uri);
     };
   });
@@ -1598,6 +1843,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   options.settings.render_whitespace = show_whitespace ? ce::WhitespaceRenderMode::ALL : ce::WhitespaceRenderMode::NONE;
   options.settings.gutter_visible = show_line_numbers;
   options.settings.gutter_sticky = sticky_gutter;
+  options.settings.max_gutter_icons = doc->is_synthetic ? 0U : 1U;
   options.settings.current_line_render_mode = ce::CurrentLineRenderMode::BACKGROUND;
   options.key_map = detail::RuntimeInternal::SharedKeyMap();
   options.language_configuration = cached->language_config;
@@ -1607,19 +1853,28 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   if (lang_deco_state.Get()) {
     options.decoration_providers.push_back(lang_deco_state.Get());
   }
+  if (debug_deco_state.Get()) {
+    options.decoration_providers.push_back(debug_deco_state.Get());
+  }
   if (lang_comp_state.Get()) {
     options.completion_providers.push_back(lang_comp_state.Get());
   }
 
   const bool is_read_only = doc->is_read_only;
+  const bool is_synthetic = doc->is_synthetic;
 
   View editor = ce::CodeEditor(controller, std::move(options))
                     .With(Grow())
-                    .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only] {
+                    .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only,
+                                                           is_synthetic] {
                       state->ready = true;
+                      (void)controller.SetEditorIconProvider([](std::string_view icon_id) {
+                        return ResolveDebugGutterImageAsset(icon_id);
+                      });
+                      (void)controller.RequestDecorationRefresh();
                       // Install streamlined high-frequency IDE right-click context menu on the mounted editor session.
                       (void)controller.SetContextMenuItemProvider(
-                          [runtime, is_read_only](const ce::ContextMenuRequest& req) {
+                          [runtime, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
                             std::vector<ce::ContextMenuSection> sections;
                             if (!req.link_target.empty()) {
                               sections.push_back(ce::ContextMenuSection{
@@ -1651,6 +1906,16 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                                      .enabled = !is_read_only},
                                 },
                             });
+                            if (!is_synthetic) {
+                              std::vector<ce::ContextMenuItem> dbg_items;
+                              dbg_items.push_back({.id = "ide.debug.toggle_bp",
+                                                   .label = "Toggle Breakpoint",
+                                                   .secondary_label = "F9"});
+                              if (req.has_selection) {
+                                dbg_items.push_back({.id = "ide.debug.add_watch", .label = "Add Selection to Watch"});
+                              }
+                              sections.push_back(ce::ContextMenuSection{.items = std::move(dbg_items)});
+                            }
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
                                     {.id = "cut",
@@ -1686,8 +1951,13 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                         (void)controller.GotoPosition(ce::TextPosition{doc->cursor.line, doc->cursor.column});
                       }
                     })
+                    .On<ce::EditorEvents::GutterClicked>([runtime, uri, is_synthetic](const ce::GutterClickEvent& ev) {
+                      if (!is_synthetic) {
+                        (void)runtime->Debug()->ToggleBreakpoint(uri, static_cast<std::uint32_t>(ev.line));
+                      }
+                    })
                     .On<ce::EditorEvents::ContextMenuItemClicked>(
-                        [runtime, uri, clipboard](const ce::ContextMenuItemClickEvent& ev) {
+                        [runtime, uri, controller, clipboard](const ce::ContextMenuItemClickEvent& ev) {
                           const std::string& id = ev.item.id;
                           if (id == "ide.lang.def") {
                             (void)runtime->Commands()->Execute("ide.language.gotoDefinition");
@@ -1699,6 +1969,15 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                             (void)runtime->Commands()->Execute("ide.language.codeActions");
                           } else if (id == "ide.lang.format") {
                             (void)runtime->Commands()->Execute("ide.language.formatDocument");
+                          } else if (id == "ide.debug.toggle_bp") {
+                            (void)runtime->Commands()->Execute("ide.debug.toggleBreakpoint");
+                          } else if (id == "ide.debug.add_watch") {
+                            const std::string sel = controller.GetSelectedText();
+                            if (!sel.empty()) {
+                              (void)runtime->Debug()->AddWatch(sel);
+                              runtime->Workbench()->ShowPanel("ide.debug", false);
+                              runtime->Workbench()->SetStatusMessage("Added to Watch", false);
+                            }
                           } else if (id == "ide.copy_path") {
                             CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
                           } else if (id == "ide.reveal") {
@@ -1714,7 +1993,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                               static_cast<std::uint32_t>(evt.cursor_position.line),
                               static_cast<std::uint32_t>(evt.cursor_position.column),
                           };
-                          runtime->Documents()->UpdateCursorState(uri, pos);
+                          runtime->Documents()->UpdateCursor(uri, pos);
                           runtime->Workbench()->SetActiveCursor(pos);
                           if (const auto sig = signature_overlay.Get(); sig && sig->trigger_line != pos.line) {
                             signature_overlay = std::nullopt;
@@ -1855,11 +2134,18 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const bool hover_anchored = current_hover.has_value() && current_hover->anchor_offset.has_value();
   const bool sig_anchored = current_sig.has_value() && current_sig->anchor_offset.has_value();
 
+  auto add_watch_from_hover = [runtime, hover_overlay](std::string expr) {
+    (void)runtime->Debug()->AddWatch(std::move(expr));
+    runtime->Workbench()->ShowPanel("ide.debug", false);
+    runtime->Workbench()->SetStatusMessage("Added expression to Watch", false);
+    hover_overlay = std::nullopt;
+  };
+
   View anchored_hover_layer;
   if (hover_anchored) {
     const Point pt = *current_hover->anchor_offset;
     anchored_hover_layer = Stack {
-      EditorHoverCard(current_hover, [hover_overlay] { hover_overlay = std::nullopt; }),
+      EditorHoverCard(current_hover, add_watch_from_hover, [hover_overlay] { hover_overlay = std::nullopt; }),
     }.With(
         Padding(EdgeInsets{.top = pt.y, .right = 12.0F, .bottom = 0.0F, .left = pt.x}),
         Align(HorizontalAlignment::Start, VerticalAlignment::Start)
@@ -1895,7 +2181,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         EditorFindBar(runtime, controller, is_read_only),
         EditorRenameBar(runtime, uri, rename_open, rename_input, rename_pos),
         hover_anchored ? View{}
-                       : EditorHoverCard(current_hover, [hover_overlay] { hover_overlay = std::nullopt; }),
+                       : EditorHoverCard(current_hover, add_watch_from_hover,
+                                         [hover_overlay] { hover_overlay = std::nullopt; }),
         sig_anchored
             ? View{}
             : EditorSignatureHelpCard(

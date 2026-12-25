@@ -20,7 +20,7 @@ IoError ToIoError(const sqlite::Error& err) {
   return IoError{IoErrorCode::Io, "SQLite error: " + err.Message()};
 }
 
-json SerializeSessionPayload(const WorkspaceSessionState& s) {
+json SerializeSessionPayload(const WorkspaceSessionRecord& s) {
   json tabs = json::array();
   for (const auto& t : s.open_tabs) {
     tabs.push_back(json{
@@ -53,8 +53,8 @@ json SerializeSessionPayload(const WorkspaceSessionState& s) {
   return obj;
 }
 
-WorkspaceSessionState DeserializeSessionPayload(std::string workspace_uri, const std::string& payload_str) {
-  WorkspaceSessionState s;
+WorkspaceSessionRecord DeserializeSessionPayload(std::string workspace_uri, const std::string& payload_str) {
+  WorkspaceSessionRecord s;
   s.workspace_uri = std::move(workspace_uri);
   try {
     const json obj = json::parse(payload_str);
@@ -231,11 +231,11 @@ public:
     co_return IoResult<void>::Success();
   }
 
-  Task<IoResult<std::optional<WorkspaceSessionState>>> LoadSessionAsync(std::string workspace_uri) override {
+  Task<IoResult<std::optional<WorkspaceSessionRecord>>> LoadSessionAsync(std::string workspace_uri) override {
     if (!db_) {
       auto init = co_await InitializeAsync();
       if (!init.Succeeded()) {
-        co_return IoResult<std::optional<WorkspaceSessionState>>::Failure(init.Error());
+        co_return IoResult<std::optional<WorkspaceSessionRecord>>::Failure(init.Error());
       }
     }
     auto rows = co_await db_->QueryAsync<std::string>(
@@ -246,17 +246,17 @@ public:
         workspace_uri
     );
     if (!rows) {
-      co_return IoResult<std::optional<WorkspaceSessionState>>::Failure(ToIoError(rows.Error()));
+      co_return IoResult<std::optional<WorkspaceSessionRecord>>::Failure(ToIoError(rows.Error()));
     }
     if (rows->empty()) {
-      co_return IoResult<std::optional<WorkspaceSessionState>>::Success(std::nullopt);
+      co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(std::nullopt);
     }
-    co_return IoResult<std::optional<WorkspaceSessionState>>::Success(
+    co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(
         DeserializeSessionPayload(std::move(workspace_uri), rows->front())
     );
   }
 
-  Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionState session) override {
+  Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionRecord session) override {
     if (!db_) {
       auto init = co_await InitializeAsync();
       if (!init.Succeeded()) {

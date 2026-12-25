@@ -262,11 +262,12 @@ public:
     }
     co_return sdk::DapLaunchSpec{
         .adapter_id = "lldb-dap",
-        .adapter_executable = "lldb-dap",
+        .adapter_executable = {},
         .adapter_arguments = {},
         .remote_endpoint = std::nullopt,
         .launch_arguments_json =
-            "{\"program\":\"" + artifact_path.string() + "\",\"cwd\":\"" + *local_opt + "\"}",
+            "{\"program\":\"" + EscapeJsonString(artifact_path.string()) +
+            "\",\"cwd\":\"" + EscapeJsonString(*local_opt) + "\"}",
     };
   }
 

@@ -216,6 +216,7 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
           cmd_item("Search", "ide.search.findInFiles"),
           cmd_item("Source Control", "ide.git.focus"),
           cmd_item("Terminal", "ide.terminal.toggle"),
+          cmd_item("Debug", "ide.panel.debug"),
           cmd_item("Build & Run", "ide.build.toggle"),
           cmd_item("Output", "ide.output.toggle"),
           MenuSection{},
@@ -240,6 +241,16 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
           cmd_item("Build Active Target", "ide.project.build"),
           cmd_item("Run Active Configuration", "ide.project.run"),
           cmd_item("Stop Running Task", "ide.project.stop"),
+          MenuSection{},
+          cmd_item("Start / Continue Debugging", "ide.debug.start"),
+          cmd_item("Stop Debugging", "ide.debug.stop"),
+          cmd_item("Pause Debugging", "ide.debug.pause"),
+          cmd_item("Step Over", "ide.debug.stepOver"),
+          cmd_item("Step Into", "ide.debug.stepInto"),
+          cmd_item("Step Out", "ide.debug.stepOut"),
+          MenuSection{},
+          cmd_item("Toggle Breakpoint", "ide.debug.toggleBreakpoint"),
+          cmd_item("Remove All Breakpoints", "ide.debug.clearBreakpoints"),
           MenuSection{},
           cmd_item("Sync Projects", "ide.project.sync"),
           cmd_item("Refresh Target Devices", "ide.project.refreshDevices"),
@@ -596,6 +607,21 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
           .order = 12,
       },
       [](const std::shared_ptr<IdeRuntime>& rt) { return ProblemsPanelView(rt); }
+  );
+
+  // DAP Debug workbench panel (Bottom by default; zero footprint until debugging starts).
+  runtime.Panels()->RegisterPanel(
+      PanelDescriptor{
+          .id = "ide.debug",
+          .title = "Debug",
+          .icon_id = "bug",
+          .preferred_zone = PanelZone::Bottom,
+          .allowed_zones = {PanelZone::Bottom, PanelZone::Left, PanelZone::Right},
+          .default_visible = false,
+          .preferred_extent_dp = 270,
+          .order = 25,
+      },
+      [](const std::shared_ptr<IdeRuntime>& rt) { return DebugPanelView(rt); }
   );
 
   // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).

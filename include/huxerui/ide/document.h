@@ -282,7 +282,7 @@ public:
   /// @param uri Canonical document URI.
   /// @param cursor Latest zero-based line / UTF-16 column cursor position.
   /// @param scroll_y Latest vertical scroll offset in logical dp.
-  void UpdateCursorState(std::string_view uri, TextPosition cursor, float scroll_y = 0.0F);
+  void UpdateCursor(std::string_view uri, TextPosition cursor, float scroll_y = 0.0F);
 
   /// @brief Marks an open document clean at its current version (for example when Undo reaches saved state).
   /// @param uri Canonical document URI.

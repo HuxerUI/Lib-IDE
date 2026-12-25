@@ -28,7 +28,7 @@ struct TerminalTab final {
   terminal::TerminalSession session;
 };
 
-struct TerminalPanelState final {
+struct TerminalSessionController final {
   std::uint64_t next_id = 1;
   std::vector<std::shared_ptr<TerminalTab>> tabs;
   std::uint64_t active_id = 0;
@@ -171,7 +171,7 @@ terminal::TerminalCommandOptions BuildMobileWebCommands(std::shared_ptr<IdeRunti
 
 Task<void> SpawnTerminalTabAsync(
     std::shared_ptr<IdeRuntime> runtime,
-    std::shared_ptr<TerminalPanelState> state,
+    std::shared_ptr<TerminalSessionController> state,
     State<std::uint64_t> revision
 ) {
   const std::uint64_t id = state->next_id++;
@@ -224,9 +224,9 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
   auto revision = UseState<std::uint64_t>(0);
-  auto holder = UseState<std::shared_ptr<TerminalPanelState>>(nullptr);
+  auto holder = UseState<std::shared_ptr<TerminalSessionController>>(nullptr);
   if (!holder.Get()) {
-    holder = std::make_shared<TerminalPanelState>();
+    holder = std::make_shared<TerminalSessionController>();
   }
   const auto state = holder.Get();
 

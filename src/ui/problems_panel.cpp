@@ -45,7 +45,7 @@ struct ProblemTreeNode final {
   std::vector<std::shared_ptr<ProblemTreeNode>> children;
 };
 
-struct ProblemTreeState final {
+struct ProblemsTreeController final {
   std::set<std::string, std::less<>> collapsed_uris;
   std::string selected_id;
 };
@@ -177,7 +177,7 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto current_only = UseState(false);
   auto filter_val = UseState(TextEditingValue{});
   auto tree_rev = UseState<std::uint64_t>(0);
-  const auto tree_state = UseState(std::make_shared<ProblemTreeState>()).Get();
+  const auto tree_state = UseState(std::make_shared<ProblemsTreeController>()).Get();
   (void)static_cast<std::uint64_t>(tree_rev);
 
   const bool err_on = static_cast<bool>(show_errors);

@@ -55,7 +55,7 @@ struct TabSessionEntry {
 };
 
 /// @brief Persisted dockable panel visibility, active tab selection, and split extents in logical dp.
-struct WorkbenchLayoutState {
+struct WorkbenchLayoutRecord {
   /// Whether the left sidebar zone is visible on desktop viewports.
   bool left_visible = false;
   /// Whether the right sidebar zone is visible on desktop viewports.
@@ -75,12 +75,12 @@ struct WorkbenchLayoutState {
   /// Saved height of the bottom panel in logical dp.
   float bottom_height_dp = 220.0F;
 
-  bool operator==(const WorkbenchLayoutState&) const = default;
+  bool operator==(const WorkbenchLayoutRecord&) const = default;
 };
 
-/// @brief Complete persisted workbench session for one workspace (or the global L0 session).
-struct WorkspaceSessionState {
-  /// Canonical workspace root URI, or empty string for the L0 single-file global session.
+/// @brief Complete persisted workbench session record for one workspace (or global single-file session).
+struct WorkspaceSessionRecord {
+  /// Canonical workspace root URI, or empty string for the global single-file session.
   std::string workspace_uri;
   /// Optional `FileReference` persistence key used to restore platform folder access grants.
   std::optional<std::string> workspace_remember_key;
@@ -89,9 +89,9 @@ struct WorkspaceSessionState {
   /// Canonical URI of the tab focused when the session was saved.
   std::string active_tab_uri;
   /// Persisted dockable zone visibility, active panel IDs, and split extents.
-  WorkbenchLayoutState layout;
+  WorkbenchLayoutRecord layout;
 
-  bool operator==(const WorkspaceSessionState&) const = default;
+  bool operator==(const WorkspaceSessionRecord&) const = default;
 };
 
 /// @brief Asynchronous persistence interface for recents, workspace sessions, and preferences.
@@ -118,15 +118,15 @@ public:
   /// @return Lazy `Task` resolving to success or an `IoError`.
   virtual Task<IoResult<void>> RecordRecentAsync(RecentEntry entry) = 0;
 
-  /// @brief Loads the persisted session for `workspace_uri`.
-  /// @param workspace_uri Canonical workspace URI, or empty string to load the L0 global session.
+  /// @brief Loads the persisted session record for `workspace_uri`.
+  /// @param workspace_uri Canonical workspace URI, or empty string to load the global single-file session.
   /// @return Lazy `Task` resolving to the stored session, `std::nullopt` if none exists, or an `IoError`.
-  virtual Task<IoResult<std::optional<WorkspaceSessionState>>> LoadSessionAsync(std::string workspace_uri) = 0;
+  virtual Task<IoResult<std::optional<WorkspaceSessionRecord>>> LoadSessionAsync(std::string workspace_uri) = 0;
 
-  /// @brief Saves or overwrites the persisted session for `session.workspace_uri`.
-  /// @param session Complete session state snapshot to persist.
+  /// @brief Saves or overwrites the persisted session record for `session.workspace_uri`.
+  /// @param session Complete session record to persist.
   /// @return Lazy `Task` resolving to success or an `IoError`.
-  virtual Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionState session) = 0;
+  virtual Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionRecord session) = 0;
 
   /// @brief Reads a UTF-8 user preference value by key.
   /// @param key Preference key (for example `"theme.dark"`).

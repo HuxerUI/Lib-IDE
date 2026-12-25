@@ -638,7 +638,7 @@ int main() {
   ui.Find(testing::UiSelector::Key("run-config-variant-RelWithDebInfo")).Tap();
   EXPECT(WaitForCondition(ui, [&] {
     const auto s = runtime->Projects()->Snapshot();
-    return s.active_variant_id == "RelWithDebInfo" && s.state == ProjectRunState::Idle;
+    return s.active_variant_id == "RelWithDebInfo" && s.activity == ProjectActivity::Idle;
   }));
   // Returned cleanly to main view; Escape now dismisses the popover.
   ui.PressKey(Key::Escape);

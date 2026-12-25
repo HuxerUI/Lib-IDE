@@ -31,6 +31,7 @@
 #include <huxerui/ide/app.h>
 #include <huxerui/ide/command.h>
 #include <huxerui/ide/contracts.h>
+#include <huxerui/ide/debug.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/language.h>

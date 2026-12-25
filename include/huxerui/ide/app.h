@@ -23,6 +23,7 @@
 #include <huxerui/file.h>
 #include <huxerui/vector.h>
 #include <huxerui/ide/command.h>
+#include <huxerui/ide/debug.h>
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/language.h>
@@ -208,6 +209,10 @@ public:
   /// @brief Returns the language intelligence manager coordinating LSP and plugin language providers.
   /// @return Non-null shared pointer to `LanguageManager`.
   std::shared_ptr<LanguageManager> Languages() const noexcept;
+
+  /// @brief Returns the DAP debug manager coordinating breakpoints, adapters, call stacks, variables, and console.
+  /// @return Non-null shared pointer to `DebugManager`.
+  std::shared_ptr<DebugManager> Debug() const noexcept;
 
   // -- High-Level Workspace, Document & Editor Actions ---------------------
 

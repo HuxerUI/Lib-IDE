@@ -107,6 +107,8 @@ struct ActiveEditorHooks final {
   std::function<void()> show_signature_help;
   /// Formats the active selection or entire document via the active language server.
   std::function<void()> format_document;
+  /// Toggles a debug breakpoint at the active editor caret line.
+  std::function<void()> toggle_breakpoint;
   /// Dismisses any visible editor language overlays (hover, signature help, references, code actions, rename).
   std::function<bool()> dismiss_overlays;
 };

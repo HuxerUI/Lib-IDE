@@ -71,7 +71,7 @@ struct OutlineNode final {
   std::vector<std::shared_ptr<OutlineNode>> children;
 };
 
-struct OutlineUiState final {
+struct OutlineTreeController final {
   std::atomic<std::uint64_t> request_gen{0};
   std::set<std::string, std::less<>> collapsed_ids;
   std::string selected_id;
@@ -193,7 +193,7 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto filter_val = UseState(TextEditingValue{});
   auto refresh_epoch = UseState<std::uint64_t>(0);
   auto tree_rev = UseState<std::uint64_t>(0);
-  const auto ui_state = UseState(std::make_shared<OutlineUiState>()).Get();
+  const auto ui_state = UseState(std::make_shared<OutlineTreeController>()).Get();
   (void)static_cast<std::uint64_t>(tree_rev);
 
   const std::uint64_t epoch = refresh_epoch;

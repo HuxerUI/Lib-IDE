@@ -2,6 +2,7 @@
 #include <huxerui/ide.h>
 
 #include <app_resources.h>
+#include "debug/lldb_dap_provider.h"
 #include "nib_icon.h"
 #include "nib_themes.h"
 #include "projects/cmake_project_system.h"
@@ -269,6 +270,7 @@ void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
   RegisterNibLanguageServers(runtime);
+  nib::debug::RegisterNibDebugProviders(runtime);
 
   // Register Nib's built-in ProjectSystems strictly through Lib-IDE's public ProjectManager API.
   const std::weak_ptr<ide::ProjectManager> projects = runtime.Projects();

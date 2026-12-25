@@ -140,7 +140,7 @@ public:
           .module_id = snap.modules.front().id,
           .build_task_id = "huxerui:build:selected",
           .kind = "app",
-          .supports_debug = false,
+          .supports_debug = !host_plat.empty(),
       });
     } else {
       // Library project: expose Build Library + Build/Run for each example app.
@@ -164,7 +164,7 @@ public:
             .module_id = "example:" + ex.dir_name,
             .build_task_id = build_id,
             .kind = "app",
-            .supports_debug = false,
+            .supports_debug = !host_plat.empty(),
         });
       }
       snap.tasks.push_back(sdk::ProjectTask{
@@ -334,11 +334,52 @@ public:
   }
 
   huxerui::Task<std::optional<huxerui::ide::sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
+      std::string directory_uri,
+      std::string run_config_id,
+      std::optional<std::string> device_id
   ) override {
-    co_return std::nullopt;
+    using namespace huxerui::ide;
+    const auto local_opt = VfsRegistry::UriToLocalPath(directory_uri);
+    const std::string host_plat = HostDesktopPlatform();
+    if (!local_opt || host_plat.empty()) {
+      co_return std::nullopt;
+    }
+    const auto [platform, cli_device] = ResolveTargetPlatformAndDevice(device_id);
+    (void)cli_device;
+    if (platform != host_plat) {
+      co_return std::nullopt;
+    }
+
+    const std::filesystem::path root(*local_opt);
+    std::filesystem::path project_dir = root;
+    std::string target_name;
+    if (run_config_id.starts_with("huxerui:run:example:")) {
+      const std::string ex_dir = run_config_id.substr(std::string_view("huxerui:run:example:").size());
+      project_dir = root / "examples" / ex_dir;
+      if (const auto ex_plan = ParseHuxerProjectFile(project_dir / "HuxerUIProject.cmake")) {
+        target_name = ex_plan->target.empty() ? ex_dir : ex_plan->target;
+      } else {
+        target_name = ex_dir;
+      }
+    } else if (const auto root_plan = ParseHuxerProjectFile(root / "HuxerUIProject.cmake")) {
+      target_name = root_plan->target.empty() ? root.filename().string() : root_plan->target;
+    }
+
+    const std::string variant = ActiveVariantFor(directory_uri);
+    const auto exe_path = LocateBuiltDesktopExecutable(project_dir, platform, variant, target_name);
+    if (!exe_path) {
+      co_return std::nullopt;
+    }
+
+    co_return sdk::DapLaunchSpec{
+        .adapter_id = "lldb-dap",
+        .adapter_executable = {},
+        .adapter_arguments = {},
+        .remote_endpoint = std::nullopt,
+        .launch_arguments_json =
+            "{\"program\":\"" + EscapeJsonString(exe_path->string()) +
+            "\",\"cwd\":\"" + EscapeJsonString(project_dir.string()) + "\"}",
+    };
   }
 
 private:
@@ -399,6 +440,60 @@ private:
       return a.dir_name < b.dir_name;
     });
     return out;
+  }
+
+  static std::optional<std::filesystem::path> LocateBuiltDesktopExecutable(
+      const std::filesystem::path& project_dir,
+      const std::string& platform,
+      const std::string& variant,
+      const std::string& target_name
+  ) {
+    const std::filesystem::path hux_build = project_dir / ".huxerui" / "build";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(hux_build, ec)) {
+      return std::nullopt;
+    }
+    for (const auto& home_dir : std::filesystem::directory_iterator(hux_build, ec)) {
+      if (!home_dir.is_directory(ec)) {
+        continue;
+      }
+      const std::filesystem::path out_dir = home_dir.path() / platform / variant;
+      if (!std::filesystem::is_directory(out_dir, ec)) {
+        continue;
+      }
+      if (platform == "macos") {
+        if (!target_name.empty()) {
+          const std::filesystem::path bundle_bin = out_dir / (target_name + ".app") / "Contents" / "MacOS" / target_name;
+          if (std::filesystem::is_regular_file(bundle_bin, ec)) {
+            return bundle_bin;
+          }
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(out_dir, ec)) {
+          if (entry.is_directory(ec) && entry.path().extension() == ".app") {
+            const std::string stem = entry.path().stem().string();
+            const std::filesystem::path cand = entry.path() / "Contents" / "MacOS" / stem;
+            if (std::filesystem::is_regular_file(cand, ec)) {
+              return cand;
+            }
+          }
+        }
+      } else if (platform == "windows") {
+        if (!target_name.empty()) {
+          const std::filesystem::path exe = out_dir / (target_name + ".exe");
+          if (std::filesystem::is_regular_file(exe, ec)) {
+            return exe;
+          }
+        }
+      } else {
+        if (!target_name.empty()) {
+          const std::filesystem::path bin = out_dir / target_name;
+          if (std::filesystem::is_regular_file(bin, ec)) {
+            return bin;
+          }
+        }
+      }
+    }
+    return std::nullopt;
   }
 
   static std::optional<std::string> FindExistingCompileCommandsDir(

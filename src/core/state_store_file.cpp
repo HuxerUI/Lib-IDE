@@ -37,7 +37,7 @@ RecentEntry DeserializeRecent(const json& obj) {
   return r;
 }
 
-json SerializeSession(const WorkspaceSessionState& s) {
+json SerializeSession(const WorkspaceSessionRecord& s) {
   json tabs = json::array();
   for (const auto& t : s.open_tabs) {
     tabs.push_back({
@@ -71,8 +71,8 @@ json SerializeSession(const WorkspaceSessionState& s) {
   return obj;
 }
 
-WorkspaceSessionState DeserializeSession(const json& obj) {
-  WorkspaceSessionState s;
+WorkspaceSessionRecord DeserializeSession(const json& obj) {
+  WorkspaceSessionRecord s;
   s.workspace_uri = obj.value("workspace_uri", std::string{});
   s.active_tab_uri = obj.value("active_tab_uri", std::string{});
   if (obj.contains("workspace_remember_key") && obj["workspace_remember_key"].is_string()) {
@@ -180,19 +180,19 @@ public:
     co_return co_await FlushAsync();
   }
 
-  Task<IoResult<std::optional<WorkspaceSessionState>>> LoadSessionAsync(std::string workspace_uri) override {
+  Task<IoResult<std::optional<WorkspaceSessionRecord>>> LoadSessionAsync(std::string workspace_uri) override {
     if (!initialized_) {
       (void)co_await InitializeAsync();
     }
     std::lock_guard lock(mutex_);
     const auto it = sessions_.find(workspace_uri);
     if (it == sessions_.end()) {
-      co_return IoResult<std::optional<WorkspaceSessionState>>::Success(std::nullopt);
+      co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(std::nullopt);
     }
-    co_return IoResult<std::optional<WorkspaceSessionState>>::Success(it->second);
+    co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(it->second);
   }
 
-  Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionState session) override {
+  Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionRecord session) override {
     if (!initialized_) {
       (void)co_await InitializeAsync();
     }
@@ -262,7 +262,7 @@ private:
   bool initialized_ = false;
   mutable std::mutex mutex_;
   std::vector<RecentEntry> recents_;
-  std::map<std::string, WorkspaceSessionState, std::less<>> sessions_;
+  std::map<std::string, WorkspaceSessionRecord, std::less<>> sessions_;
   std::map<std::string, std::string, std::less<>> preferences_;
 };
 

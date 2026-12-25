@@ -248,7 +248,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
     if (const auto metrics = diff_ctrl.GetModifiedEditor().GetScrollMetrics(); metrics.has_value()) {
       scroll_y = static_cast<float>(metrics->scroll_y);
     }
-    runtime->Documents()->UpdateCursorState(
+    runtime->Documents()->UpdateCursor(
         session_uri, TextPosition{static_cast<std::uint32_t>(target_line), 0U}, scroll_y);
   };
 

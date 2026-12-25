@@ -147,6 +147,7 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<IdeThemeRegistry> themes;
   std::shared_ptr<ProjectManager> projects;
   std::shared_ptr<LanguageManager> languages;
+  std::shared_ptr<DebugManager> debug;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
   DocumentEventBus::Subscription doc_bus_subscription;
@@ -321,6 +322,7 @@ IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->projects = std::make_shared<ProjectManager>(impl_->workspace);
   impl_->languages = std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs);
   impl_->languages->AttachDocumentViews(impl_->document_views);
+  impl_->debug = std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects);
 }
 
 IdeRuntime::~IdeRuntime() {
@@ -352,6 +354,7 @@ std::shared_ptr<SettingsRegistry> IdeRuntime::Settings() const noexcept { return
 std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return impl_->themes; }
 std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return impl_->projects; }
 std::shared_ptr<LanguageManager> IdeRuntime::Languages() const noexcept { return impl_->languages; }
+std::shared_ptr<DebugManager> IdeRuntime::Debug() const noexcept { return impl_->debug; }
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   if (impl_->initialized) {
@@ -654,6 +657,39 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .default_value = true,
         .order = 10,
     });
+    s.Register(SettingDescriptor{
+        .id = "debug.buildBeforeLaunch",
+        .category = "Debug",
+        .subcategory = "General",
+        .title = "Build Before Launching Debugger",
+        .description = "Automatically build the active run configuration before starting a DAP debug session.",
+        .keywords = {"debug", "build", "launch", "dap"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 10,
+    });
+    s.Register(SettingDescriptor{
+        .id = "debug.openPanelOnStart",
+        .category = "Debug",
+        .subcategory = "General",
+        .title = "Open Debug Panel on Start",
+        .description = "Automatically reveal the Debug panel when a debugging session starts.",
+        .keywords = {"debug", "panel", "auto", "open"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 20,
+    });
+    s.Register(SettingDescriptor{
+        .id = "debug.hoverEvaluate",
+        .category = "Debug",
+        .subcategory = "General",
+        .title = "Evaluate Variables on Hover",
+        .description = "Evaluate symbols under the mouse pointer via DAP while paused in a debug session.",
+        .keywords = {"debug", "hover", "evaluate", "variables", "inspect"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 30,
+    });
   }
 
   // Keep WorkbenchController and IdeThemeRegistry live-synced whenever a core setting changes.
@@ -800,6 +836,10 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           if (const auto* b = std::get_if<bool>(&value)) {
             impl->languages->SetSemanticHighlightingEnabled(*b);
           }
+        } else if (id == "debug.buildBeforeLaunch") {
+          if (const auto* b = std::get_if<bool>(&value)) {
+            impl->debug->SetBuildBeforeLaunch(*b);
+          }
         }
       });
 
@@ -811,6 +851,26 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
     return std::nullopt;
   });
+
+  impl_->debug->SetSourceNavigator([weak_rt_for_lang](std::string uri, TextPosition position) {
+    auto rt = weak_rt_for_lang.lock();
+    if (!rt) {
+      return;
+    }
+    if (auto scope = detail::RuntimeInternal::AppTaskScope(*rt)) {
+      scope->Launch([rt, uri = std::move(uri), position]() -> Task<void> {
+        (void)co_await rt->OpenFileAtPositionAsync(uri, position);
+      });
+    }
+  });
+  impl_->debug->SetDiagnosticLogger([weak_impl](std::string_view source, std::string message, bool is_error) {
+    if (auto impl = weak_impl.lock(); impl && impl->workbench) {
+      impl->workbench->AppendOutput(std::string(source), std::move(message), is_error);
+    }
+  });
+  if (impl_->state_store) {
+    impl_->debug->AttachStateStore(impl_->state_store);
+  }
 
   // Automatically maintain `hasActiveDocument`, clean up caches on DidClose, and sync LanguageManager.
   impl_->doc_bus_subscription = impl_->documents->EventBus().Subscribe([weak_impl](const DocumentEvent& evt) {
@@ -837,6 +897,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
     if (impl->languages) {
       impl->languages->HandleDocumentEvent(evt);
+    }
+    if (impl->debug) {
+      impl->debug->HandleDocumentEvent(evt);
     }
   });
 
@@ -880,10 +943,21 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
   impl_->workspace->BindTaskScope(scope);
   impl_->projects->BindTaskScope(scope);
   impl_->languages->BindTaskScope(scope);
+  impl_->debug->BindTaskScope(scope);
   if (impl_->state_store) {
     impl_->settings->AttachStore(impl_->state_store, scope);
+    impl_->debug->AttachStateStore(impl_->state_store);
     auto settings = impl_->settings;
-    scope.Launch([settings]() -> Task<void> { co_await settings->LoadFromStoreAsync(); });
+    auto debug = impl_->debug;
+    auto workspace = impl_->workspace;
+    scope.Launch([settings, debug, workspace]() -> Task<void> {
+      co_await settings->LoadFromStoreAsync();
+      if (workspace->Snapshot().active_folder_uri.empty() &&
+          debug->Snapshot().status == DebugSessionStatus::Idle &&
+          debug->AllBreakpoints().empty()) {
+        co_await debug->ResetAndRestoreForWorkspaceAsync();
+      }
+    });
   }
 }
 
@@ -1613,6 +1687,224 @@ void IdeRuntime::RegisterCoreCommands() {
         }
       }
   );
+
+  // -- Debug Commands (DAP Session, Stepping & Breakpoints) --
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.start",
+          .title = "Start Debugging / Continue",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F5, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          const auto snap = self->Debug()->Snapshot();
+          if (snap.status == DebugSessionStatus::Paused) {
+            self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+              auto res = co_await self->Debug()->ContinueAsync();
+              if (!res.Succeeded()) {
+                self->Workbench()->SetStatusMessage("Continue failed: " + res.Error().message, true);
+              }
+            });
+            return;
+          }
+          if (snap.status != DebugSessionStatus::Idle) {
+            self->Workbench()->ShowPanel("ide.debug", false);
+            return;
+          }
+          if (self->Settings()->GetBool("debug.openPanelOnStart", true)) {
+            self->Workbench()->ShowPanel("ide.debug", false);
+          }
+          self->Workbench()->SetStatusMessage("Starting debug session...", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->StartActiveProjectAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Debug failed: " + res.Error().message, true);
+            } else {
+              self->Workbench()->SetStatusMessage("Debugging active", false);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.stop",
+          .title = "Stop Debugging",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F5, KeyModifiers{.shift = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Debug()->Snapshot().status == DebugSessionStatus::Idle) {
+            return;
+          }
+          self->Workbench()->SetStatusMessage("Stopping debug session...", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            co_await self->Debug()->StopAsync();
+            self->Workbench()->SetStatusMessage("Debug session stopped", false);
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.restart",
+          .title = "Restart Debugging",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F5, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->RestartAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Restart debug failed: " + res.Error().message, true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.pause",
+          .title = "Pause Debugging",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F6, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Debug()->Snapshot().status != DebugSessionStatus::Running) {
+            return;
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->PauseAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Pause failed: " + res.Error().message, true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.stepOver",
+          .title = "Step Over",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F10, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Debug()->Snapshot().status != DebugSessionStatus::Paused) {
+            return;
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->StepOverAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Step over failed: " + res.Error().message, true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.stepInto",
+          .title = "Step Into",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F11, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Debug()->Snapshot().status != DebugSessionStatus::Paused) {
+            return;
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->StepIntoAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Step into failed: " + res.Error().message, true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.stepOut",
+          .title = "Step Out",
+          .category = "Debug",
+          .default_shortcut = KeyChord{Key::F11, KeyModifiers{.shift = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Debug()->Snapshot().status != DebugSessionStatus::Paused) {
+            return;
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Debug()->StepOutAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Step out failed: " + res.Error().message, true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.toggleBreakpoint",
+          .title = "Toggle Breakpoint",
+          .category = "Debug",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F9, KeyModifiers{}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->toggle_breakpoint) {
+            hooks->toggle_breakpoint();
+            return;
+          }
+          const std::string uri = self->Documents()->ActiveUri();
+          if (auto doc = self->Documents()->Find(uri); doc && !doc->is_synthetic) {
+            (void)self->Debug()->ToggleBreakpoint(uri, doc->cursor.line);
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.debug.clearBreakpoints",
+          .title = "Remove All Breakpoints",
+          .category = "Debug",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Debug()->ClearAllBreakpoints();
+          self->Workbench()->SetStatusMessage("All breakpoints removed", false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.panel.debug",
+          .title = "Toggle Debug Panel",
+          .category = "View",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Workbench()->ShowPanel("ide.debug", true);
+        }
+      }
+  );
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
@@ -1632,6 +1924,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
   }
   impl_->projects->ResetForWorkspaceChange();
   impl_->languages->ResetForWorkspaceChange();
+  co_await impl_->debug->ResetAndRestoreForWorkspaceAsync();
   impl_->commands->SetContext("hasProjects", false);
 
   // Start Git discovery and status scan immediately before persistence or full directory indexing
@@ -1666,7 +1959,7 @@ Task<bool> IdeRuntime::OpenFileAtPositionAsync(std::string uri, TextPosition pos
   if (!opened.Succeeded()) {
     co_return false;
   }
-  impl_->documents->UpdateCursorState(canonical, position);
+  impl_->documents->UpdateCursor(canonical, position);
   impl_->workbench->SetActiveCursor(position);
 
   std::function<bool(TextPosition)> goto_fn;
@@ -1812,15 +2105,15 @@ Task<void> IdeRuntime::SaveSessionAsync() {
   if (!impl_->state_store) {
     co_return;
   }
-  WorkspaceSessionState state;
-  state.workspace_uri = impl_->workspace->Snapshot().active_folder_uri;
-  state.active_tab_uri = impl_->documents->ActiveUri();
+  WorkspaceSessionRecord session;
+  session.workspace_uri = impl_->workspace->Snapshot().active_folder_uri;
+  session.active_tab_uri = impl_->documents->ActiveUri();
   for (const auto& doc : impl_->documents->OpenDocuments()) {
     const std::string scheme = VfsRegistry::ExtractScheme(doc->uri);
     if (doc->is_untitled || doc->is_synthetic || scheme == "memory") {
       continue;
     }
-    state.open_tabs.push_back(TabSessionEntry{
+    session.open_tabs.push_back(TabSessionEntry{
         .uri = doc->uri,
         .cursor_line = doc->cursor.line,
         .cursor_column = doc->cursor.column,
@@ -1828,17 +2121,17 @@ Task<void> IdeRuntime::SaveSessionAsync() {
         .pinned = doc->is_pinned,
     });
   }
-  state.layout.left_visible = impl_->workbench->IsZoneVisible(PanelZone::Left);
-  state.layout.right_visible = impl_->workbench->IsZoneVisible(PanelZone::Right);
-  state.layout.bottom_visible = impl_->workbench->IsZoneVisible(PanelZone::Bottom);
-  state.layout.active_left_panel = impl_->workbench->ActivePanelInZone(PanelZone::Left);
-  state.layout.active_right_panel = impl_->workbench->ActivePanelInZone(PanelZone::Right);
-  state.layout.active_bottom_panel = impl_->workbench->ActivePanelInZone(PanelZone::Bottom);
-  state.layout.left_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Left);
-  state.layout.right_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Right);
-  state.layout.bottom_height_dp = impl_->workbench->ZoneExtentDp(PanelZone::Bottom);
+  session.layout.left_visible = impl_->workbench->IsZoneVisible(PanelZone::Left);
+  session.layout.right_visible = impl_->workbench->IsZoneVisible(PanelZone::Right);
+  session.layout.bottom_visible = impl_->workbench->IsZoneVisible(PanelZone::Bottom);
+  session.layout.active_left_panel = impl_->workbench->ActivePanelInZone(PanelZone::Left);
+  session.layout.active_right_panel = impl_->workbench->ActivePanelInZone(PanelZone::Right);
+  session.layout.active_bottom_panel = impl_->workbench->ActivePanelInZone(PanelZone::Bottom);
+  session.layout.left_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Left);
+  session.layout.right_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Right);
+  session.layout.bottom_height_dp = impl_->workbench->ZoneExtentDp(PanelZone::Bottom);
 
-  (void)co_await impl_->state_store->SaveSessionAsync(std::move(state));
+  (void)co_await impl_->state_store->SaveSessionAsync(std::move(session));
 }
 
 Task<void> IdeRuntime::RestoreSessionAsync() {
@@ -1850,12 +2143,12 @@ Task<void> IdeRuntime::RestoreSessionAsync() {
   if (!loaded.Succeeded() || !loaded->has_value()) {
     co_return;
   }
-  const WorkspaceSessionState& session = *loaded.Value();
+  const WorkspaceSessionRecord& session = *loaded.Value();
   for (const auto& tab : session.open_tabs) {
     auto opened = co_await impl_->documents->OpenUriAsync(tab.uri);
     if (opened.Succeeded()) {
-      impl_->documents->UpdateCursorState(opened.Value()->uri, TextPosition{tab.cursor_line, tab.cursor_column},
-                                          tab.scroll_y);
+      impl_->documents->UpdateCursor(opened.Value()->uri, TextPosition{tab.cursor_line, tab.cursor_column},
+                                     tab.scroll_y);
       if (tab.pinned) {
         (void)impl_->documents->SetPinned(opened.Value()->uri, true);
       }

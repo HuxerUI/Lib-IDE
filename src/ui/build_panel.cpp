@@ -216,8 +216,8 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto scroll_ctrl = UseScrollController();
   const auto tracker = UseState(std::make_shared<BuildFollowTracker>()).Get();
 
-  const bool is_busy = (snap.state == ProjectRunState::Probing || snap.state == ProjectRunState::Syncing ||
-                        snap.state == ProjectRunState::Building || snap.state == ProjectRunState::Running);
+  const bool is_busy = (snap.activity == ProjectActivity::Probing || snap.activity == ProjectActivity::Syncing ||
+                        snap.activity == ProjectActivity::Building || snap.activity == ProjectActivity::Running);
   const bool has_projects = !snap.projects.empty();
   const bool can_spawn = runtime->Capabilities().local_process;
 

@@ -515,7 +515,7 @@ bool DocumentManager::UpdateDocumentText(
   return true;
 }
 
-void DocumentManager::UpdateCursorState(std::string_view uri, TextPosition cursor, float scroll_y) {
+void DocumentManager::UpdateCursor(std::string_view uri, TextPosition cursor, float scroll_y) {
   if (auto model = Find(uri)) {
     model->cursor = cursor;
     model->scroll_y = scroll_y;

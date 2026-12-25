@@ -80,6 +80,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime);
 View GitPanelView(std::shared_ptr<IdeRuntime> runtime);
 View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime);
 View BuildPanelView(std::shared_ptr<IdeRuntime> runtime);
+View DebugPanelView(std::shared_ptr<IdeRuntime> runtime);
 View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);

@@ -49,7 +49,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::CodeEditor
                 URL "https://github.com/HuxerUI/Lib-CodeEditor.git"
-                COMMIT "d28602a10b742a8d034a7ec3539cb041e5a2a3a2"
+                COMMIT "718222cfd862f8ba3706395b44ccbcd384cb96c2"
         )
     endif ()
 

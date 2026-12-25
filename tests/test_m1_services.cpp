@@ -74,7 +74,7 @@ int main() {
                               .last_opened_epoch_ms = 123456789,
                           }))
                              .Succeeded());
-                  WorkspaceSessionState session;
+                  WorkspaceSessionRecord session;
                   session.workspace_uri = "file:///repo";
                   session.active_tab_uri = "file:///repo/main.cpp";
                   session.open_tabs.push_back(TabSessionEntry{

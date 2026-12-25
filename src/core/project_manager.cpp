@@ -175,7 +175,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   std::string active_variant_id;
   std::string active_run_config_id;
   std::string active_device_id;
-  ProjectRunState state = ProjectRunState::Idle;
+  ProjectActivity activity = ProjectActivity::Idle;
   ProjectExecutionSummary execution;
   std::shared_ptr<IdeProcessCancelToken> active_cancel;
   std::atomic<std::uint64_t> next_exec_id{1};
@@ -284,7 +284,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     snap.active_device_id = active_device_id;
     snap.devices = devices;
     snap.stale_project_keys.assign(stale_keys.begin(), stale_keys.end());
-    snap.state = state;
+    snap.activity = activity;
     snap.execution = execution;
     return snap;
   }
@@ -774,7 +774,7 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
     for (const auto& [_, entry] : impl_->systems) {
       registered.push_back(entry);
     }
-    impl_->state = ProjectRunState::Probing;
+    impl_->activity = ProjectActivity::Probing;
   }
   impl_->PublishSnapshot(false);
 
@@ -797,7 +797,7 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
 
       {
         std::lock_guard lock(impl_->mutex);
-        impl_->state = ProjectRunState::Syncing;
+        impl_->activity = ProjectActivity::Syncing;
       }
       impl_->PublishSnapshot(false);
 
@@ -859,7 +859,7 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
     impl_->event_subscriptions = std::move(next_subscriptions);
     impl_->detected = std::move(next_detected);
     impl_->stale_keys.clear();
-    impl_->state = ProjectRunState::Idle;
+    impl_->activity = ProjectActivity::Idle;
     impl_->EnsureValidSelectionsLocked();
     result.reserve(impl_->detected.size());
     for (const auto& e : impl_->detected) {
@@ -914,7 +914,7 @@ Task<IoResult<ProjectSnapshot>> ProjectManager::SyncProjectAsync(
   {
     std::lock_guard lock(impl_->mutex);
     impl_->active_cancel = cancel;
-    impl_->state = ProjectRunState::Syncing;
+    impl_->activity = ProjectActivity::Syncing;
     impl_->log_lines.clear();
     impl_->partial_stdout.clear();
     impl_->partial_stderr.clear();
@@ -953,7 +953,7 @@ Task<IoResult<ProjectSnapshot>> ProjectManager::SyncProjectAsync(
     if (impl_->active_cancel == cancel) {
       impl_->active_cancel.reset();
     }
-    impl_->state = ProjectRunState::Idle;
+    impl_->activity = ProjectActivity::Idle;
     impl_->execution.finished_at_ms = NowMs();
     impl_->execution.progress.reset();
     if (was_stopped) {
@@ -1242,7 +1242,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(
   {
     std::lock_guard lock(impl_->mutex);
     impl_->active_cancel = cancel;
-    impl_->state = ProjectRunState::Building;
+    impl_->activity = ProjectActivity::Building;
     impl_->log_lines.clear();
     impl_->partial_stdout.clear();
     impl_->partial_stderr.clear();
@@ -1281,7 +1281,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(
     if (impl_->active_cancel == cancel) {
       impl_->active_cancel.reset();
     }
-    impl_->state = ProjectRunState::Idle;
+    impl_->activity = ProjectActivity::Idle;
     impl_->execution.finished_at_ms = NowMs();
     impl_->execution.progress.reset();
     impl_->execution.exit_code = exit_code;
@@ -1347,7 +1347,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
   {
     std::lock_guard lock(impl_->mutex);
     impl_->active_cancel = cancel;
-    impl_->state = ProjectRunState::Running;
+    impl_->activity = ProjectActivity::Running;
     impl_->log_lines.clear();
     impl_->partial_stdout.clear();
     impl_->partial_stderr.clear();
@@ -1386,7 +1386,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
     if (impl_->active_cancel == cancel) {
       impl_->active_cancel.reset();
     }
-    impl_->state = ProjectRunState::Idle;
+    impl_->activity = ProjectActivity::Idle;
     impl_->execution.finished_at_ms = NowMs();
     impl_->execution.progress.reset();
     impl_->execution.exit_code = exit_code;
@@ -1408,6 +1408,52 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, err_msg});
   }
   co_return IoResult<std::int32_t>::Success(exit_code);
+}
+
+Task<IoResult<sdk::DapLaunchSpec>> ProjectManager::PrepareDebugAsync(
+    std::string project_key,
+    std::string run_config_id,
+    std::optional<std::string> device_id
+) {
+  std::shared_ptr<sdk::ProjectSystem> system;
+  std::string root_uri;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (project_key.empty()) {
+      project_key = impl_->active_project_key;
+    }
+    if (run_config_id.empty()) {
+      run_config_id = impl_->active_run_config_id;
+    }
+    if (!device_id && !impl_->active_device_id.empty()) {
+      device_id = impl_->active_device_id;
+    }
+    for (const auto& entry : impl_->detected) {
+      if (entry.project_key == project_key) {
+        root_uri = entry.root_uri;
+        if (const auto it = impl_->systems.find(entry.system_id); it != impl_->systems.end()) {
+          system = it->second.system;
+        }
+        break;
+      }
+    }
+  }
+  if (!system || root_uri.empty() || run_config_id.empty()) {
+    co_return IoResult<sdk::DapLaunchSpec>::Failure(
+        {IoErrorCode::NotFound, "No active project run configuration available for debugging"});
+  }
+  try {
+    auto spec = co_await system->PrepareDebugAsync(root_uri, run_config_id, device_id);
+    if (!spec) {
+      co_return IoResult<sdk::DapLaunchSpec>::Failure(
+          {IoErrorCode::Unsupported, "Selected run configuration does not support debugging on this target"});
+    }
+    co_return IoResult<sdk::DapLaunchSpec>::Success(std::move(*spec));
+  } catch (const std::exception& ex) {
+    co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, ex.what()});
+  } catch (...) {
+    co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, "Failed to prepare debug launch specification"});
+  }
 }
 
 void ProjectManager::StopActive() {
@@ -1477,7 +1523,7 @@ void ProjectManager::ResetForWorkspaceChange() {
     impl_->active_variant_id.clear();
     impl_->active_run_config_id.clear();
     impl_->active_device_id.clear();
-    impl_->state = ProjectRunState::Idle;
+    impl_->activity = ProjectActivity::Idle;
     impl_->execution = {};
     impl_->log_lines.clear();
     impl_->partial_stdout.clear();

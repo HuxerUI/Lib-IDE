@@ -24,6 +24,8 @@ std::string CategoryIconId(std::string_view cat) noexcept {
   if (cat == "Source Control") return "git_branch";
   if (cat == "Terminal") return "terminal";
   if (cat == "Workbench") return "panel_left";
+  if (cat == "Language") return "sparkles";
+  if (cat == "Debug") return "bug";
   if (cat == "Extensions") return "sparkles";
   return "sliders";
 }

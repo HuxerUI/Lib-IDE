@@ -471,8 +471,8 @@ View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
   }
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
-  const bool busy = (snap.state == ProjectRunState::Probing || snap.state == ProjectRunState::Syncing ||
-                     snap.state == ProjectRunState::Building || snap.state == ProjectRunState::Running);
+  const bool busy = (snap.activity == ProjectActivity::Probing || snap.activity == ProjectActivity::Syncing ||
+                     snap.activity == ProjectActivity::Building || snap.activity == ProjectActivity::Running);
   const bool stale = !snap.stale_project_keys.empty();
 
   std::string label = "Project";
@@ -491,9 +491,9 @@ View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
     }
   }
   if (busy) {
-    label += snap.state == ProjectRunState::Running
+    label += snap.activity == ProjectActivity::Running
                  ? " · Running"
-                 : (snap.state == ProjectRunState::Building ? " · Building" : " · Syncing");
+                 : (snap.activity == ProjectActivity::Building ? " · Building" : " · Syncing");
   } else if (stale) {
     label += " · Sync";
   }
@@ -657,6 +657,58 @@ View StatusLanguageServerBadge(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
+View StatusDebugBadge(std::shared_ptr<IdeRuntime> runtime) {
+  const DebugServiceSnapshot snap = runtime->Debug()->ObservableSnapshot();
+  const auto bp_count = runtime->Debug()->AllBreakpoints().size();
+  const bool active = (snap.status != DebugSessionStatus::Idle);
+  if (!active && bp_count == 0) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const auto bug_icon = ui::ResolveIdeIcon("bug", 11.5F);
+  std::string label;
+  Color fg = theme.colors.on_surface_variant;
+  if (active) {
+    switch (snap.status) {
+      case DebugSessionStatus::Building:
+        label = "Debug · Building";
+        fg = theme.colors.primary;
+        break;
+      case DebugSessionStatus::Starting:
+        label = "Debug · Starting";
+        fg = theme.colors.primary;
+        break;
+      case DebugSessionStatus::Running:
+        label = "Debugging";
+        fg = pal.git_added;
+        break;
+      case DebugSessionStatus::Paused:
+        label = snap.stop_reason.empty() ? "Paused" : ("Paused · " + snap.stop_reason);
+        fg = pal.git_warning;
+        break;
+      case DebugSessionStatus::Terminating:
+        label = "Stopping Debug";
+        fg = pal.git_deleted;
+        break;
+      case DebugSessionStatus::Idle:
+        break;
+    }
+  } else {
+    label = std::to_string(bp_count) + (bp_count == 1 ? " bp" : " bps");
+  }
+
+  return StatusActionItem(
+      std::move(label),
+      bug_icon,
+      fg,
+      active ? "Show Debug Panel" : "View Breakpoints in Debug Panel",
+      [runtime] { runtime->Workbench()->ShowPanel("ide.debug", true); },
+      active
+  ).Key("status-debug-badge");
+}
+
+[[huxerui::composable]]
 View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -671,6 +723,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
     StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
     compact ? View{} : StatusProjectBadge(runtime),
     StatusProblemsBadge(runtime),
+    compact ? View{} : StatusDebugBadge(runtime),
     StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
     StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
     !compact && custom_zoom
@@ -1605,6 +1658,121 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
 }
 
 [[huxerui::composable]]
+View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
+  const DebugServiceSnapshot snap = runtime->Debug()->ObservableSnapshot();
+  if (snap.status == DebugSessionStatus::Idle) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::UseIdePalette(theme);
+
+  const bool running = (snap.status == DebugSessionStatus::Running);
+  const bool paused = (snap.status == DebugSessionStatus::Paused);
+  const auto play_icon = ui::ResolveIdeIcon("play", 12.5F);
+  const auto pause_icon = ui::ResolveIdeIcon("pause", 12.5F);
+  const auto over_icon = ui::ResolveIdeIcon("debug_step_over", 13.5F);
+  const auto into_icon = ui::ResolveIdeIcon("debug_step_into", 13.5F);
+  const auto out_icon = ui::ResolveIdeIcon("debug_step_out", 13.5F);
+  const auto restart_icon = ui::ResolveIdeIcon("refresh", 12.5F);
+  const auto stop_icon = ui::ResolveIdeIcon("stop", 11.5F);
+  const auto bug_icon = ui::ResolveIdeIcon("bug", 12.5F);
+
+  Color accent = theme.colors.primary;
+  std::string label = "Starting...";
+  if (snap.status == DebugSessionStatus::Building) {
+    label = "Building...";
+  } else if (running) {
+    accent = pal.git_added;
+    label = "Running";
+  } else if (paused) {
+    accent = pal.git_warning;
+    label = snap.stop_reason.empty() ? "Paused" : ("Paused · " + snap.stop_reason);
+  } else if (snap.status == DebugSessionStatus::Terminating) {
+    accent = pal.git_deleted;
+    label = "Stopping...";
+  }
+
+  return Column {
+    Row {
+      Row {
+        Column {}.With(Frame{.width = 6.0F, .height = 6.0F}, Background{accent}, CornerRadius(3.0F)),
+        Text(snap.session_title.empty() ? label : (snap.session_title + " · " + label))
+            .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
+                             .foreground = theme.colors.on_surface})
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis),
+      }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+      Spacer().With(Grow()),
+      !running
+          ? (play_icon
+                 ? View(IconButton(*play_icon, "Continue")
+                            .With(Enabled(paused),
+                                  Foreground(paused ? pal.git_added : pal.muted_text),
+                                  Tooltip("Continue (F5)"))
+                            .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.start"); })
+                            .Key("debug-bar-continue"))
+                 : View{})
+          : (pause_icon
+                 ? View(IconButton(*pause_icon, "Pause")
+                            .With(Foreground(pal.git_warning), Tooltip("Pause (F6)"))
+                            .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.pause"); })
+                            .Key("debug-bar-pause"))
+                 : View{}),
+      over_icon
+          ? View(IconButton(*over_icon, "Step Over")
+                     .With(Enabled(paused),
+                           Foreground(paused ? theme.colors.primary : pal.muted_text),
+                           Tooltip("Step Over (F10)"))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOver"); })
+                     .Key("debug-bar-step-over"))
+          : View{},
+      into_icon
+          ? View(IconButton(*into_icon, "Step Into")
+                     .With(Enabled(paused),
+                           Foreground(paused ? theme.colors.primary : pal.muted_text),
+                           Tooltip("Step Into (F11)"))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepInto"); })
+                     .Key("debug-bar-step-into"))
+          : View{},
+      out_icon
+          ? View(IconButton(*out_icon, "Step Out")
+                     .With(Enabled(paused),
+                           Foreground(paused ? theme.colors.primary : pal.muted_text),
+                           Tooltip("Step Out (Shift+F11)"))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOut"); })
+                     .Key("debug-bar-step-out"))
+          : View{},
+      restart_icon
+          ? View(IconButton(*restart_icon, "Restart")
+                     .With(Foreground(pal.git_added), Tooltip("Restart Debugging"))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.restart"); })
+                     .Key("debug-bar-restart"))
+          : View{},
+      stop_icon
+          ? View(IconButton(*stop_icon, "Stop")
+                     .With(Foreground(pal.git_deleted), Tooltip("Stop Debugging (Shift+F5)"))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stop"); })
+                     .Key("debug-bar-stop"))
+          : View{},
+      bug_icon
+          ? View(IconButton(*bug_icon, "Show Debug Panel")
+                     .With(Tooltip("Show Debug Panel"))
+                     .OnClick([runtime] { runtime->Workbench()->ShowPanel("ide.debug", false); })
+                     .Key("debug-bar-panel"))
+          : View{},
+    }.With(
+        Frame{.height = 30.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(3.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{ui::WithAlpha(accent, dark ? 0.12F : 0.08F)}
+    ),
+    Divider(),
+  }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-debug-session-bar");
+}
+
+[[huxerui::composable]]
 View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_island = false) {
   const std::string active_uri = runtime->Documents()->ObservableActiveUri();
   const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
@@ -1660,6 +1828,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
 
   View region = Column {
     EditorTabBar(runtime),
+    ActiveDebugSessionBar(runtime),
     active_uri.empty() ? View{} : EditorBreadcrumbBar(runtime, active_uri),
     std::move(body),
   }.With(
@@ -2322,6 +2491,7 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
 [[huxerui::composable]]
 View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
   const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
+  const DebugServiceSnapshot dbg_snap = runtime->Debug()->ObservableSnapshot();
   if (snap.projects.empty()) {
     return View{};
   }
@@ -2334,8 +2504,9 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
 
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
-  const bool is_busy = (snap.state == ProjectRunState::Probing || snap.state == ProjectRunState::Syncing ||
-                        snap.state == ProjectRunState::Building || snap.state == ProjectRunState::Running);
+  const bool is_busy = (snap.activity == ProjectActivity::Probing || snap.activity == ProjectActivity::Syncing ||
+                        snap.activity == ProjectActivity::Building || snap.activity == ProjectActivity::Running);
+  const bool dbg_active = (dbg_snap.status != DebugSessionStatus::Idle);
   const bool is_stale = !snap.stale_project_keys.empty();
   const bool can_spawn = runtime->Capabilities().local_process;
 
@@ -2351,10 +2522,12 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
   }
 
   std::string active_label = active_proj ? active_proj->name : std::string("Project");
+  bool active_supports_debug = false;
   if (active_proj) {
     for (const auto& rc : active_proj->run_configs) {
       if (rc.id == snap.active_run_config_id) {
         active_label = rc.name;
+        active_supports_debug = rc.supports_debug;
         break;
       }
     }
@@ -2380,6 +2553,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
   const auto chev_icon = ui::ResolveIdeIcon("chevron_down", 11.5F);
   const auto build_icon = ui::ResolveIdeIcon("build", 13.5F);
   const auto play_icon = ui::ResolveIdeIcon("play", 13.5F);
+  const auto debug_icon = ui::ResolveIdeIcon("bug", 13.5F);
   const auto stop_icon = ui::ResolveIdeIcon("stop", 12.5F);
   const auto sync_icon = ui::ResolveIdeIcon("refresh", 13.0F);
 
@@ -2470,13 +2644,35 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
                : View{})
         : (play_icon
                ? View(IconButton(*play_icon, "Run")
-                          .With(Enabled(can_spawn),
-                                Foreground(can_spawn ? pal.git_added : pal.muted_text),
+                          .With(Enabled(can_spawn && !dbg_active),
+                                Foreground((can_spawn && !dbg_active) ? pal.git_added : pal.muted_text),
                                 Tooltip(can_spawn ? ("Run Active Configuration (" + PrimaryShortcutHint("R") + ")")
                                                   : "Local run unavailable on this platform"))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
                           .Key("titlebar-project-run"))
                : View{}),
+    debug_icon
+        ? View(IconButton(*debug_icon, dbg_active ? "Stop Debugging" : "Debug")
+                   .With(Enabled(dbg_active || (can_spawn && active_supports_debug && !is_busy)),
+                         Foreground(dbg_active ? pal.git_warning
+                                               : ((can_spawn && active_supports_debug && !is_busy) ? pal.git_added
+                                                                                                   : pal.muted_text)),
+                         Tooltip(dbg_active
+                                     ? "Debugging Active — Click to Show Debug Panel (Shift+F5 to Stop)"
+                                     : (!can_spawn
+                                            ? "Local debugging unavailable on this platform"
+                                            : (active_supports_debug
+                                                   ? "Debug Active Configuration (F5)"
+                                                   : "Selected run configuration does not support debugging"))))
+                   .OnClick([runtime, dbg_active] {
+                     if (dbg_active) {
+                       runtime->Workbench()->ShowPanel("ide.debug", false);
+                     } else {
+                       (void)runtime->Commands()->Execute("ide.debug.start");
+                     }
+                   })
+                   .Key("titlebar-project-debug"))
+        : View{},
     sync_icon
         ? View(IconButton(*sync_icon, "Sync Projects")
                    .With(Enabled(!is_busy),

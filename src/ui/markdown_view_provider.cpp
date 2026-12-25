@@ -32,7 +32,7 @@ std::string ResolveRelativeUri(std::string_view base_uri, std::string_view relat
   return VfsRegistry::NormalizeUri(target);
 }
 
-struct MarkdownPreviewState final {
+struct MarkdownPreviewController final {
   WorkerSequence parser_sequence;
   DocumentEventBus::Subscription bus_subscription;
   TaskHandle pending_parse;
@@ -68,9 +68,9 @@ View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
       parsed = markdown::MarkdownDocument{};
     }
   }
-  auto preview_state = UseState<std::shared_ptr<MarkdownPreviewState>>(nullptr);
+  auto preview_state = UseState<std::shared_ptr<MarkdownPreviewController>>(nullptr);
   if (!preview_state.Get()) {
-    preview_state = std::make_shared<MarkdownPreviewState>();
+    preview_state = std::make_shared<MarkdownPreviewController>();
   }
   const auto state = preview_state.Get();
 

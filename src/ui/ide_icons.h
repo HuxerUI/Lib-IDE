@@ -197,6 +197,49 @@ inline VectorAsset MakeDiffAlignIcon(float size_dp) {
   });
 }
 
+/// Precision 16x16 Debug Step Over icon (arched arrow stepping over a dot).
+inline VectorAsset MakeDebugStepOverIcon(float size_dp) {
+  return VectorAsset::Create({0.0F, 0.0F, 16.0F, 16.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
+    const StrokeStyle s = IdeStroke(1.3F);
+    Path arc;
+    arc.MoveTo({2.6F, 8.8F});
+    arc.QuadraticTo({8.0F, 1.8F}, {13.0F, 8.4F});
+    b.StrokePath(arc, Color::Black(), s);
+    Path head;
+    head.MoveTo({10.1F, 8.5F}).LineTo({13.2F, 8.6F}).LineTo({12.9F, 5.5F});
+    b.StrokePath(head, Color::Black(), s);
+    b.FillPath(Path::RoundedRect({6.3F, 10.6F, 3.4F, 3.4F}, CornerRadii{1.7F}), Color::Black());
+  });
+}
+
+/// Precision 16x16 Debug Step Into icon (downward arrow pointing onto a dot).
+inline VectorAsset MakeDebugStepIntoIcon(float size_dp) {
+  return VectorAsset::Create({0.0F, 0.0F, 16.0F, 16.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
+    const StrokeStyle s = IdeStroke(1.3F);
+    Path stem;
+    stem.MoveTo({8.0F, 2.2F}).LineTo({8.0F, 9.2F});
+    b.StrokePath(stem, Color::Black(), s);
+    Path head;
+    head.MoveTo({5.0F, 6.4F}).LineTo({8.0F, 9.4F}).LineTo({11.0F, 6.4F});
+    b.StrokePath(head, Color::Black(), s);
+    b.FillPath(Path::RoundedRect({6.3F, 11.0F, 3.4F, 3.4F}, CornerRadii{1.7F}), Color::Black());
+  });
+}
+
+/// Precision 16x16 Debug Step Out icon (upward arrow rising from a dot).
+inline VectorAsset MakeDebugStepOutIcon(float size_dp) {
+  return VectorAsset::Create({0.0F, 0.0F, 16.0F, 16.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
+    const StrokeStyle s = IdeStroke(1.3F);
+    Path stem;
+    stem.MoveTo({8.0F, 9.4F}).LineTo({8.0F, 2.4F});
+    b.StrokePath(stem, Color::Black(), s);
+    Path head;
+    head.MoveTo({5.0F, 5.2F}).LineTo({8.0F, 2.2F}).LineTo({11.0F, 5.2F});
+    b.StrokePath(head, Color::Black(), s);
+    b.FillPath(Path::RoundedRect({6.3F, 11.0F, 3.4F, 3.4F}, CornerRadii{1.7F}), Color::Black());
+  });
+}
+
 } // namespace icon_geom
 
 /// Resolves a crisp, optically fine-weighted vector icon by logical IDE icon identifier.
@@ -213,6 +256,9 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "diff_side_by_side") return icon_geom::MakeDiffSideBySideIcon(size_dp);
   if (icon_id == "diff_unified") return icon_geom::MakeDiffUnifiedIcon(size_dp);
   if (icon_id == "diff_align") return icon_geom::MakeDiffAlignIcon(size_dp);
+  if (icon_id == "debug_step_over") return icon_geom::MakeDebugStepOverIcon(size_dp);
+  if (icon_id == "debug_step_into") return icon_geom::MakeDebugStepIntoIcon(size_dp);
+  if (icon_id == "debug_step_out") return icon_geom::MakeDebugStepOutIcon(size_dp);
 
 #if defined(HUXERUI_IDE_HAS_ICONS)
   namespace ic = huxerui::icons;
@@ -302,6 +348,9 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "whitespace") return ic::ToVectorAsset(ic::pilcrow, opts);
   if (icon_id == "sparkles") return ic::ToVectorAsset(ic::sparkles, opts);
   if (icon_id == "play" || icon_id == "run") return ic::ToVectorAsset(ic::play, opts);
+  if (icon_id == "pause" || icon_id == "debug_pause") return ic::ToVectorAsset(ic::pause, opts);
+  if (icon_id == "bug" || icon_id == "debug") return ic::ToVectorAsset(ic::bug, opts);
+  if (icon_id == "debug_play") return ic::ToVectorAsset(ic::bug_play, opts);
   if (icon_id == "stop") return ic::ToVectorAsset(ic::square, opts);
   if (icon_id == "build" || icon_id == "hammer") return ic::ToVectorAsset(ic::hammer, opts);
   if (icon_id == "wrench") return ic::ToVectorAsset(ic::wrench, opts);

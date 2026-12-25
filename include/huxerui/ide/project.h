@@ -199,8 +199,8 @@ struct ProjectSystemDescriptor {
   bool operator==(const ProjectSystemDescriptor&) const = default;
 };
 
-/// @brief High-level activity state of `ProjectManager`.
-enum class ProjectRunState : std::uint8_t {
+/// @brief High-level operational activity of `ProjectManager`.
+enum class ProjectActivity : std::uint8_t {
   /// No probe, sync, build, or run operation is active.
   Idle = 0,
   /// Probing workspace folders for matching `ProjectSystem`s.
@@ -285,8 +285,8 @@ struct ProjectServiceSnapshot {
   std::vector<sdk::TargetDevice> devices;
   /// Keys of projects whose build files changed externally and should be re-synced.
   std::vector<std::string> stale_project_keys;
-  /// High-level manager activity state.
-  ProjectRunState state = ProjectRunState::Idle;
+  /// High-level manager operational activity.
+  ProjectActivity activity = ProjectActivity::Idle;
   /// Active or most recent execution summary.
   ProjectExecutionSummary execution;
 
@@ -406,6 +406,17 @@ public:
   Task<IoResult<std::int32_t>> RunConfigurationAsync(
       std::string project_key,
       std::string run_config_id,
+      std::optional<std::string> device_id = std::nullopt
+  );
+
+  /// @brief Synthesizes a `sdk::DapLaunchSpec` for the specified run configuration via its owning `ProjectSystem`.
+  /// @param project_key Target project key (empty uses `active_project_key`).
+  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs` (empty uses `active_run_config_id`).
+  /// @param device_id Optional target `TargetDevice::id` (omitted uses `active_device_id`).
+  /// @return Lazy `Task` resolving to the synthesized `DapLaunchSpec`, or an `IoError` when unsupported.
+  Task<IoResult<sdk::DapLaunchSpec>> PrepareDebugAsync(
+      std::string project_key = {},
+      std::string run_config_id = {},
       std::optional<std::string> device_id = std::nullopt
   );
 
