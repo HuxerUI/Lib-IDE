@@ -73,7 +73,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Git
                 URL "https://github.com/HuxerUI/Lib-Git.git"
-                COMMIT "47fc61e940149d04d41deff3f2d6fc1181953948"
+                COMMIT "c9552c768817bfd75714fa740230d87c1798a31f"
         )
     endif ()
 

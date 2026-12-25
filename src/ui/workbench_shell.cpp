@@ -2407,7 +2407,7 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
   const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 8.0F);
 
   const bool has_projects = (ws.mode == WorkspaceMode::L2_Projects);
-  const float pill_w = has_projects ? 240.0F : 360.0F;
+  const float desired_w = has_projects ? 320.0F : 380.0F;
   View pill = Row {
     search_icon
         ? View(Image(*search_icon).Tint(pal.muted_text).With(Frame{.width = 13.0F, .height = 13.0F}))
@@ -2424,7 +2424,7 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
               Background{pal.hover_bg},
               CornerRadius(is_m3 ? 8.0F : 4.0F)),
   }.With(
-      Frame{.width = pill_w, .height = pill_h, .max_width = 440.0F},
+      Frame{.width = desired_w, .height = pill_h, .max_width = 440.0F},
       Padding(EdgeInsets{.top = 0.0F, .right = is_m3 ? 10.0F : 6.0F, .bottom = 0.0F, .left = is_m3 ? 12.0F : 10.0F}),
       Spacing(7.0F),
       CrossAlign(CrossAxisAlignment::Center),
@@ -2523,7 +2523,7 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
 }
 
 [[huxerui::composable]]
-View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
+View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_trailing_divider = false) {
   const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
   const DebugServiceSnapshot dbg_snap = runtime->Debug()->ObservableSnapshot();
   if (snap.projects.empty()) {
@@ -2595,8 +2595,8 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
   const Color pill_bg = is_m3
                             ? (lit ? theme.colors.surface_container_highest : theme.colors.surface_container_high)
                             : (lit ? pal.elevated_bg : pal.chrome_bg);
-  const float pill_h = is_m3 ? 26.0F : (is_flat ? 24.0F : 25.0F);
-  const float radius = is_m3 ? 13.0F : (is_flat ? 4.0F : 7.0F);
+  const float pill_h = is_m3 ? 28.0F : (is_flat ? 24.0F : 26.0F);
+  const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 8.0F);
 
   std::string active_variant_name;
   if (active_proj && !snap.active_variant_id.empty()) {
@@ -2715,6 +2715,12 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); })
                    .Key("titlebar-project-sync"))
         : View{},
+    show_trailing_divider
+        ? View(Row {
+              Column {}.With(Frame{.width = 1.0F, .height = 14.0F}, Background{pal.hairline}),
+          }.With(Padding(EdgeInsets{.top = 0.0F, .right = 1.0F, .bottom = 0.0F, .left = 4.0F}),
+                 CrossAlign(CrossAxisAlignment::Center)))
+        : View{},
   }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)).Key("titlebar-project-cluster");
 }
 
@@ -2724,19 +2730,29 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
+  const auto& caps = runtime->Capabilities();
   const bool left_open = wb->ObservableLeftVisible();
   const bool bottom_open = wb->ObservableBottomVisible();
   const bool right_open = wb->ObservableRightVisible();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
   const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t theme_rev = runtime->Themes()->ObservableRevision();
   (void)panel_rev;
   (void)layout_rev;
+  (void)theme_rev;
+
+  const bool show_menu_bar = !caps.is_mobile && !caps.is_web;
+  const bool inline_menu_bar = show_menu_bar && caps.platform_name != "macos";
+  const bool is_windows = caps.platform_name == "windows";
 
   const bool has_left = !ui::PanelsForEffectiveZone(runtime, PanelZone::Left).empty();
   const bool has_bottom = !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
   const bool has_right = !ui::PanelsForEffectiveZone(runtime, PanelZone::Right).empty();
+  const bool has_layout_toggles = has_left || has_bottom || has_right;
+  const bool has_theme_switcher = runtime->Themes()->AllThemes().size() >= 2;
+  const bool has_right_chrome = has_layout_toggles || has_theme_switcher;
 
-  const auto app_icon = ResolveHostAppIcon(runtime, 21.0F);
+  const auto app_icon = ResolveHostAppIcon(runtime, inline_menu_bar ? 20.0F : 21.0F);
   const auto left_icon = ui::ResolveIdeIcon(left_open ? "panel_left_active" : "panel_left", 15.0F);
   const auto bottom_icon = ui::ResolveIdeIcon(bottom_open ? "panel_bottom_active" : "panel_bottom", 15.0F);
   const auto right_icon = ui::ResolveIdeIcon(right_open ? "panel_right_active" : "panel_right", 15.0F);
@@ -2755,7 +2771,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   };
 
   View layout_cluster;
-  if (has_left || has_bottom || has_right) {
+  if (has_layout_toggles) {
     layout_cluster = Row {
       has_left ? zone_toggle(left_icon, "Toggle Left Sidebar", left_open, PanelZone::Left) : View{},
       has_bottom ? zone_toggle(bottom_icon, "Toggle Bottom Panel", bottom_open, PanelZone::Bottom) : View{},
@@ -2766,26 +2782,76 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
     );
   }
 
-  View bar = WindowTitleBar {
-    Row {
+  // Integrate MenuBar directly into WindowTitleBar so Windows/Linux render a single unified
+  // chrome row aligned with native caption buttons, while macOS publishes to the system menu bar
+  // (returning an empty View) and retains its compact brand header beside the traffic lights.
+  // When a left activity rail is present on Windows/Linux, center the brand icon within the
+  // exact `activity_rail_width` column so it shares the same vertical axis as the rail icons.
+  const bool align_icon_with_left_rail = inline_menu_bar && app_icon.has_value() && has_left;
+  const float rail_w = std::max(36.0F, wb_style.activity_rail_width);
+  View leading_cluster;
+  if (inline_menu_bar) {
+    if (align_icon_with_left_rail) {
+      leading_cluster = Row {
+        Row {
+          Image(*app_icon)
+              .With(Frame{.width = 20.0F, .height = 20.0F}, Tooltip(runtime->Options().app_name)),
+        }.With(
+            Frame{.width = rail_w},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center)
+        ),
+        ui::DesktopMenuBar(runtime),
+      }.With(Spacing(0.0F), CrossAlign(CrossAxisAlignment::Center));
+    } else {
+      leading_cluster = Row {
+        app_icon
+            ? View(Image(*app_icon)
+                       .With(Frame{.width = 20.0F, .height = 20.0F}, Tooltip(runtime->Options().app_name)))
+            : View{},
+        ui::DesktopMenuBar(runtime),
+      }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+    }
+  } else {
+    leading_cluster = Row {
+      show_menu_bar ? ui::DesktopMenuBar(runtime) : View{},
       app_icon
           ? View(Image(*app_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
           : View{},
       Text(runtime->Options().app_name)
           .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
-    }.With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Center)),
-    Spacer().With(Grow()),
-    CommandCenterPill(runtime),
-    Spacer().With(Grow()),
+    }.With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Center));
+  }
+
+  View bar = WindowTitleBar {
+    std::move(leading_cluster),
     Row {
-      ProjectRunControlCluster(runtime),
+      CommandCenterPill(runtime),
+    }.With(
+        Grow(),
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center)
+    ),
+    Row {
+      ProjectRunControlCluster(runtime, has_right_chrome),
       std::move(layout_cluster),
       ThemeSwitcherButton(runtime, 14.0F),
-    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+      is_windows && has_right_chrome
+          ? View(Row {
+                Column {}.With(Frame{.width = 1.0F, .height = 14.0F}, Background{pal.hairline}),
+            }.With(Padding(EdgeInsets{.top = 0.0F, .right = 0.0F, .bottom = 0.0F, .left = 4.0F}),
+                   CrossAlign(CrossAxisAlignment::Center)))
+          : View{},
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(
-      Frame{.height = std::max(32.0F, wb_style.title_bar_height)},
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Frame{.min_height = std::max(36.0F, wb_style.title_bar_height)},
+      Padding(EdgeInsets{
+          .top = 0.0F,
+          .right = 10.0F,
+          .bottom = 0.0F,
+          .left = align_icon_with_left_rail ? 0.0F : 10.0F,
+      }),
       Spacing(8.0F),
       Background{pal.rail_bg},
       SafeAreaPadding{.top = true, .right = false, .bottom = false, .left = false}
@@ -2809,7 +2875,6 @@ View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
-  const bool show_menu_bar = !runtime->Capabilities().is_mobile && !runtime->Capabilities().is_web;
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
   const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
   (void)panel_rev;
@@ -2912,7 +2977,6 @@ View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
       );
 
   return Column {
-    show_menu_bar ? ui::DesktopMenuBar(runtime) : View{},
     IdeTitleBar(runtime),
     Row {
       ui::ZoneActivityRail(runtime, PanelZone::Left).Key("rail-left"),

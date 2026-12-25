@@ -1177,6 +1177,109 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
   }
 };
 
+// Constructed in a flat non-coroutine helper to avoid deeply nested nlohmann::json
+// initializer lists that trigger MSVC C1060 compiler heap exhaustion in debug builds.
+Json BuildLspInitializeParams() {
+  Json init_params = Json::object();
+  init_params["processId"] = CurrentProcessId() > 0 ? Json(CurrentProcessId()) : Json(nullptr);
+  init_params["clientInfo"] = Json{{"name", "HuxerUI::IDE"}, {"version", "0.1.0"}};
+
+  Json general = Json::object();
+  general["positionEncodings"] = Json::array({"utf-16"});
+
+  Json window = Json::object();
+  window["workDoneProgress"] = true;
+
+  Json workspace = Json::object();
+  workspace["workspaceFolders"] = true;
+  workspace["workspaceEdit"] = Json{{"documentChanges", true}};
+  workspace["semanticTokens"] = Json{{"refreshSupport", true}};
+  workspace["inlayHint"] = Json{{"refreshSupport", true}};
+
+  Json text_document = Json::object();
+  text_document["synchronization"] =
+      Json{{"dynamicRegistration", false}, {"willSave", false}, {"didSave", true}};
+
+  Json completion_item = Json::object();
+  completion_item["snippetSupport"] = true;
+  completion_item["insertReplaceSupport"] = true;
+  completion_item["documentationFormat"] = Json::array({"markdown", "plaintext"});
+  completion_item["labelDetailsSupport"] = true;
+  completion_item["resolveSupport"] =
+      Json{{"properties", Json::array({"documentation", "detail", "additionalTextEdits"})}};
+  Json completion = Json::object();
+  completion["contextSupport"] = true;
+  completion["completionItem"] = std::move(completion_item);
+  text_document["completion"] = std::move(completion);
+
+  text_document["hover"] = Json{{"contentFormat", Json::array({"markdown", "plaintext"})}};
+
+  Json sig_info = Json::object();
+  sig_info["documentationFormat"] = Json::array({"markdown", "plaintext"});
+  sig_info["parameterInformation"] = Json{{"labelOffsetSupport", true}};
+  sig_info["activeParameterSupport"] = true;
+  Json sig_help = Json::object();
+  sig_help["contextSupport"] = true;
+  sig_help["signatureInformation"] = std::move(sig_info);
+  text_document["signatureHelp"] = std::move(sig_help);
+
+  text_document["definition"] = Json{{"linkSupport", true}};
+  text_document["references"] = Json::object();
+  text_document["documentHighlight"] = Json::object();
+  text_document["rename"] = Json{{"prepareSupport", false}};
+  text_document["documentSymbol"] = Json{{"hierarchicalDocumentSymbolSupport", true}};
+
+  Json code_action_kind = Json::object();
+  code_action_kind["valueSet"] = Json::array({
+      "quickfix", "refactor", "refactor.extract", "refactor.inline",
+      "refactor.rewrite", "source", "source.organizeImports",
+  });
+  Json code_action_literal = Json::object();
+  code_action_literal["codeActionKind"] = std::move(code_action_kind);
+  Json code_action = Json::object();
+  code_action["codeActionLiteralSupport"] = std::move(code_action_literal);
+  text_document["codeAction"] = std::move(code_action);
+
+  text_document["formatting"] = Json::object();
+  text_document["rangeFormatting"] = Json::object();
+
+  Json publish_diag = Json::object();
+  publish_diag["relatedInformation"] = true;
+  publish_diag["tagSupport"] = Json{{"valueSet", Json::array({1, 2})}};
+  text_document["publishDiagnostics"] = std::move(publish_diag);
+
+  text_document["diagnostic"] = Json::object();
+  text_document["inlayHint"] = Json::object();
+
+  Json semantic_requests = Json::object();
+  semantic_requests["range"] = true;
+  semantic_requests["full"] = Json{{"delta", false}};
+  Json semantic_tokens = Json::object();
+  semantic_tokens["requests"] = std::move(semantic_requests);
+  semantic_tokens["tokenTypes"] = Json::array({
+      "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+      "parameter", "variable", "property", "enumMember", "event", "function", "method",
+      "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator",
+      "decorator",
+  });
+  semantic_tokens["tokenModifiers"] = Json::array({
+      "declaration", "definition", "readonly", "static", "deprecated", "abstract", "async",
+      "modification", "documentation", "defaultLibrary",
+  });
+  semantic_tokens["formats"] = Json::array({"relative"});
+  semantic_tokens["overlappingTokenSupport"] = false;
+  semantic_tokens["multilineTokenSupport"] = false;
+  text_document["semanticTokens"] = std::move(semantic_tokens);
+
+  Json capabilities = Json::object();
+  capabilities["general"] = std::move(general);
+  capabilities["window"] = std::move(window);
+  capabilities["workspace"] = std::move(workspace);
+  capabilities["textDocument"] = std::move(text_document);
+  init_params["capabilities"] = std::move(capabilities);
+  return init_params;
+}
+
 #endif // !defined(__EMSCRIPTEN__)
 
 } // namespace
@@ -1356,83 +1459,7 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
   });
 
   // Build LSP 3.17 initialize params with explicit UTF-16 position encoding matching CodeEditor.
-  Json init_params{
-      {"processId", CurrentProcessId() > 0 ? Json(CurrentProcessId()) : Json(nullptr)},
-      {"clientInfo", Json{{"name", "HuxerUI::IDE"}, {"version", "0.1.0"}}},
-      {"capabilities",
-       Json{
-           {"general", Json{{"positionEncodings", Json::array({"utf-16"})}}},
-           {"window", Json{{"workDoneProgress", true}}},
-           {"workspace",
-            Json{
-                {"workspaceFolders", true},
-                {"workspaceEdit", Json{{"documentChanges", true}}},
-                {"semanticTokens", Json{{"refreshSupport", true}}},
-                {"inlayHint", Json{{"refreshSupport", true}}},
-            }},
-           {"textDocument",
-            Json{
-                {"synchronization",
-                 Json{{"dynamicRegistration", false}, {"willSave", false}, {"didSave", true}}},
-                {"completion",
-                 Json{
-                     {"contextSupport", true},
-                     {"completionItem",
-                      Json{
-                          {"snippetSupport", true},
-                          {"insertReplaceSupport", true},
-                          {"documentationFormat", Json::array({"markdown", "plaintext"})},
-                          {"labelDetailsSupport", true},
-                          {"resolveSupport",
-                           Json{{"properties", Json::array({"documentation", "detail", "additionalTextEdits"})}}},
-                      }},
-                 }},
-                {"hover", Json{{"contentFormat", Json::array({"markdown", "plaintext"})}}},
-                {"signatureHelp",
-                 Json{
-                     {"contextSupport", true},
-                     {"signatureInformation",
-                      Json{
-                          {"documentationFormat", Json::array({"markdown", "plaintext"})},
-                          {"parameterInformation", Json{{"labelOffsetSupport", true}}},
-                          {"activeParameterSupport", true},
-                      }},
-                 }},
-                {"definition", Json{{"linkSupport", true}}},
-                {"references", Json::object()},
-                {"documentHighlight", Json::object()},
-                {"rename", Json{{"prepareSupport", false}}},
-                {"documentSymbol", Json{{"hierarchicalDocumentSymbolSupport", true}}},
-                {"codeAction",
-                 Json{{"codeActionLiteralSupport",
-                       Json{{"codeActionKind",
-                             Json{{"valueSet", Json::array({"quickfix", "refactor", "refactor.extract",
-                                                            "refactor.inline", "refactor.rewrite", "source",
-                                                            "source.organizeImports"})}}}}}}},
-                {"formatting", Json::object()},
-                {"rangeFormatting", Json::object()},
-                {"publishDiagnostics",
-                 Json{{"relatedInformation", true}, {"tagSupport", Json{{"valueSet", Json::array({1, 2})}}}}},
-                {"diagnostic", Json::object()},
-                {"inlayHint", Json::object()},
-                {"semanticTokens",
-                 Json{
-                     {"requests", Json{{"range", true}, {"full", Json{{"delta", false}}}}},
-                     {"tokenTypes",
-                      Json::array({"namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
-                                   "parameter", "variable", "property", "enumMember", "event", "function", "method",
-                                   "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator",
-                                   "decorator"})},
-                     {"tokenModifiers",
-                      Json::array({"declaration", "definition", "readonly", "static", "deprecated", "abstract", "async",
-                                   "modification", "documentation", "defaultLibrary"})},
-                     {"formats", Json::array({"relative"})},
-                     {"overlappingTokenSupport", false},
-                     {"multilineTokenSupport", false},
-                 }},
-            }},
-       }},
-  };
+  Json init_params = BuildLspInitializeParams();
   if (!env.workspace_root_uri.empty()) {
     const std::string root_uri = NormalizeLspUri(env.workspace_root_uri);
     init_params["rootUri"] = root_uri;

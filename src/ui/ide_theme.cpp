@@ -136,7 +136,7 @@ IdeWorkbenchStyle IdeWorkbenchStyle::Material(const ThemeSpec& m3) {
       .panel_shadow = std::nullopt,
       .control_corner_radius = 14.0F,
       .activity_rail_width = 52.0F,
-      .title_bar_height = 40.0F,
+      .title_bar_height = 38.0F,
       .status_bar_height = 26.0F,
       .default_syntax_theme = "geist",
       .compact_control_density = true,
