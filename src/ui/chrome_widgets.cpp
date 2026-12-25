@@ -101,7 +101,7 @@ View IconSegmentCell(IconSegmentOption opt,
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = rim, .width = (active && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) ? 1.0F : 0.0F},
+      Border(rim, (active && wb_style.control_chrome == IdeControlChrome::ElevatedSoft) ? 1.0F : 0.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
@@ -156,7 +156,7 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
       Spacing(2.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{is_m3 ? Color::Transparent() : (dark ? pal.input_bg : pal.chrome_bg)},
-      Border{.color = is_m3 ? pal.strong_border : pal.hairline, .width = 1.0F},
+      Border(is_m3 ? pal.strong_border : pal.hairline, 1.0F),
       CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 7.0F))
   );
 }

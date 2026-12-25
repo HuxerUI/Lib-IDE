@@ -604,12 +604,17 @@ int main() {
   EXPECT(WaitForCondition(ui, [&] { return disk_edit_done.load(); }));
   EXPECT(ReadTextFile(helper_cpp).find("int renamedVal = 42;") != std::string::npos);
 
-  // Project compile environment update propagates cleanly into the active provider.
+  // Project compile environment update propagates cleanly into the active provider, preserving first-wins priority.
   runtime->Languages()->UpdateWorkspaceEnvs({
       sdk::LanguageWorkspaceEnv{
           .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
           .language_id = "cpp",
           .compile_commands_dir = (ws_dir / "build").string(),
+      },
+      sdk::LanguageWorkspaceEnv{
+          .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+          .language_id = "cpp",
+          .compile_commands_dir = (ws_dir / "lower-priority-build").string(),
       },
   });
   EXPECT(WaitForCondition(ui, [&] {
@@ -701,6 +706,10 @@ int main() {
         "    if length <= 0:\n"
         "        return None\n"
         "    return json.loads(sys.stdin.buffer.read(length).decode('utf-8'))\n"
+        "init_ok = False\n"
+        "inlay_calls = 0\n"
+        "sem_calls = 0\n"
+        "did_change_seen = False\n"
         "while True:\n"
         "    msg = recv()\n"
         "    if msg is None:\n"
@@ -708,9 +717,18 @@ int main() {
         "    method = msg.get('method')\n"
         "    req_id = msg.get('id')\n"
         "    if method == 'initialize':\n"
+        "        params = msg.get('params', {})\n"
+        "        opts = params.get('initializationOptions') or {}\n"
+        "        ws_caps = (params.get('capabilities') or {}).get('workspace') or {}\n"
+        "        td_caps = (params.get('capabilities') or {}).get('textDocument') or {}\n"
+        "        comp_caps = td_caps.get('completion') or {}\n"
+        "        comp_item_caps = comp_caps.get('completionItem') or {}\n"
+        "        comp_ok = bool(comp_caps.get('contextSupport')) and bool(comp_item_caps.get('snippetSupport')) and bool(comp_item_caps.get('insertReplaceSupport'))\n"
+        "        refresh_ok = bool((ws_caps.get('inlayHint') or {}).get('refreshSupport')) and bool((ws_caps.get('semanticTokens') or {}).get('refreshSupport'))\n"
+        "        init_ok = ('-isystem' in (opts.get('fallbackFlags') or [])) and refresh_ok and comp_ok\n"
         "        send({'jsonrpc':'2.0','id':req_id,'result':{'capabilities':{\n"
         "            'textDocumentSync':2,\n"
-        "            'completionProvider':{'triggerCharacters':['.', ':']},\n"
+        "            'completionProvider':{'triggerCharacters':['.', ':'],'resolveProvider':True},\n"
         "            'hoverProvider':True,\n"
         "            'signatureHelpProvider':{'triggerCharacters':['(', ',']},\n"
         "            'documentHighlightProvider':True,\n"
@@ -729,13 +747,28 @@ int main() {
         "        send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{\n"
         "            'uri':uri,'diagnostics':[{\n"
         "                'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':3}},\n"
-        "                'severity':1,'source':'py-mock-lsp','message':'stdio diagnostic ok'\n"
+        "                'severity':1,'source':'py-mock-lsp','message':('stdio diagnostic ok' if init_ok else 'missing init opts')\n"
         "            }]\n"
         "        }})\n"
+        "    elif method == 'textDocument/didChange':\n"
+        "        did_change_seen = True\n"
         "    elif method == 'textDocument/completion':\n"
-        "        send({'jsonrpc':'2.0','id':req_id,'result':{'isIncomplete':False,'items':[\n"
-        "            {'label':'stdioSymbol','kind':3,'detail':'void stdioSymbol()'}\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'isIncomplete':True,'items':[\n"
+        "            {\n"
+        "                'label':' stdioSymbol(x)',\n"
+        "                'kind':3,\n"
+        "                'detail':('synced' if did_change_seen else 'initial'),\n"
+        "                'filterText':'stdioSymbol',\n"
+        "                'insertText':'stdioSymbol(${1:x})',\n"
+        "                'insertTextFormat':2,\n"
+        "                'additionalTextEdits':[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':0}},'newText':'use std::fmt;\\n'}],\n"
+        "                'data':{'id':42}\n"
+        "            }\n"
         "        ]}})\n"
+        "    elif method == 'completionItem/resolve':\n"
+        "        item = dict(msg.get('params') or {})\n"
+        "        item['documentation'] = {'kind':'markdown','value':'Resolved stdio docs'}\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':item})\n"
         "    elif method == 'textDocument/hover':\n"
         "        pos = msg.get('params', {}).get('position', {})\n"
         "        if pos.get('line') == 99:\n"
@@ -751,9 +784,18 @@ int main() {
         "            'children':[{'name':'innerFn','kind':12,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]\n"
         "        }]})\n"
         "    elif method == 'textDocument/inlayHint':\n"
-        "        send({'jsonrpc':'2.0','id':req_id,'result':[{'position':{'line':0,'character':4},'label':': int','kind':1}]})\n"
+        "        inlay_calls += 1\n"
+        "        if inlay_calls == 1:\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'error':{'code':-32801,'message':'ContentModified'}})\n"
+        "        else:\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'result':[{'position':{'line':0,'character':4},'label':': int','kind':1}]})\n"
+        "            send({'jsonrpc':'2.0','id':9001,'method':'workspace/inlayHint/refresh','params':None})\n"
         "    elif method == 'textDocument/semanticTokens/full':\n"
-        "        send({'jsonrpc':'2.0','id':req_id,'result':{'data':[0,3,4,0,3]}})\n"
+        "        sem_calls += 1\n"
+        "        if sem_calls == 1:\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'error':{'code':-32801,'message':'ContentModified'}})\n"
+        "        else:\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'result':{'data':[0,3,4,0,3]}})\n"
         "    elif method == 'textDocument/documentHighlight':\n"
         "        send({'jsonrpc':'2.0','id':req_id,'result':[\n"
         "            {'range':{'start':{'line':0,'character':3},'end':{'line':0,'character':7}},'kind':3},\n"
@@ -774,11 +816,24 @@ int main() {
         "        break\n"
     );
 
+    runtime->Languages()->UpdateWorkspaceEnvs({
+        sdk::LanguageWorkspaceEnv{
+            .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+            .language_id = "rust",
+            .properties = {{"sdk_inc", "/sdk/include"}},
+        },
+    });
     auto py_lsp = std::make_shared<LspLanguageAdapter>(LspServerConfig{
         .provider_id = "test.stdio.lsp",
         .display_name = "PyMockLSP",
         .executable = "python3",
         .base_arguments = {"-u", script_path.string()},
+        .resolve_initialization_options = [](const sdk::LanguageWorkspaceEnv& env) -> std::string {
+          if (const auto it = env.properties.find("sdk_inc"); it != env.properties.end() && !it->second.empty()) {
+            return "{\"fallbackFlags\":[\"-isystem\",\"" + it->second + "\"]}";
+          }
+          return {};
+        },
     });
     EXPECT(py_lsp->IsAvailable());
     runtime->Languages()->RegisterProvider(
@@ -805,7 +860,20 @@ int main() {
       EXPECT(opened.Succeeded());
 
       auto comps = co_await runtime->Languages()->CompleteAsync(rust_uri, sdk::TextPosition{0, 3});
-      EXPECT(comps.size() == 1U && comps[0].label == "stdioSymbol");
+      EXPECT(comps.size() == 1U && comps[0].label == " stdioSymbol(x)" &&
+             comps[0].detail == "initial" &&
+             comps[0].filter_text == "stdioSymbol" && comps[0].is_snippet &&
+             comps[0].insert_text == "stdioSymbol(${1:x})" &&
+             comps[0].additional_text_edits.size() == 1U &&
+             comps[0].additional_text_edits[0].new_text == "use std::fmt;\n");
+
+      // Immediate edit followed by completion must flush didChange before textDocument/completion.
+      EXPECT(runtime->Documents()->UpdateDocumentText(
+          rust_uri,
+          "fn main() { let x = 1; }\n",
+          {DocumentChange{.text = "fn main() { let x = 1; }\n"}}));
+      auto synced_comps = co_await runtime->Languages()->CompleteAsync(rust_uri, sdk::TextPosition{0, 18});
+      EXPECT(synced_comps.size() == 1U && synced_comps[0].detail == "synced");
 
       auto hov = co_await runtime->Languages()->HoverAsync(rust_uri, sdk::TextPosition{0, 3});
       EXPECT(hov.has_value() && hov->markdown == "stdio hover doc");

@@ -89,8 +89,9 @@ public:
     std::error_code ec;
     const bool build_dir_exists = std::filesystem::is_regular_file(build_dir / "CMakeCache.txt", ec);
 
-    // Only run `cmake -S -B` on explicit user Sync (never pollute user folders on passive initial open).
-    if (is_explicit_sync && IsSubprocessSupported()) {
+    // Only run `cmake -S -B` on explicit user Sync (never pollute user folders on passive initial open
+    // or silent post-build snapshot refreshes where `output` is null).
+    if (is_explicit_sync && output && IsSubprocessSupported()) {
       WriteFileApiQuery(build_dir);
       IdeProcessSpec spec;
       spec.executable = "cmake";

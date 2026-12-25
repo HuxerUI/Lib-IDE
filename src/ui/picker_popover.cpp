@@ -338,9 +338,9 @@ View SegmentedTrackItem(std::string label,
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = (active && !is_m3) ? WithAlpha(theme.colors.on_surface, dark ? 0.10F : 0.08F)
-                                         : Color::Transparent(),
-             .width = (active && !is_m3) ? 1.0F : 0.0F},
+      Border((active && !is_m3) ? WithAlpha(theme.colors.on_surface, dark ? 0.10F : 0.08F)
+                                : Color::Transparent(),
+             (active && !is_m3) ? 1.0F : 0.0F),
       CornerRadius(is_m3 ? 10.0F : (is_flat ? 4.0F : 6.0F)),
       PointerCursor(PointerCursorKind::Hand)
   );
@@ -419,7 +419,7 @@ View CompactActionPill(std::string label,
       Spacing(4.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border, .width = (accented && is_m3) ? 0.0F : 1.0F},
+      Border(border, (accented && is_m3) ? 0.0F : 1.0F),
       CornerRadius(is_m3 ? 11.0F : (is_flat ? 4.0F : 6.0F)),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(std::move(tooltip))

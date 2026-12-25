@@ -49,7 +49,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::CodeEditor
                 URL "https://github.com/HuxerUI/Lib-CodeEditor.git"
-                COMMIT "718222cfd862f8ba3706395b44ccbcd384cb96c2"
+                COMMIT "8b8ec83858bc325e42ccff3bfa4a98dd5a66f21c"
         )
     endif ()
 
@@ -57,7 +57,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Markdown
                 URL "https://github.com/HuxerUI/Lib-Markdown.git"
-                COMMIT "f1984ad166b187d7c4911860d3dfb51413afd703"
+                COMMIT "77011ea2911ccae0ac0c22f3baba35fd5bd08fa6"
         )
     endif ()
 

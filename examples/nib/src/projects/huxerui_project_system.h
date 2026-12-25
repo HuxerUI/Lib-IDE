@@ -10,6 +10,7 @@
 #include "projects/project_helpers.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -182,13 +183,57 @@ public:
         .category = "test",
     });
 
-    // Expose any existing HuxerUI compile_commands.json to downstream LanguageProviders.
-    if (auto cc_dir = FindExistingCompileCommandsDir(root, examples, default_plat, active_variant)) {
-      snap.language_envs.push_back(sdk::LanguageWorkspaceEnv{
-          .workspace_root_uri = snap.root_uri,
-          .language_id = "cpp",
-          .compile_commands_dir = *cc_dir,
-      });
+    // Expose HuxerUI compile_commands.json (when built) and SDK/project fallback include paths
+    // so C/C++ LSP servers resolve <huxerui/huxerui.h> even before the first build finishes.
+    const auto cc_dir = FindExistingCompileCommandsDir(root, examples, default_plat, active_variant);
+    const auto sdk_home = ResolveHuxeruiSdkHome();
+    if (cc_dir || sdk_home) {
+      sdk::LanguageWorkspaceEnv env;
+      env.workspace_root_uri = snap.root_uri;
+      env.language_id = "cpp";
+      env.compile_commands_dir = cc_dir;
+      env.toolchain_root = sdk_home;
+
+      std::error_code ec;
+      const bool modules_only =
+          std::filesystem::is_regular_file(root / "mcpp.toml", ec) &&
+          !std::filesystem::is_regular_file(root / "CMakeLists.txt", ec);
+      env.properties["cpp.standard"] = modules_only ? "c++23" : "c++20";
+      env.properties["cpp.extra_flags"] = "-Wno-unknown-attributes";
+
+      if (sdk_home) {
+        const std::filesystem::path sdk_inc = std::filesystem::path(*sdk_home) / "include";
+        if (std::filesystem::is_directory(sdk_inc, ec)) {
+          env.properties["cpp.system_include_dirs"] = sdk_inc.string();
+        }
+      }
+
+      std::string include_dirs;
+      auto append_inc_dir = [&](const std::filesystem::path& dir) {
+        if (std::filesystem::is_directory(dir, ec)) {
+          if (!include_dirs.empty()) {
+            include_dirs.push_back('\n');
+          }
+          include_dirs.append(dir.string());
+        }
+      };
+      append_inc_dir(root / "include");
+      append_inc_dir(root / "src");
+      if (cc_dir) {
+        const std::filesystem::path res_root = std::filesystem::path(*cc_dir) / "huxerui-resources";
+        if (std::filesystem::is_directory(res_root, ec)) {
+          for (const auto& entry : std::filesystem::directory_iterator(res_root, ec)) {
+            if (entry.is_directory(ec)) {
+              append_inc_dir(entry.path() / "include");
+            }
+          }
+        }
+      }
+      if (!include_dirs.empty()) {
+        env.properties["cpp.include_dirs"] = std::move(include_dirs);
+      }
+
+      snap.language_envs.push_back(std::move(env));
     }
 
     if (output) {
@@ -496,6 +541,43 @@ private:
     return std::nullopt;
   }
 
+  static std::optional<std::string> ResolveHuxeruiSdkHome() {
+    std::error_code ec;
+    auto is_valid_sdk = [&](const std::filesystem::path& dir) -> bool {
+      return !dir.empty() && std::filesystem::is_regular_file(dir / "include" / "huxerui" / "huxerui.h", ec);
+    };
+
+    if (const char* env_home = std::getenv("HUXERUI_HOME"); env_home && *env_home != '\0') {
+      const std::filesystem::path p(env_home);
+      if (is_valid_sdk(p)) {
+        return p.string();
+      }
+    }
+
+    std::vector<std::filesystem::path> candidates;
+#if defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+      candidates.push_back(std::filesystem::path(home) / "Library" / "Developer" / "HuxerUI");
+    }
+#elif defined(_WIN32)
+    if (const char* local_app = std::getenv("LOCALAPPDATA"); local_app && *local_app != '\0') {
+      candidates.push_back(std::filesystem::path(local_app) / "HuxerUI");
+    }
+    candidates.push_back(std::filesystem::path("C:\\HuxerUI"));
+#elif defined(__linux__)
+    if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+      candidates.push_back(std::filesystem::path(home) / ".local" / "share" / "huxerui");
+    }
+    candidates.push_back(std::filesystem::path("/usr/local/share/huxerui"));
+#endif
+    for (const auto& cand : candidates) {
+      if (is_valid_sdk(cand)) {
+        return cand.string();
+      }
+    }
+    return std::nullopt;
+  }
+
   static std::optional<std::string> FindExistingCompileCommandsDir(
       const std::filesystem::path& root,
       const std::vector<ExampleEntry>& examples,
@@ -503,15 +585,53 @@ private:
       const std::string& variant
   ) {
     auto probe_base = [&](const std::filesystem::path& project_dir) -> std::optional<std::string> {
-      const std::filesystem::path hux_build = project_dir / ".huxerui" / "build";
       std::error_code ec;
-      if (!std::filesystem::is_directory(hux_build, ec)) {
-        return std::nullopt;
+      const std::filesystem::path hux_build = project_dir / ".huxerui" / "build";
+      if (std::filesystem::is_directory(hux_build, ec)) {
+        auto find_newest = [&](const std::string& plat, const std::string& var) -> std::optional<std::string> {
+          std::optional<std::filesystem::path> best;
+          std::filesystem::file_time_type best_time{};
+          for (const auto& home_dir : std::filesystem::directory_iterator(hux_build, ec)) {
+            if (!home_dir.is_directory(ec)) {
+              continue;
+            }
+            const std::filesystem::path cand = home_dir.path() / plat / var;
+            const std::filesystem::path cc = cand / "compile_commands.json";
+            if (!std::filesystem::is_regular_file(cc, ec)) {
+              continue;
+            }
+            const auto mtime = std::filesystem::last_write_time(cc, ec);
+            if (!best || (!ec && mtime > best_time)) {
+              best = cand;
+              best_time = mtime;
+            }
+          }
+          return best ? std::optional<std::string>(best->string()) : std::nullopt;
+        };
+
+        if (auto exact = find_newest(platform, variant)) {
+          return exact;
+        }
+        const std::string alt_variant = (variant == "debug") ? "release" : "debug";
+        if (auto alt = find_newest(platform, alt_variant)) {
+          return alt;
+        }
+        for (const char* fallback_plat : {"macos", "linux", "windows", "web"}) {
+          if (platform == fallback_plat) {
+            continue;
+          }
+          if (auto any = find_newest(fallback_plat, variant)) {
+            return any;
+          }
+          if (auto any_alt = find_newest(fallback_plat, alt_variant)) {
+            return any_alt;
+          }
+        }
       }
-      for (const auto& home_dir : std::filesystem::directory_iterator(hux_build, ec)) {
-        const std::filesystem::path cand = home_dir.path() / platform / variant;
-        if (std::filesystem::is_regular_file(cand / "compile_commands.json", ec)) {
-          return cand.string();
+
+      for (const auto& fallback_dir : {project_dir, project_dir / "build"}) {
+        if (std::filesystem::is_regular_file(fallback_dir / "compile_commands.json", ec)) {
+          return fallback_dir.string();
         }
       }
       return std::nullopt;

@@ -463,7 +463,7 @@ View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
       Padding(EdgeInsets::Symmetric(is_m3 ? 12.0F : 10.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border_c, .width = (is_m3 && active) ? 0.0F : 1.0F},
+      Border(border_c, (is_m3 && active) ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip("Amend Previous Commit")

@@ -315,7 +315,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
             Spacing(5.0F),
             CrossAlign(CrossAxisAlignment::Center),
             Background{active ? active_tab_bg : Color::Transparent()},
-            Border{.color = active_border, .width = (active && !is_m3) ? 1.0F : 0.0F},
+            Border(active_border, (active && !is_m3) ? 1.0F : 0.0F),
             CornerRadius(is_m3 ? 12.0F : (is_flat ? 4.0F : 6.0F)),
             PointerCursor(PointerCursorKind::Hand)
         )
@@ -363,7 +363,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
           .With(Frame{.height = 28.0F},
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),
-                Border{.color = Color::Transparent(), .width = 0.0F},
+                Border(Color::Transparent(), 0.0F),
                 CornerRadius(is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F)))
           .OnClick(spawn_new),
       Spacer(),

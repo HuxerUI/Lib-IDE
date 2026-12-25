@@ -237,6 +237,90 @@ inline std::string SanitizeUtf8Lossy(std::string_view data) {
   return out;
 }
 
+/// Server-initiated decoration cache invalidation category.
+enum class LanguageDecorationRefreshKind : std::uint8_t {
+  SemanticTokens = 0,
+  InlayHints = 1,
+};
+
+/// Internal completion candidate carrying an optional serialized LSP item for lazy `completionItem/resolve`.
+struct DetailedCompletionItem {
+  sdk::CompletionItem item;
+  std::string resolve_payload_json;
+};
+
+/// Rich completion reply preserving `isIncomplete` and `completionItem/resolve` metadata for CodeEditor.
+struct DetailedCompletionResult {
+  std::vector<DetailedCompletionItem> items;
+  bool is_incomplete = false;
+  bool supports_resolve = false;
+  std::string provider_id;
+};
+
+/// Resolved deferred fields returned by LSP `completionItem/resolve`.
+struct ResolvedCompletionDetails {
+  std::string detail;
+  std::string documentation;
+  std::vector<sdk::TextEdit> additional_text_edits;
+};
+
+/// Friend bridge exposing non-lossy language decoration queries and refresh hooks to editor views.
+struct LanguageInternal final {
+  static Task<DetailedCompletionResult> CompleteDetailedAsync(
+      LanguageManager& manager,
+      std::string uri,
+      TextPosition position,
+      int trigger_kind,
+      std::optional<std::string> trigger_character = std::nullopt
+  );
+  static Task<std::optional<ResolvedCompletionDetails>> ResolveCompletionItemAsync(
+      LanguageManager& manager,
+      std::string provider_id,
+      std::string raw_item_json
+  );
+  static Task<std::optional<std::vector<sdk::InlayHint>>> TryInlayHintsAsync(
+      LanguageManager& manager,
+      std::string uri,
+      TextRange range
+  );
+  static Task<std::optional<std::vector<sdk::SemanticToken>>> TrySemanticTokensAsync(
+      LanguageManager& manager,
+      std::string uri,
+      std::optional<TextRange> range = std::nullopt
+  );
+  static bool HasActivePrimaryForUri(const LanguageManager& manager, std::string_view uri);
+  static std::function<void()> SubscribeDecorationsRefresh(
+      LanguageManager& manager,
+      std::function<void(LanguageDecorationRefreshKind kind)> listener
+  );
+
+  static Task<DetailedCompletionResult> TryAdapterCompleteDetailedAsync(
+      LspLanguageAdapter& adapter,
+      std::string uri,
+      sdk::TextPosition position,
+      int trigger_kind,
+      std::optional<std::string> trigger_character
+  );
+  static Task<std::optional<ResolvedCompletionDetails>> ResolveAdapterCompletionItemAsync(
+      LspLanguageAdapter& adapter,
+      std::string raw_item_json
+  );
+  static Task<std::optional<std::vector<sdk::InlayHint>>> TryAdapterInlayHintsAsync(
+      LspLanguageAdapter& adapter,
+      std::string uri,
+      sdk::TextRange range
+  );
+  static Task<std::optional<std::vector<sdk::SemanticToken>>> TryAdapterSemanticTokensAsync(
+      LspLanguageAdapter& adapter,
+      std::string uri,
+      std::optional<sdk::TextRange> range
+  );
+  static void SetAdapterDecorationsRefreshCallback(
+      LspLanguageAdapter& adapter,
+      std::function<void(LanguageDecorationRefreshKind kind)> callback
+  );
+};
+
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {
   static std::optional<DiffSessionRequest> FindDiffSession(const IdeRuntime& runtime, std::string_view uri);

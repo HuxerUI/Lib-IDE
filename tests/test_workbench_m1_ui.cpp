@@ -229,7 +229,11 @@ int main() {
 
   // 5. Create a Markdown draft -> automatically matches Markdown split preview with icon view controls
   //    and sets `hasActiveDocument` via DocumentEventBus automatically.
-  auto md_doc = runtime->Documents()->CreateDraft("# Hello Nib\n\nLive **Markdown** preview.\n", "README.md", "markdown");
+  auto md_doc = runtime->Documents()->CreateDraft(
+      "# Hello Nib\n\nLive **Markdown** preview.\n\n## Code\n\n```cpp\nint answer = 42;\n```\n\n> [!NOTE]\n> Styled callout.\n",
+      "README.md",
+      "markdown"
+  );
   EXPECT(md_doc != nullptr);
   EXPECT(runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
   ui.Pump();
@@ -237,6 +241,18 @@ int main() {
   EXPECT(ui.Find(testing::UiSelector::Key("view-mode-source")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("view-mode-split")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("view-mode-preview")).Exists());
+
+  // Verify upgraded Markdown preview renders centered readable column, syntax-highlighted fenced block, and callout.
+  ui.Find(testing::UiSelector::Key("view-mode-preview")).Tap();
+  ui.Pump();
+  const auto md_body = ui.Find(testing::UiSelector::Key("markdown-preview-body")).One();
+  EXPECT(md_body.bounds.width >= 400.0F && md_body.bounds.width <= 861.0F);
+  EXPECT(md_body.bounds.height >= 200.0F);
+  EXPECT(ui.Find(testing::UiSelector::Text("cpp")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Copy")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Text("Note")).Exists());
+  ui.Find(testing::UiSelector::Key("view-mode-source")).Tap();
+  ui.Pump();
 
   // 5b. Verify Spotlight-style Quick Open overlay centers horizontally and dismisses when tapping the scrim.
   runtime->Workbench()->SetQuickOpenVisible(true);

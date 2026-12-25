@@ -7,12 +7,14 @@
 #include "core/runtime_internal.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -44,17 +46,19 @@ struct EditorPaneBinding final {
   std::string pane_id;
   DocumentEventBus::Subscription bus_subscription;
   std::function<void()> diag_unsubscribe;
+  std::function<void()> deco_refresh_unsubscribe;
   std::function<void()> debug_bp_unsubscribe;
   std::function<void()> debug_frame_unsubscribe;
-  TaskHandle doc_highlight_task;
   TaskHandle hover_dwell_task;
+  TaskHandle hover_dismiss_task;
   TaskHandle sig_help_task;
-  std::uint64_t highlight_generation = 0;
   std::uint64_t hover_generation = 0;
   std::uint64_t sig_generation = 0;
   std::optional<TextPosition> last_hover_pos;
   bool pointer_over_editor = false;
+  bool pointer_over_hover_card = false;
   bool applying_external_sync = false;
+  bool dark_theme = false;
   bool ready = false;
 };
 
@@ -174,8 +178,8 @@ std::optional<Point> ComputeAnchoredOverlayOffset(
   const float vp_h = (metrics && metrics->viewport_size.height > 0.0F) ? metrics->viewport_size.height : 600.0F;
   const float max_x = std::max(8.0F, vp_w - card_width - 12.0F);
   const float x = std::clamp(anchor_rect->x, 8.0F, max_x);
-  const float below_y = anchor_rect->y + anchor_rect->height + 6.0F;
-  const float above_y = anchor_rect->y - card_est_height - 6.0F;
+  const float below_y = anchor_rect->y + anchor_rect->height + 4.0F;
+  const float above_y = anchor_rect->y - card_est_height - 4.0F;
   float y = below_y;
   if (prefer_above) {
     y = (above_y >= 8.0F) ? above_y : std::min(below_y, std::max(8.0F, vp_h - card_est_height - 8.0F));
@@ -185,22 +189,6 @@ std::optional<Point> ComputeAnchoredOverlayOffset(
   y = std::clamp(y, 8.0F, std::max(8.0F, vp_h - 64.0F));
   return Point{x, y};
 }
-
-#if defined(HUXERUI_IDE_HAS_MARKDOWN)
-markdown::MarkdownStyle BuildCompactHoverMarkdownStyle(const ThemeSpec& theme) {
-  markdown::MarkdownStyle st = markdown::MarkdownStyle::FromTheme(theme);
-  st.body = TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface};
-  st.code = TextStyle{.font = Font::Monospace(11.5F), .foreground = theme.colors.on_surface};
-  st.heading_sizes = {15.0F, 14.0F, 13.0F, 12.5F, 12.0F, 11.5F};
-  st.block_spacing = 6.0F;
-  st.list_spacing = 2.0F;
-  st.indent = 14.0F;
-  st.code_padding = 6.0F;
-  st.corner_radius = 5.0F;
-  st.blank_line_height = 8.0F;
-  return st;
-}
-#endif
 
 ce::DiagnosticSeverity ToEditorSeverity(sdk::DiagnosticSeverity sev) {
   switch (sev) {
@@ -247,207 +235,589 @@ ce::CompletionItemKind ToEditorCompletionKind(sdk::CompletionKind kind) {
   return ce::CompletionItemKind::Text;
 }
 
-/// Bridges LanguageManager diagnostics, semantic highlighting, and inlay hints into CodeEditor
-/// without conflicting with SweetLine lexical syntax spans.
-class IdeLanguageDecorationProvider final : public ce::DecorationProvider {
+template <class T>
+void CopyVisibleLines(
+    ce::DecorationUpdate<ce::LineDecorations<T>>& update,
+    const ce::LineDecorations<T>& cache,
+    ce::IntRange visible
+) {
+  update.mode = ce::ApplyMode::ReplaceRange;
+  if (visible.isEmpty()) {
+    return;
+  }
+  const std::size_t first = static_cast<std::size_t>(std::max<std::int32_t>(0, visible.start));
+  const std::size_t last = static_cast<std::size_t>(std::max<std::int32_t>(visible.start, visible.end));
+  update.values.insert(cache.lower_bound(first), cache.upper_bound(last));
+}
+
+bool IsAsciiIdentStart(unsigned char ch) noexcept {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';
+}
+
+bool IsAsciiIdentContinue(unsigned char ch) noexcept {
+  return IsAsciiIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+/// Scans whole-word identifier occurrences in UTF-16 column coordinates for non-LSP documents.
+ce::LineDecorations<ce::DocumentHighlight> FindWordOccurrencesInRange(
+    const ce::DocumentSnapshot& doc,
+    ce::TextPosition caret,
+    ce::IntRange range
+) {
+  constexpr std::size_t kMaxLineCols = 4096;
+  constexpr std::size_t kMaxMatches = 256;
+  ce::LineDecorations<ce::DocumentHighlight> out;
+  if (!doc.IsValid() || range.isEmpty() || caret.line >= doc.GetLineCount() ||
+      doc.GetLineColumns(caret.line) > kMaxLineCols) {
+    return out;
+  }
+
+  auto scan_line_idents = [](std::string_view line, auto&& on_word) {
+    std::size_t i = 0;
+    std::uint32_t col = 0;
+    while (i < line.size()) {
+      const unsigned char c = static_cast<unsigned char>(line[i]);
+      if (IsAsciiIdentStart(c)) {
+        const std::size_t byte_start = i;
+        const std::uint32_t col_start = col;
+        while (i < line.size() && IsAsciiIdentContinue(static_cast<unsigned char>(line[i]))) {
+          ++i;
+          ++col;
+        }
+        on_word(line.substr(byte_start, i - byte_start), col_start, col - col_start);
+        continue;
+      }
+      if (c < 0x80u) {
+        ++i;
+        ++col;
+      } else if ((c & 0xE0u) == 0xC0u) {
+        i = std::min(line.size(), i + 2);
+        ++col;
+      } else if ((c & 0xF0u) == 0xE0u) {
+        i = std::min(line.size(), i + 3);
+        ++col;
+      } else if ((c & 0xF8u) == 0xF0u) {
+        i = std::min(line.size(), i + 4);
+        col += 2;
+      } else {
+        ++i;
+        ++col;
+      }
+    }
+  };
+
+  std::string target_word;
+  const std::string caret_line = doc.GetLineText(caret.line);
+  scan_line_idents(caret_line, [&](std::string_view word, std::uint32_t col_start, std::uint32_t len) {
+    if (target_word.empty() && caret.column >= col_start && caret.column <= col_start + len) {
+      target_word.assign(word);
+    }
+  });
+  if (target_word.size() < 2U) {
+    return out;
+  }
+
+  const std::size_t total_lines = doc.GetLineCount();
+  const std::size_t first = static_cast<std::size_t>(std::max<std::int32_t>(0, range.start));
+  const std::size_t last = std::min<std::size_t>(
+      total_lines - 1, static_cast<std::size_t>(std::max<std::int32_t>(range.start, range.end)));
+  std::size_t total_matches = 0;
+  for (std::size_t ln = first; ln <= last && total_matches < kMaxMatches; ++ln) {
+    if (doc.GetLineColumns(ln) > kMaxLineCols) {
+      continue;
+    }
+    const std::string line = doc.GetLineText(ln);
+    std::vector<ce::DocumentHighlight> matches;
+    scan_line_idents(line, [&](std::string_view word, std::uint32_t col_start, std::uint32_t len) {
+      if (total_matches < kMaxMatches && word == target_word) {
+        matches.push_back(ce::DocumentHighlight{
+            .column = col_start,
+            .length = len,
+            .kind = ce::DocumentHighlightKind::TEXT,
+        });
+        ++total_matches;
+      }
+    });
+    if (!matches.empty()) {
+      out.emplace(ln, std::move(matches));
+    }
+  }
+  return out;
+}
+
+/// Builds a push DecorationResult snapshot of LanguageManager diagnostics for `uri`.
+ce::DecorationResult BuildDiagnosticsDecorationResult(
+    const IdeRuntime& runtime,
+    const std::string& uri,
+    const ce::EditorController& controller
+) {
+  const auto diags = runtime.Languages()->DiagnosticsForUri(uri);
+  const auto doc = controller.GetDocument();
+  const std::size_t line_count = doc ? doc->GetLineCount() : controller.GetTotalLineCount();
+  ce::LineDecorations<ce::Diagnostic> line_diags;
+  for (const auto& d : diags) {
+    const std::size_t start_line = d.range.start.line;
+    const std::size_t end_line = std::max<std::size_t>(start_line, d.range.end.line);
+    const ce::DiagnosticSeverity sev = ToEditorSeverity(d.severity);
+    if (start_line == end_line) {
+      const std::uint32_t len = (d.range.end.column > d.range.start.column)
+                                    ? (d.range.end.column - d.range.start.column)
+                                    : 1U;
+      line_diags[start_line].push_back(ce::Diagnostic{
+          .column = d.range.start.column,
+          .length = len,
+          .severity = sev,
+      });
+    } else {
+      const std::size_t capped_end = line_count > 0 ? std::min(end_line, line_count - 1) : end_line;
+      for (std::size_t ln = start_line; ln <= capped_end && ln <= start_line + 16; ++ln) {
+        const std::size_t line_cols =
+            (doc && ln < doc->GetLineCount()) ? doc->GetLineColumns(ln) : 1U;
+        const std::uint32_t col = (ln == start_line) ? d.range.start.column : 0U;
+        const std::uint32_t end_col = (ln == end_line) ? d.range.end.column : static_cast<std::uint32_t>(line_cols);
+        const std::uint32_t len = end_col > col ? (end_col - col) : 1U;
+        line_diags[ln].push_back(ce::Diagnostic{.column = col, .length = len, .severity = sev});
+      }
+    }
+  }
+  ce::DecorationResult res;
+  res.diagnostics = {std::move(line_diags), ce::ApplyMode::ReplaceAll};
+  return res;
+}
+
+/// Builds a push DecorationResult snapshot of DebugManager breakpoints and the active stopped frame for `norm_uri`.
+ce::DecorationResult BuildDebugDecorationResult(
+    const IdeRuntime& runtime,
+    const std::string& norm_uri,
+    bool dark
+) {
+  const auto bps = runtime.Debug()->BreakpointsForUri(norm_uri);
+  const auto snap = runtime.Debug()->Snapshot();
+  const bool session_live =
+      (snap.status == DebugSessionStatus::Running || snap.status == DebugSessionStatus::Paused);
+  const bool paused_here =
+      (snap.status == DebugSessionStatus::Paused && snap.active_frame.has_value() &&
+       VfsRegistry::NormalizeUri(snap.active_frame->source_uri) == norm_uri);
+
+  ce::LineDecorations<ce::GutterIcon> gutter_icons;
+  for (const auto& bp : bps) {
+    const std::size_t ln =
+        (bp.verified && bp.verified_line.has_value()) ? static_cast<std::size_t>(*bp.verified_line)
+                                                      : static_cast<std::size_t>(bp.line);
+    std::string icon_id = "debug.bp.verified";
+    if (!bp.enabled) {
+      icon_id = "debug.bp.disabled";
+    } else if (session_live && !bp.verified) {
+      icon_id = "debug.bp.unverified";
+    } else if (!bp.log_message.empty()) {
+      icon_id = "debug.bp.logpoint";
+    } else if (!bp.condition.empty() || !bp.hit_condition.empty()) {
+      icon_id = "debug.bp.conditional";
+    }
+    gutter_icons[ln] = {ce::GutterIcon{.icon_id = std::move(icon_id)}};
+  }
+
+  std::map<std::size_t, ce::LineBackground> line_bgs;
+  if (paused_here) {
+    const std::size_t pc_line = static_cast<std::size_t>(snap.active_frame->line);
+    const bool has_bp = gutter_icons.find(pc_line) != gutter_icons.end();
+    gutter_icons[pc_line] = {ce::GutterIcon{.icon_id = has_bp ? "debug.pc.bp" : "debug.pc"}};
+
+    line_bgs[pc_line] = ce::LineBackground{
+        .line_color = dark ? Color::Rgb(245, 158, 11, 0.22F) : Color::Rgb(245, 158, 11, 0.19F),
+        .gutter_color = dark ? Color::Rgb(245, 158, 11, 0.14F) : Color::Rgb(245, 158, 11, 0.12F),
+    };
+  }
+
+  ce::DecorationResult res;
+  res.gutter_icons = {std::move(gutter_icons), ce::ApplyMode::ReplaceAll};
+  res.line_backgrounds = {std::move(line_bgs), ce::ApplyMode::ReplaceAll};
+  return res;
+}
+
+/// Independent semantic-token provider with revision/window caching, edit debounce, and error preservation.
+class IdeSemanticHighlightDecorationProvider final : public ce::DecorationProvider {
 public:
-  IdeLanguageDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
+  IdeSemanticHighlightDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
       : runtime_(std::move(runtime)), uri_(std::move(uri)) {}
 
+  void Invalidate() noexcept {
+    dirty_.store(true, std::memory_order_relaxed);
+  }
+
   std::set<ce::DecorationType> GetCapabilities() const override {
-    return {
-        ce::DecorationType::Diagnostic,
-        ce::DecorationType::SemanticHighlight,
-        ce::DecorationType::InlayHint,
-    };
+    return {ce::DecorationType::SemanticHighlight};
   }
 
   Task<void> ProvideDecorations(ce::DecorationContext context, ce::DecorationReceiver receiver) override {
     auto rt = runtime_.lock();
-    if (!rt || receiver.IsCancelled()) {
+    if (!rt || receiver.IsCancelled() || context.visible_line_range.isEmpty()) {
       co_return;
     }
 
-    const auto diags = rt->Languages()->DiagnosticsForUri(uri_);
-    ce::LineDecorations<ce::Diagnostic> line_diags;
-    const std::size_t line_count = context.total_line_count;
-    for (const auto& d : diags) {
-      const std::size_t start_line = d.range.start.line;
-      const std::size_t end_line = std::max<std::size_t>(start_line, d.range.end.line);
-      const ce::DiagnosticSeverity sev = ToEditorSeverity(d.severity);
-      if (start_line == end_line) {
-        const std::uint32_t len = (d.range.end.column > d.range.start.column)
-                                      ? (d.range.end.column - d.range.start.column)
-                                      : 1U;
-        line_diags[start_line].push_back(ce::Diagnostic{
-            .column = d.range.start.column,
-            .length = len,
-            .severity = sev,
-        });
-      } else {
-        const std::size_t capped_end = line_count > 0 ? std::min(end_line, line_count - 1) : end_line;
-        for (std::size_t ln = start_line; ln <= capped_end && ln <= start_line + 16; ++ln) {
-          const std::size_t line_cols =
-              context.document.IsValid() && ln < context.document.GetLineCount()
-                  ? context.document.GetLineColumns(ln)
-                  : 1U;
-          const std::uint32_t col = (ln == start_line) ? d.range.start.column : 0U;
-          const std::uint32_t end_col = (ln == end_line) ? d.range.end.column : static_cast<std::uint32_t>(line_cols);
-          const std::uint32_t len = end_col > col ? (end_col - col) : 1U;
-          line_diags[ln].push_back(ce::Diagnostic{.column = col, .length = len, .severity = sev});
-        }
+    const bool enabled = rt->Languages()->IsSemanticHighlightingEnabled();
+    if (!enabled) {
+      if (has_cache_ || !cleared_while_disabled_) {
+        ce::DecorationResult clear;
+        clear.semantic_spans = {{}, ce::ApplyMode::ReplaceAll};
+        (void)receiver.Accept(std::move(clear));
+        cached_spans_.clear();
+        covered_range_ = {};
+        last_applied_visible_ = {};
+        has_cache_ = false;
+        cleared_while_disabled_ = true;
+        dirty_.store(false, std::memory_order_relaxed);
+      }
+      co_return;
+    }
+    cleared_while_disabled_ = false;
+
+    const ce::IntRange visible = context.visible_line_range;
+    const bool is_dirty = dirty_.load(std::memory_order_relaxed);
+    const bool cache_hit = has_cache_ && !is_dirty &&
+                           context.document_generation == cached_doc_gen_ &&
+                           context.text_revision == cached_text_rev_ &&
+                           covered_range_.contains(visible.start) &&
+                           covered_range_.contains(visible.end);
+    if (cache_hit) {
+      if (visible == last_applied_visible_) {
+        co_return;
+      }
+      ce::DecorationResult sliced;
+      CopyVisibleLines(sliced.semantic_spans, cached_spans_, visible);
+      (void)receiver.Accept(std::move(sliced));
+      last_applied_visible_ = visible;
+      co_return;
+    }
+
+    if (!context.viewport_settled) {
+      co_return;
+    }
+
+    const bool is_edit_update =
+        has_cache_ && context.document_generation == cached_doc_gen_ && context.text_revision != cached_text_rev_;
+    if (is_edit_update) {
+      co_await Delay(std::chrono::milliseconds{160});
+      if (receiver.IsCancelled()) {
+        co_return;
       }
     }
 
-    const bool sem_enabled = rt->Languages()->IsSemanticHighlightingEnabled();
-    const bool inlay_enabled = rt->Languages()->IsInlayHintsEnabled();
-
-    ce::DecorationResult immediate;
-    immediate.diagnostics = {std::move(line_diags), ce::ApplyMode::ReplaceAll};
-    if (!sem_enabled) {
-      immediate.semantic_spans = {{}, ce::ApplyMode::ReplaceAll};
-    }
-    if (!inlay_enabled) {
-      immediate.inlay_hints = {{}, ce::ApplyMode::ReplaceAll};
-    }
-    (void)receiver.Accept(std::move(immediate));
-
-    if (receiver.IsCancelled() || !context.viewport_settled || (!sem_enabled && !inlay_enabled)) {
-      co_return;
-    }
-
-    const std::uint32_t start_ln =
-        static_cast<std::uint32_t>(std::max<std::int32_t>(0, context.requested_line_range.start));
+    const ce::IntRange requested = context.requested_line_range;
+    const std::uint32_t start_ln = static_cast<std::uint32_t>(std::max<std::int32_t>(0, requested.start));
     const std::uint32_t end_ln =
-        static_cast<std::uint32_t>(std::max<std::int32_t>(static_cast<std::int32_t>(start_ln),
-                                                          context.requested_line_range.end));
-    const TextRange visible_range{TextPosition{start_ln, 0}, TextPosition{end_ln, 10000}};
+        static_cast<std::uint32_t>(std::max<std::int32_t>(static_cast<std::int32_t>(start_ln), requested.end));
+    const TextRange query_range{TextPosition{start_ln, 0}, TextPosition{end_ln, 10000}};
 
-    if (sem_enabled) {
-      auto tokens = co_await rt->Languages()->SemanticTokensAsync(uri_, visible_range);
-      if (receiver.IsCancelled()) {
-        co_return;
-      }
-      ce::LineDecorations<ce::StyleSpan> line_spans;
-      for (const auto& tok : tokens) {
-        if (tok.length == 0) {
-          continue;
-        }
-        line_spans[tok.line].push_back(ce::StyleSpan{
-            .column = tok.start_column,
-            .length = tok.length,
-            .style_id = MapSemanticTokenStyleId(tok.kind, tok.modifiers),
-        });
-      }
-      ce::DecorationResult sem_res;
-      sem_res.semantic_spans = {std::move(line_spans), ce::ApplyMode::ReplaceRange};
-      (void)receiver.Accept(std::move(sem_res));
+    const auto doc_before = rt->Documents()->Find(uri_);
+    const std::uint64_t version_before = doc_before ? doc_before->version : 0U;
+
+    auto maybe_tokens = co_await detail::LanguageInternal::TrySemanticTokensAsync(*rt->Languages(), uri_, query_range);
+    if (receiver.IsCancelled() || !maybe_tokens.has_value()) {
+      co_return;
+    }
+    const auto doc_after = rt->Documents()->Find(uri_);
+    if (doc_before && (!doc_after || doc_after->version != version_before)) {
+      co_return;
     }
 
-    if (inlay_enabled && !receiver.IsCancelled()) {
-      auto hints = co_await rt->Languages()->InlayHintsAsync(uri_, visible_range);
-      if (receiver.IsCancelled()) {
-        co_return;
+    ce::LineDecorations<ce::StyleSpan> spans;
+    for (const auto& tok : *maybe_tokens) {
+      if (tok.length == 0) {
+        continue;
       }
-      ce::LineDecorations<ce::InlayHint> line_hints;
-      for (const auto& h : hints) {
-        std::string text;
-        if (h.padding_left) {
-          text.push_back(' ');
-        }
-        text += h.label;
-        if (h.padding_right) {
-          text.push_back(' ');
-        }
-        if (!text.empty()) {
-          line_hints[h.position.line].push_back(ce::InlayHint::Text(h.position.column, std::move(text)));
-        }
-      }
-      ce::DecorationResult hint_res;
-      hint_res.inlay_hints = {std::move(line_hints), ce::ApplyMode::ReplaceRange};
-      (void)receiver.Accept(std::move(hint_res));
+      spans[tok.line].push_back(ce::StyleSpan{
+          .column = tok.start_column,
+          .length = tok.length,
+          .style_id = MapSemanticTokenStyleId(tok.kind, tok.modifiers),
+      });
     }
+
+    cached_spans_ = std::move(spans);
+    cached_doc_gen_ = context.document_generation;
+    cached_text_rev_ = context.text_revision;
+    covered_range_ = requested;
+    last_applied_visible_ = visible;
+    has_cache_ = true;
+    dirty_.store(false, std::memory_order_relaxed);
+
+    ce::DecorationResult res;
+    CopyVisibleLines(res.semantic_spans, cached_spans_, visible);
+    (void)receiver.Accept(std::move(res));
   }
 
 private:
   std::weak_ptr<IdeRuntime> runtime_;
   std::string uri_;
+  std::atomic<bool> dirty_{false};
+  bool has_cache_ = false;
+  bool cleared_while_disabled_ = false;
+  std::uint64_t cached_doc_gen_ = 0;
+  std::uint64_t cached_text_rev_ = 0;
+  ce::IntRange covered_range_{};
+  ce::IntRange last_applied_visible_{};
+  ce::LineDecorations<ce::StyleSpan> cached_spans_;
 };
 
-/// Bridges DebugManager breakpoints and active stopped stack frames into CodeEditor's native
-/// gutter icon and full-row LineBackground decoration layers without disturbing syntax foregrounds.
-class IdeDebugDecorationProvider final : public ce::DecorationProvider {
+/// Independent inlay-hint provider running in parallel with semantic tokens; caches per-revision
+/// viewport windows, debounces active edits, and preserves editor-shifted hints across transient RPC errors.
+class IdeInlayHintDecorationProvider final : public ce::DecorationProvider {
 public:
-  IdeDebugDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
-      : runtime_(std::move(runtime)), uri_(VfsRegistry::NormalizeUri(uri)) {}
+  IdeInlayHintDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
+      : runtime_(std::move(runtime)), uri_(std::move(uri)) {}
 
-  void SetDarkTheme(bool dark) noexcept {
-    dark_.store(dark, std::memory_order_relaxed);
+  void Invalidate() noexcept {
+    dirty_.store(true, std::memory_order_relaxed);
   }
 
   std::set<ce::DecorationType> GetCapabilities() const override {
-    return {
-        ce::DecorationType::GutterIcon,
-        ce::DecorationType::LineBackground,
-    };
+    return {ce::DecorationType::InlayHint};
   }
 
-  Task<void> ProvideDecorations(ce::DecorationContext, ce::DecorationReceiver receiver) override {
+  Task<void> ProvideDecorations(ce::DecorationContext context, ce::DecorationReceiver receiver) override {
     auto rt = runtime_.lock();
-    if (!rt || receiver.IsCancelled()) {
+    if (!rt || receiver.IsCancelled() || context.visible_line_range.isEmpty()) {
       co_return;
     }
 
-    const auto bps = rt->Debug()->BreakpointsForUri(uri_);
-    const auto snap = rt->Debug()->Snapshot();
-    const bool session_live =
-        (snap.status == DebugSessionStatus::Running || snap.status == DebugSessionStatus::Paused);
-    const bool paused_here =
-        (snap.status == DebugSessionStatus::Paused && snap.active_frame.has_value() &&
-         VfsRegistry::NormalizeUri(snap.active_frame->source_uri) == uri_);
-
-    ce::LineDecorations<ce::GutterIcon> gutter_icons;
-    for (const auto& bp : bps) {
-      const std::size_t ln =
-          (bp.verified && bp.verified_line.has_value()) ? static_cast<std::size_t>(*bp.verified_line)
-                                                        : static_cast<std::size_t>(bp.line);
-      std::string icon_id = "debug.bp.verified";
-      if (!bp.enabled) {
-        icon_id = "debug.bp.disabled";
-      } else if (session_live && !bp.verified) {
-        icon_id = "debug.bp.unverified";
-      } else if (!bp.log_message.empty()) {
-        icon_id = "debug.bp.logpoint";
-      } else if (!bp.condition.empty() || !bp.hit_condition.empty()) {
-        icon_id = "debug.bp.conditional";
+    const bool enabled = rt->Languages()->IsInlayHintsEnabled();
+    if (!enabled) {
+      if (has_cache_ || !cleared_while_disabled_) {
+        ce::DecorationResult clear;
+        clear.inlay_hints = {{}, ce::ApplyMode::ReplaceAll};
+        (void)receiver.Accept(std::move(clear));
+        cached_hints_.clear();
+        covered_range_ = {};
+        last_applied_visible_ = {};
+        has_cache_ = false;
+        cleared_while_disabled_ = true;
+        dirty_.store(false, std::memory_order_relaxed);
       }
-      gutter_icons[ln] = {ce::GutterIcon{.icon_id = std::move(icon_id)}};
+      co_return;
+    }
+    cleared_while_disabled_ = false;
+
+    const ce::IntRange visible = context.visible_line_range;
+    const bool is_dirty = dirty_.load(std::memory_order_relaxed);
+    const bool cache_hit = has_cache_ && !is_dirty &&
+                           context.document_generation == cached_doc_gen_ &&
+                           context.text_revision == cached_text_rev_ &&
+                           covered_range_.contains(visible.start) &&
+                           covered_range_.contains(visible.end);
+    if (cache_hit) {
+      if (visible == last_applied_visible_) {
+        co_return;
+      }
+      ce::DecorationResult sliced;
+      CopyVisibleLines(sliced.inlay_hints, cached_hints_, visible);
+      (void)receiver.Accept(std::move(sliced));
+      last_applied_visible_ = visible;
+      co_return;
     }
 
-    std::map<std::size_t, ce::LineBackground> line_bgs;
-    if (paused_here) {
-      const std::size_t pc_line = static_cast<std::size_t>(snap.active_frame->line);
-      const bool has_bp = gutter_icons.find(pc_line) != gutter_icons.end();
-      gutter_icons[pc_line] = {ce::GutterIcon{.icon_id = has_bp ? "debug.pc.bp" : "debug.pc"}};
-
-      const bool dark = dark_.load(std::memory_order_relaxed);
-      line_bgs[pc_line] = ce::LineBackground{
-          .line_color = dark ? Color::Rgb(245, 158, 11, 0.22F) : Color::Rgb(245, 158, 11, 0.19F),
-          .gutter_color = dark ? Color::Rgb(245, 158, 11, 0.14F) : Color::Rgb(245, 158, 11, 0.12F),
-      };
+    if (!context.viewport_settled) {
+      co_return;
     }
+
+    const bool is_edit_update =
+        has_cache_ && context.document_generation == cached_doc_gen_ && context.text_revision != cached_text_rev_;
+    if (is_edit_update) {
+      co_await Delay(std::chrono::milliseconds{160});
+      if (receiver.IsCancelled()) {
+        co_return;
+      }
+    }
+
+    const ce::IntRange requested = context.requested_line_range;
+    const std::uint32_t start_ln = static_cast<std::uint32_t>(std::max<std::int32_t>(0, requested.start));
+    const std::uint32_t end_ln =
+        static_cast<std::uint32_t>(std::max<std::int32_t>(static_cast<std::int32_t>(start_ln), requested.end));
+    const TextRange query_range{TextPosition{start_ln, 0}, TextPosition{end_ln, 10000}};
+
+    const auto doc_before = rt->Documents()->Find(uri_);
+    const std::uint64_t version_before = doc_before ? doc_before->version : 0U;
+
+    auto maybe_hints = co_await detail::LanguageInternal::TryInlayHintsAsync(*rt->Languages(), uri_, query_range);
+    if (receiver.IsCancelled() || !maybe_hints.has_value()) {
+      co_return;
+    }
+    const auto doc_after = rt->Documents()->Find(uri_);
+    if (doc_before && (!doc_after || doc_after->version != version_before)) {
+      co_return;
+    }
+
+    ce::LineDecorations<ce::InlayHint> hints;
+    for (const auto& h : *maybe_hints) {
+      std::string text;
+      if (h.padding_left) {
+        text.push_back(' ');
+      }
+      text += h.label;
+      if (h.padding_right) {
+        text.push_back(' ');
+      }
+      if (!text.empty()) {
+        hints[h.position.line].push_back(ce::InlayHint::Text(h.position.column, std::move(text)));
+      }
+    }
+    for (auto& [_, line_items] : hints) {
+      std::stable_sort(line_items.begin(), line_items.end(),
+                       [](const ce::InlayHint& a, const ce::InlayHint& b) { return a.column < b.column; });
+    }
+
+    cached_hints_ = std::move(hints);
+    cached_doc_gen_ = context.document_generation;
+    cached_text_rev_ = context.text_revision;
+    covered_range_ = requested;
+    last_applied_visible_ = visible;
+    has_cache_ = true;
+    dirty_.store(false, std::memory_order_relaxed);
 
     ce::DecorationResult res;
-    res.gutter_icons = {std::move(gutter_icons), ce::ApplyMode::ReplaceAll};
-    res.line_backgrounds = {std::move(line_bgs), ce::ApplyMode::ReplaceAll};
+    CopyVisibleLines(res.inlay_hints, cached_hints_, visible);
     (void)receiver.Accept(std::move(res));
-    co_return;
   }
 
 private:
   std::weak_ptr<IdeRuntime> runtime_;
   std::string uri_;
-  std::atomic<bool> dark_{false};
+  std::atomic<bool> dirty_{false};
+  bool has_cache_ = false;
+  bool cleared_while_disabled_ = false;
+  std::uint64_t cached_doc_gen_ = 0;
+  std::uint64_t cached_text_rev_ = 0;
+  ce::IntRange covered_range_{};
+  ce::IntRange last_applied_visible_{};
+  ce::LineDecorations<ce::InlayHint> cached_hints_;
+};
+
+/// Single authoritative DocumentHighlight provider using semantic LSP highlights when a primary
+/// language server is active and falling back to whole-word occurrence matching otherwise.
+class IdeDocumentHighlightDecorationProvider final : public ce::DecorationProvider {
+public:
+  IdeDocumentHighlightDecorationProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri)
+      : runtime_(std::move(runtime)), uri_(std::move(uri)) {}
+
+  std::set<ce::DecorationType> GetCapabilities() const override {
+    return {ce::DecorationType::DocumentHighlight};
+  }
+
+  ce::DecorationTrigger GetTriggers() const override {
+    return ce::DecorationTrigger::TextChange | ce::DecorationTrigger::ViewportChange |
+           ce::DecorationTrigger::CursorChange;
+  }
+
+  Task<void> ProvideDecorations(ce::DecorationContext context, ce::DecorationReceiver receiver) override {
+    auto rt = runtime_.lock();
+    if (!rt || receiver.IsCancelled() || context.visible_line_range.isEmpty()) {
+      co_return;
+    }
+
+    const ce::IntRange visible = context.visible_line_range;
+    const ce::TextPosition caret = context.cursor_position;
+    const bool same_state = has_cache_ && context.document_generation == cached_doc_gen_ &&
+                            context.text_revision == cached_text_rev_ && caret == cached_cursor_;
+    if (same_state && covered_range_.contains(visible.start) && covered_range_.contains(visible.end)) {
+      if (visible == last_applied_visible_) {
+        co_return;
+      }
+      ce::DecorationResult sliced;
+      CopyVisibleLines(sliced.document_highlights, cached_highlights_, visible);
+      (void)receiver.Accept(std::move(sliced));
+      last_applied_visible_ = visible;
+      co_return;
+    }
+
+    if (has_cache_ && context.document_generation == cached_doc_gen_ && context.text_revision == cached_text_rev_ &&
+        !cached_highlights_.empty() && caret != cached_cursor_) {
+      bool caret_in_existing = false;
+      if (const auto it = cached_highlights_.find(caret.line); it != cached_highlights_.end()) {
+        for (const auto& hl : it->second) {
+          if (caret.column >= hl.column && caret.column <= hl.column + hl.length) {
+            caret_in_existing = true;
+            break;
+          }
+        }
+      }
+      if (!caret_in_existing) {
+        ce::DecorationResult clear;
+        clear.document_highlights = {{}, ce::ApplyMode::ReplaceAll};
+        (void)receiver.Accept(std::move(clear));
+        cached_highlights_.clear();
+        last_applied_visible_ = {};
+      }
+    }
+
+    if (!context.viewport_settled) {
+      co_return;
+    }
+
+    co_await Delay(std::chrono::milliseconds{150});
+    if (receiver.IsCancelled()) {
+      co_return;
+    }
+
+    ce::LineDecorations<ce::DocumentHighlight> line_hl;
+    ce::IntRange covered = context.requested_line_range;
+    if (detail::LanguageInternal::HasActivePrimaryForUri(*rt->Languages(), uri_)) {
+      const TextPosition pos{
+          static_cast<std::uint32_t>(caret.line),
+          static_cast<std::uint32_t>(caret.column),
+      };
+      auto highlights = co_await rt->Languages()->DocumentHighlightsAsync(uri_, pos);
+      if (receiver.IsCancelled()) {
+        co_return;
+      }
+      for (const auto& h : highlights) {
+        const std::size_t first_ln = h.range.start.line;
+        const std::size_t last_ln = std::max<std::size_t>(first_ln, h.range.end.line);
+        const ce::DocumentHighlightKind kind = ToEditorHighlightKind(h.kind);
+        for (std::size_t ln = first_ln; ln <= last_ln && ln < context.total_line_count; ++ln) {
+          const std::size_t width =
+              context.document.IsValid() && ln < context.document.GetLineCount() ? context.document.GetLineColumns(ln) : 0U;
+          const std::uint32_t start_col = (ln == first_ln) ? h.range.start.column : 0U;
+          const std::uint32_t end_col =
+              (ln == last_ln) ? std::min<std::uint32_t>(h.range.end.column, static_cast<std::uint32_t>(width))
+                              : static_cast<std::uint32_t>(width);
+          if (end_col > start_col) {
+            line_hl[ln].push_back(ce::DocumentHighlight{
+                .column = start_col,
+                .length = end_col - start_col,
+                .kind = kind,
+            });
+          }
+        }
+      }
+      covered = ce::IntRange{0, static_cast<std::int32_t>(std::min<std::size_t>(
+                                    context.total_line_count > 0 ? context.total_line_count - 1 : 0,
+                                    static_cast<std::size_t>(INT32_MAX)))};
+    } else {
+      line_hl = FindWordOccurrencesInRange(context.document, caret, context.requested_line_range);
+    }
+
+    cached_highlights_ = std::move(line_hl);
+    cached_doc_gen_ = context.document_generation;
+    cached_text_rev_ = context.text_revision;
+    cached_cursor_ = caret;
+    covered_range_ = covered;
+    last_applied_visible_ = visible;
+    has_cache_ = true;
+
+    ce::DecorationResult res;
+    CopyVisibleLines(res.document_highlights, cached_highlights_, visible);
+    (void)receiver.Accept(std::move(res));
+  }
+
+private:
+  std::weak_ptr<IdeRuntime> runtime_;
+  std::string uri_;
+  bool has_cache_ = false;
+  std::uint64_t cached_doc_gen_ = 0;
+  std::uint64_t cached_text_rev_ = 0;
+  ce::TextPosition cached_cursor_{};
+  ce::IntRange covered_range_{};
+  ce::IntRange last_applied_visible_{};
+  ce::LineDecorations<ce::DocumentHighlight> cached_highlights_;
 };
 
 /// Extracts an evaluatable identifier or member access chain (for example `foo`, `obj.bar`, `ptr->val`)
@@ -503,16 +873,614 @@ std::string ExtractDebugHoverExpression(const ce::EditorController& controller, 
   return line.substr(start, end - start);
 }
 
-/// Bridges LanguageManager completion queries into CodeEditor's native CompletionProvider pipeline.
+bool IsAsciiIdentStart(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+bool IsAsciiIdentContinue(char c) noexcept {
+  return IsAsciiIdentStart(c) || (c >= '0' && c <= '9');
+}
+
+char ToAsciiLower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool IsProseLanguage(std::string_view language_id) noexcept {
+  return language_id.empty() || language_id == "plaintext" || language_id == "text" ||
+         language_id == "markdown" || language_id == "log";
+}
+
+bool IsInLineCommentOrNonIncludeString(
+    std::string_view line,
+    std::size_t caret_byte,
+    std::string_view language_id
+) noexcept {
+  const std::size_t limit = std::min(caret_byte, line.size());
+  std::size_t first_non_ws = 0;
+  while (first_non_ws < limit && (line[first_non_ws] == ' ' || line[first_non_ws] == '\t')) {
+    ++first_non_ws;
+  }
+  const std::string_view trimmed = line.substr(first_non_ws, limit - first_non_ws);
+  const bool allow_string_completion =
+      trimmed.starts_with("#include") || trimmed.starts_with("#import") ||
+      trimmed.starts_with("import ") || trimmed.starts_with("from ") ||
+      trimmed.find("require(") != std::string_view::npos;
+
+  const bool hash_comment =
+      language_id == "python" || language_id == "shell" || language_id == "bash" ||
+      language_id == "sh" || language_id == "zsh" || language_id == "cmake" ||
+      language_id == "yaml" || language_id == "yml" || language_id == "toml" ||
+      language_id == "ruby" || language_id == "perl" || language_id == "dockerfile" ||
+      language_id == "makefile";
+  const bool dash_comment =
+      language_id == "lua" || language_id == "sql" || language_id == "haskell";
+  const bool track_single_quote =
+      language_id == "javascript" || language_id == "typescript" || language_id == "jsx" ||
+      language_id == "tsx" || language_id == "python" || language_id == "ruby" ||
+      language_id == "shell" || language_id == "bash" || language_id == "sh" ||
+      language_id == "lua" || language_id == "sql";
+
+  bool in_double = false;
+  bool in_single = false;
+  bool escaped = false;
+  for (std::size_t i = 0; i < limit; ++i) {
+    const char c = line[i];
+    if (in_double || in_single) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (c == '\\') {
+        escaped = true;
+        continue;
+      }
+      if (in_double && c == '"') {
+        in_double = false;
+      } else if (in_single && c == '\'') {
+        in_single = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      in_double = true;
+      continue;
+    }
+    if (track_single_quote && c == '\'') {
+      in_single = true;
+      continue;
+    }
+    if (hash_comment && c == '#') {
+      return true;
+    }
+    if (dash_comment && c == '-' && i + 1 < limit && line[i + 1] == '-') {
+      return true;
+    }
+    if (!hash_comment && !dash_comment && c == '/' && i + 1 < limit && line[i + 1] == '/') {
+      return true;
+    }
+  }
+  return (in_double || in_single) && !allow_string_completion;
+}
+
+std::string ExtractIdentifierPrefix(
+    std::string_view line_utf8,
+    std::uint32_t cursor_utf16_col,
+    std::uint32_t& out_start_utf16_col,
+    std::size_t& out_caret_byte
+) {
+  out_caret_byte = Utf16OffsetToUtf8Byte(line_utf8, cursor_utf16_col);
+  std::size_t start_byte = out_caret_byte;
+  while (start_byte > 0 && IsAsciiIdentContinue(line_utf8[start_byte - 1])) {
+    --start_byte;
+  }
+  const std::uint32_t ascii_len = static_cast<std::uint32_t>(out_caret_byte - start_byte);
+  out_start_utf16_col = cursor_utf16_col >= ascii_len ? (cursor_utf16_col - ascii_len) : 0U;
+  return std::string(line_utf8.substr(start_byte, out_caret_byte - start_byte));
+}
+
+std::string CleanCompletionLabel(std::string_view raw) {
+  constexpr std::string_view kBulletUtf8 = "\xE2\x80\xA2";
+  std::string_view s = raw;
+  if (s.starts_with(kBulletUtf8)) {
+    s.remove_prefix(kBulletUtf8.size());
+  }
+  if (s.starts_with(" ")) {
+    s.remove_prefix(1);
+  }
+  if (s.starts_with(kBulletUtf8)) {
+    s.remove_prefix(kBulletUtf8.size());
+    if (s.starts_with(" ")) {
+      s.remove_prefix(1);
+    }
+  }
+  return std::string(s);
+}
+
+std::string FormatZeroPaddedIndex(std::size_t index) {
+  std::string digits = std::to_string(index);
+  if (digits.size() < 6U) {
+    digits.insert(digits.begin(), 6U - digits.size(), '0');
+  }
+  return digits;
+}
+
+std::optional<int> ScoreCompletionMatch(std::string_view query, std::string_view candidate) noexcept {
+  if (query.empty()) {
+    return 0;
+  }
+  if (candidate.empty() || candidate.size() < query.size()) {
+    return std::nullopt;
+  }
+  if (candidate.starts_with(query)) {
+    return candidate.size() == query.size() ? 0 : 1;
+  }
+  bool ci_prefix = true;
+  for (std::size_t i = 0; i < query.size(); ++i) {
+    if (ToAsciiLower(candidate[i]) != ToAsciiLower(query[i])) {
+      ci_prefix = false;
+      break;
+    }
+  }
+  if (ci_prefix) {
+    return 2;
+  }
+
+  auto is_boundary = [&](std::size_t pos) noexcept -> bool {
+    if (pos == 0) {
+      return true;
+    }
+    const char prev = candidate[pos - 1];
+    const char cur = candidate[pos];
+    if (prev == '_' || prev == '-' || prev == ':' || prev == '.' || prev == '/' || prev == ' ') {
+      return true;
+    }
+    return (prev >= 'a' && prev <= 'z') && (cur >= 'A' && cur <= 'Z');
+  };
+
+  std::size_t qi = 0;
+  std::size_t last_match = std::string_view::npos;
+  bool all_boundary_or_contiguous = true;
+  for (std::size_t ci = 0; ci < candidate.size() && qi < query.size(); ++ci) {
+    if (ToAsciiLower(candidate[ci]) == ToAsciiLower(query[qi])) {
+      const bool contiguous = (last_match != std::string_view::npos && ci == last_match + 1U);
+      if (!contiguous && !is_boundary(ci)) {
+        all_boundary_or_contiguous = false;
+      }
+      last_match = ci;
+      ++qi;
+    }
+  }
+  if (qi < query.size()) {
+    return std::nullopt;
+  }
+  return all_boundary_or_contiguous ? 3 : 4;
+}
+
+std::vector<std::string_view> KeywordsForLanguage(std::string_view language_id) {
+  if (language_id == "cpp" || language_id == "c" || language_id == "objc" || language_id == "objcpp") {
+    return {"auto", "bool", "break", "case", "catch", "char", "class", "co_await", "co_return",
+            "co_yield", "concept", "const", "constexpr", "continue", "default", "delete", "do",
+            "double", "else", "enum", "explicit", "false", "final", "float", "for", "friend",
+            "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "nullptr",
+            "operator", "override", "private", "protected", "public", "requires", "return", "short",
+            "signed", "sizeof", "static", "static_assert", "struct", "switch", "template", "this",
+            "throw", "true", "try", "typedef", "typename", "union", "unsigned", "using", "virtual",
+            "void", "volatile", "while"};
+  }
+  if (language_id == "python") {
+    return {"False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+            "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+            "if", "import", "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise",
+            "return", "try", "while", "with", "yield"};
+  }
+  if (language_id == "javascript" || language_id == "typescript" || language_id == "jsx" || language_id == "tsx") {
+    return {"as", "async", "await", "boolean", "break", "case", "catch", "class", "const", "continue",
+            "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
+            "from", "function", "if", "implements", "import", "in", "instanceof", "interface", "let",
+            "new", "null", "number", "of", "private", "protected", "public", "readonly", "return",
+            "static", "string", "super", "switch", "this", "throw", "true", "try", "type", "typeof",
+            "undefined", "var", "void", "while", "yield"};
+  }
+  if (language_id == "rust") {
+    return {"as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+            "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+            "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
+            "trait", "true", "type", "unsafe", "use", "where", "while"};
+  }
+  if (language_id == "go") {
+    return {"break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
+            "false", "for", "func", "go", "goto", "if", "import", "interface", "map", "nil",
+            "package", "range", "return", "select", "struct", "switch", "true", "type", "var"};
+  }
+  if (language_id == "java" || language_id == "kotlin") {
+    return {"abstract", "boolean", "break", "case", "catch", "class", "continue", "default", "do",
+            "else", "enum", "extends", "false", "final", "finally", "for", "fun", "if", "implements",
+            "import", "interface", "new", "null", "object", "override", "package", "private",
+            "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
+            "try", "val", "var", "void", "when", "while"};
+  }
+  if (language_id == "cmake") {
+    return {"add_custom_command", "add_custom_target", "add_executable", "add_library",
+            "add_subdirectory", "cmake_minimum_required", "else", "elseif", "endforeach",
+            "endfunction", "endif", "endmacro", "endwhile", "FetchContent_Declare",
+            "FetchContent_MakeAvailable", "file", "find_package", "foreach", "function", "if",
+            "include", "install", "list", "macro", "message", "option", "project", "set",
+            "set_target_properties", "string", "target_compile_definitions",
+            "target_compile_features", "target_compile_options", "target_include_directories",
+            "target_link_libraries", "target_sources", "while"};
+  }
+  if (language_id == "shell" || language_id == "bash" || language_id == "sh" || language_id == "zsh") {
+    return {"case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
+            "in", "local", "return", "then", "until", "while"};
+  }
+  if (language_id == "swift") {
+    return {"actor", "async", "await", "break", "case", "catch", "class", "continue", "default",
+            "defer", "do", "else", "enum", "extension", "false", "for", "func", "guard", "if",
+            "import", "in", "init", "let", "nil", "private", "protocol", "public", "return", "self",
+            "static", "struct", "switch", "throw", "throws", "true", "try", "var", "where", "while"};
+  }
+  if (language_id == "lua") {
+    return {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
+            "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"};
+  }
+  return {};
+}
+
+ce::CompletionResult BuildLocalFallbackCompletions(
+    const ce::EditorController& controller,
+    std::size_t caret_line,
+    std::uint32_t prefix_start_col,
+    std::uint32_t caret_col,
+    std::size_t caret_byte,
+    std::string_view prefix,
+    std::string_view language_id
+) {
+  ce::CompletionResult out;
+  constexpr std::size_t kMaxScanRadius = 300;
+  constexpr std::size_t kMaxFallbackItems = 60;
+
+  std::unordered_set<std::string> seen;
+  struct Candidate final {
+    std::string word;
+    ce::CompletionItemKind kind;
+    int score;
+    bool is_keyword;
+    std::size_t line_distance;
+  };
+  std::vector<Candidate> candidates;
+
+  if (const auto doc = controller.GetDocument()) {
+    const std::size_t total_lines = doc->GetLineCount();
+    const std::size_t start_line = caret_line > kMaxScanRadius ? (caret_line - kMaxScanRadius) : 0U;
+    const std::size_t end_line = std::min(total_lines, caret_line + kMaxScanRadius + 1U);
+    const std::size_t prefix_start_byte = caret_byte >= prefix.size() ? (caret_byte - prefix.size()) : 0U;
+    for (std::size_t ln = start_line; ln < end_line; ++ln) {
+      const std::string line = doc->GetLineText(ln);
+      std::size_t i = 0;
+      while (i < line.size()) {
+        if (!IsAsciiIdentStart(line[i])) {
+          ++i;
+          continue;
+        }
+        const std::size_t word_start = i;
+        while (i < line.size() && IsAsciiIdentContinue(line[i])) {
+          ++i;
+        }
+        const std::size_t word_len = i - word_start;
+        if (word_len < 3U || word_len > 96U) {
+          continue;
+        }
+        if (ln == caret_line && word_start == prefix_start_byte && i == caret_byte) {
+          continue;
+        }
+        const std::string_view word_view(line.data() + word_start, word_len);
+        const auto score = ScoreCompletionMatch(prefix, word_view);
+        if (!score) {
+          continue;
+        }
+        std::string word(word_view);
+        if (!seen.insert(word).second) {
+          continue;
+        }
+        const std::size_t dist = ln > caret_line ? (ln - caret_line) : (caret_line - ln);
+        candidates.push_back(Candidate{
+            .word = std::move(word),
+            .kind = ce::CompletionItemKind::Text,
+            .score = *score,
+            .is_keyword = false,
+            .line_distance = dist,
+        });
+      }
+    }
+  }
+
+  for (const std::string_view kw : KeywordsForLanguage(language_id)) {
+    const auto score = ScoreCompletionMatch(prefix, kw);
+    if (!score) {
+      continue;
+    }
+    std::string word(kw);
+    if (!seen.insert(word).second) {
+      continue;
+    }
+    candidates.push_back(Candidate{
+        .word = std::move(word),
+        .kind = ce::CompletionItemKind::Keyword,
+        .score = *score,
+        .is_keyword = true,
+        .line_distance = 0,
+    });
+  }
+
+  std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.score != b.score) {
+      return a.score < b.score;
+    }
+    if (a.is_keyword != b.is_keyword) {
+      return a.is_keyword;
+    }
+    if (a.line_distance != b.line_distance) {
+      return a.line_distance < b.line_distance;
+    }
+    return a.word < b.word;
+  });
+  if (candidates.size() > kMaxFallbackItems) {
+    candidates.resize(kMaxFallbackItems);
+  }
+
+  out.items.reserve(candidates.size());
+  for (std::size_t idx = 0; idx < candidates.size(); ++idx) {
+    auto& cand = candidates[idx];
+    ce::CompletionItem ci;
+    ci.label = cand.word;
+    ci.detail = cand.is_keyword ? "keyword" : "word";
+    ci.kind = cand.kind;
+    ci.sort_key = FormatZeroPaddedIndex(idx);
+    if (prefix_start_col < caret_col) {
+      ci.text_edit = ce::TextEdit{
+          ce::TextRange{
+              ce::TextPosition{caret_line, prefix_start_col},
+              ce::TextPosition{caret_line, caret_col},
+          },
+          cand.word,
+      };
+    } else {
+      ci.insert_text = cand.word;
+    }
+    out.items.push_back(std::move(ci));
+  }
+  return out;
+}
+
+[[huxerui::composable]]
+View IdeCompletionRowView(ce::CompletionItem item, bool selected) {
+  const auto& theme = UseTheme();
+  const auto pal = UseIdePalette(theme);
+  const bool is_dark = theme.brightness == ThemeBrightness::Dark;
+
+  std::string_view badge_glyph = "T";
+  Color badge_accent = pal.muted_text;
+  switch (item.kind) {
+    case ce::CompletionItemKind::Keyword:
+      badge_glyph = "K";
+      badge_accent = pal.icon_accent_coral;
+      break;
+    case ce::CompletionItemKind::Function:
+      badge_glyph = "f";
+      badge_accent = pal.icon_doc_violet;
+      break;
+    case ce::CompletionItemKind::Variable:
+      badge_glyph = "v";
+      badge_accent = pal.icon_code_blue;
+      break;
+    case ce::CompletionItemKind::Class:
+      badge_glyph = "C";
+      badge_accent = pal.icon_data_amber;
+      break;
+    case ce::CompletionItemKind::Interface:
+      badge_glyph = "I";
+      badge_accent = pal.icon_build_green;
+      break;
+    case ce::CompletionItemKind::Module:
+      badge_glyph = "M";
+      badge_accent = pal.icon_build_green;
+      break;
+    case ce::CompletionItemKind::Property:
+      badge_glyph = "p";
+      badge_accent = pal.icon_code_blue;
+      break;
+    case ce::CompletionItemKind::Snippet:
+      badge_glyph = "{}";
+      badge_accent = pal.icon_data_amber;
+      break;
+    case ce::CompletionItemKind::Text:
+      badge_glyph = "T";
+      badge_accent = pal.muted_text;
+      break;
+  }
+
+  const bool has_auto_import = !item.additional_text_edits.empty();
+  const Color detail_color = selected ? WithAlpha(theme.colors.on_surface, 0.72F) : pal.muted_text;
+
+  return Row {
+    Row {
+      Text(std::string(badge_glyph))
+          .Style({Font::Monospace(badge_glyph.size() > 1U ? 9.0F : 10.5F).WithWeight(FontWeight::Bold), badge_accent})
+          .LineLimit(1),
+    }.With(
+        Frame{.width = 18.0F, .height = 18.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background(WithAlpha(badge_accent, is_dark ? 0.22F : 0.14F)),
+        CornerRadius(4.0F)
+    ),
+    Text(std::move(item.label))
+        .Style({Font::Monospace(12.5F).WithWeight(selected ? FontWeight::Medium : FontWeight::Regular),
+                theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Grow()),
+    has_auto_import
+        ? Row {
+            Text("+")
+                .Style({Font::Monospace(10.0F).WithWeight(FontWeight::Bold), pal.icon_build_green})
+                .LineLimit(1),
+          }.With(
+              Padding(EdgeInsets::Symmetric(4.0F, 1.0F)),
+              MainAlign(MainAxisAlignment::Center),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(WithAlpha(pal.icon_build_green, is_dark ? 0.20F : 0.13F)),
+              CornerRadius(3.0F)
+          )
+        : View{},
+    item.detail.empty()
+        ? View{}
+        : Text(std::move(item.detail))
+              .Style({Font::System(11.0F), detail_color})
+              .Align(TextAlign::Trailing)
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .With(Frame{.max_width = 140.0F}),
+  }.With(
+      Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+      Spacing(7.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Focusable(false)
+  );
+}
+
+std::string SummarizeAutoImportEdit(const std::vector<ce::TextEdit>& edits) {
+  for (const auto& ed : edits) {
+    std::string_view sv(ed.new_text);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+      sv.remove_prefix(1);
+    }
+    if (sv.empty()) {
+      continue;
+    }
+    if (const std::size_t nl = sv.find_first_of("\r\n"); nl != std::string_view::npos) {
+      sv = sv.substr(0, nl);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
+      sv.remove_suffix(1);
+    }
+    if (!sv.empty()) {
+      return std::string(sv);
+    }
+  }
+  return {};
+}
+
+[[huxerui::composable]]
+View IdeCompletionDocView(
+    std::shared_ptr<IdeRuntime> runtime,
+    std::string uri,
+    std::string language_id,
+    ce::CompletionItem item
+) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const auto& theme = UseTheme();
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_dark = theme.brightness == ThemeBrightness::Dark;
+
+  std::vector<View> sections;
+
+  if (!item.detail.empty()) {
+    sections.push_back(
+        Text(item.detail)
+            .Style({Font::Monospace(11.5F).WithWeight(FontWeight::Medium), theme.colors.on_surface})
+            .With(Focusable(false))
+    );
+  }
+
+  const std::string auto_import = SummarizeAutoImportEdit(item.additional_text_edits);
+  if (!auto_import.empty()) {
+    sections.push_back(
+        Row {
+          Text("Auto-import")
+              .Style({Font::System(10.5F).WithWeight(FontWeight::SemiBold), pal.icon_build_green})
+              .LineLimit(1),
+          Text(auto_import)
+              .Style({Font::Monospace(11.0F), theme.colors.on_surface})
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .With(Grow()),
+        }.With(
+            Padding(EdgeInsets::Symmetric(7.0F, 4.0F)),
+            Spacing(6.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(WithAlpha(pal.icon_build_green, is_dark ? 0.14F : 0.09F)),
+            CornerRadius(5.0F),
+            Focusable(false)
+        )
+    );
+  }
+
+  if (!item.documentation.empty()) {
+    if (!sections.empty()) {
+      sections.push_back(Column {}.With(Frame{.height = 1.0F}, Background{pal.hairline}));
+    }
+#if defined(HUXERUI_IDE_HAS_MARKDOWN)
+    bool rendered_md = false;
+    try {
+      auto md_doc = markdown::ParseMarkdown(item.documentation, markdown::ParseOptions::GitHub());
+      auto md_opts = BuildIdeMarkdownOptions(
+          std::move(runtime), theme, wb_style, pal, /*compact_hover=*/true, std::move(uri), std::move(language_id));
+      md_opts.selectable = false;
+      sections.push_back(markdown::Markdown(std::move(md_doc), std::move(md_opts)).With(Focusable(false)));
+      rendered_md = true;
+    } catch (...) {
+    }
+    if (!rendered_md) {
+      sections.push_back(
+          Text(item.documentation)
+              .Style({Font::System(12.0F), theme.colors.on_surface})
+              .With(Focusable(false))
+      );
+    }
+#else
+    (void)runtime;
+    (void)uri;
+    (void)language_id;
+    sections.push_back(
+        Text(item.documentation)
+            .Style({Font::System(12.0F), theme.colors.on_surface})
+            .With(Focusable(false))
+    );
+#endif
+  }
+
+  return Column(std::move(sections)).With(
+      Spacing(7.0F),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Focusable(false)
+  );
+}
+
+/// Bridges LanguageManager completion queries and local buffer fallback into CodeEditor's CompletionProvider pipeline.
 class IdeLanguageCompletionProvider final : public ce::CompletionProvider {
 public:
-  IdeLanguageCompletionProvider(std::weak_ptr<IdeRuntime> runtime, std::string uri, std::string language_id)
-      : runtime_(std::move(runtime)), uri_(std::move(uri)), language_id_(std::move(language_id)) {}
+  IdeLanguageCompletionProvider(
+      std::weak_ptr<IdeRuntime> runtime,
+      ce::EditorController controller,
+      std::string uri,
+      std::string language_id
+  )
+      : runtime_(std::move(runtime)),
+        controller_(std::move(controller)),
+        uri_(std::move(uri)),
+        language_id_(std::move(language_id)) {}
 
   bool IsTriggerCharacter(std::string_view character) const override {
     auto rt = runtime_.lock();
     if (!rt || character.empty()) {
       return false;
+    }
+    if (character.size() == 1U && IsAsciiIdentStart(character[0])) {
+      if (detail::LanguageInternal::HasActivePrimaryForUri(*rt->Languages(), uri_)) {
+        return true;
+      }
+      return !IsProseLanguage(language_id_);
     }
     const auto triggers = rt->Languages()->TriggerCharactersForLanguage(language_id_);
     for (const auto& t : triggers) {
@@ -523,7 +1491,7 @@ public:
     return false;
   }
 
-  bool NeedsLineText() const noexcept override { return false; }
+  bool NeedsLineText() const noexcept override { return true; }
 
   Task<ce::CompletionResult> ProvideCompletions(ce::CompletionContext context) override {
     ce::CompletionResult out;
@@ -531,26 +1499,107 @@ public:
     if (!rt) {
       co_return out;
     }
-    const TextPosition pos{
-        static_cast<std::uint32_t>(context.cursor_position.line),
-        static_cast<std::uint32_t>(context.cursor_position.column),
+
+    const std::size_t caret_line = context.cursor_position.line;
+    const std::uint32_t caret_col = static_cast<std::uint32_t>(context.cursor_position.column);
+    std::uint32_t prefix_start_col = caret_col;
+    std::size_t caret_byte = 0;
+    const std::string prefix = ExtractIdentifierPrefix(context.line_text, caret_col, prefix_start_col, caret_byte);
+
+    const bool has_lsp = detail::LanguageInternal::HasActivePrimaryForUri(*rt->Languages(), uri_);
+    const auto server_triggers = has_lsp
+                                     ? rt->Languages()->TriggerCharactersForLanguage(language_id_)
+                                     : std::vector<std::string>{};
+    auto is_server_trigger = [&](std::string_view ch) {
+      if (ch.empty()) {
+        return false;
+      }
+      for (const auto& t : server_triggers) {
+        if (t == ch) {
+          return true;
+        }
+      }
+      return false;
     };
-    std::optional<std::string> trig;
-    if (context.trigger_kind == ce::CompletionTriggerKind::Character && !context.trigger_character.empty()) {
-      trig = context.trigger_character;
+
+    const bool triggered_by_server_char =
+        context.trigger_kind == ce::CompletionTriggerKind::Character && is_server_trigger(context.trigger_character);
+    const bool prev_char_is_server_trigger =
+        caret_byte > 0 && caret_byte <= context.line_text.size() &&
+        is_server_trigger(std::string_view(context.line_text).substr(caret_byte - 1U, 1U));
+
+    if (context.trigger_kind == ce::CompletionTriggerKind::Retrigger) {
+      if (prefix.empty() && !prev_char_is_server_trigger) {
+        co_return out;
+      }
+      if (!has_lsp && prefix.size() < 2U) {
+        co_return out;
+      }
+    } else if (context.trigger_kind == ce::CompletionTriggerKind::Character && !triggered_by_server_char) {
+      if (prefix.empty()) {
+        co_return out;
+      }
+      if (IsInLineCommentOrNonIncludeString(context.line_text, caret_byte, language_id_)) {
+        co_return out;
+      }
+      if (!has_lsp && prefix.size() < 2U) {
+        co_return out;
+      }
     }
-    auto items = co_await rt->Languages()->CompleteAsync(uri_, pos, std::move(trig));
-    out.items.reserve(items.size());
-    for (auto& it : items) {
+
+    if (!has_lsp) {
+      co_return BuildLocalFallbackCompletions(
+          controller_, caret_line, prefix_start_col, caret_col, caret_byte, prefix, language_id_);
+    }
+
+    const TextPosition pos{static_cast<std::uint32_t>(caret_line), caret_col};
+    int lsp_trigger_kind = 1;
+    std::optional<std::string> lsp_trig_char;
+    if (triggered_by_server_char) {
+      lsp_trigger_kind = 2;
+      lsp_trig_char = context.trigger_character;
+    } else if (context.trigger_kind == ce::CompletionTriggerKind::Retrigger) {
+      lsp_trigger_kind = 3;
+    }
+
+    auto detailed = co_await detail::LanguageInternal::CompleteDetailedAsync(
+        *rt->Languages(), uri_, pos, lsp_trigger_kind, std::move(lsp_trig_char));
+    out.is_incomplete = detailed.is_incomplete;
+    out.items.reserve(detailed.items.size());
+
+    for (std::size_t idx = 0; idx < detailed.items.size(); ++idx) {
+      auto& entry = detailed.items[idx];
+      auto& it = entry.item;
+      std::string display_label = CleanCompletionLabel(it.label);
+      if (display_label.empty()) {
+        continue;
+      }
+      int match_score = 0;
+      if (!prefix.empty()) {
+        const std::string_view primary_target =
+            !it.filter_text.empty() ? std::string_view(it.filter_text) : std::string_view(display_label);
+        auto score = ScoreCompletionMatch(prefix, primary_target);
+        if (!score && !it.filter_text.empty()) {
+          score = ScoreCompletionMatch(prefix, display_label);
+        }
+        if (!score) {
+          continue;
+        }
+        match_score = *score;
+      }
+
       ce::CompletionItem ci;
-      ci.label = std::move(it.label);
+      ci.label = display_label;
       ci.detail = std::move(it.detail);
       ci.documentation = std::move(it.documentation);
-      ci.sort_key = std::move(it.sort_text);
+      ci.filter_text = std::move(it.filter_text);
       ci.kind = ToEditorCompletionKind(it.kind);
-      if (!it.insert_text.empty()) {
-        ci.insert_text = std::move(it.insert_text);
-      }
+      ci.insert_text_format =
+          it.is_snippet ? ce::InsertTextFormat::Snippet : ce::InsertTextFormat::PlainText;
+
+      const std::string base_rank = it.sort_text.empty() ? FormatZeroPaddedIndex(idx) : it.sort_text;
+      ci.sort_key = prefix.empty() ? base_rank : (std::to_string(match_score) + ":" + base_rank);
+
       if (it.text_edit) {
         ci.text_edit = ce::TextEdit{
             ce::TextRange{
@@ -559,14 +1608,86 @@ public:
             },
             std::move(it.text_edit->new_text),
         };
+      } else {
+        std::string insert_str = !it.insert_text.empty() ? std::move(it.insert_text) : display_label;
+        if (prefix_start_col < caret_col) {
+          ci.text_edit = ce::TextEdit{
+              ce::TextRange{
+                  ce::TextPosition{caret_line, prefix_start_col},
+                  ce::TextPosition{caret_line, caret_col},
+              },
+              std::move(insert_str),
+          };
+        } else {
+          ci.insert_text = std::move(insert_str);
+        }
       }
+
+      if (!it.additional_text_edits.empty()) {
+        ci.additional_text_edits.reserve(it.additional_text_edits.size());
+        for (auto& ed : it.additional_text_edits) {
+          ci.additional_text_edits.push_back(ce::TextEdit{
+              ce::TextRange{
+                  ce::TextPosition{ed.range.start.line, ed.range.start.column},
+                  ce::TextPosition{ed.range.end.line, ed.range.end.column},
+              },
+              std::move(ed.new_text),
+          });
+        }
+      }
+
+      if (detailed.supports_resolve && !detailed.provider_id.empty() && !entry.resolve_payload_json.empty()) {
+        ci.resolve = [weak_rt = runtime_, provider_id = detailed.provider_id,
+                      raw_json = std::move(entry.resolve_payload_json)]() -> Task<ce::CompletionDetails> {
+          ce::CompletionDetails resolved_out;
+          auto rt_inner = weak_rt.lock();
+          if (!rt_inner) {
+            co_return resolved_out;
+          }
+          auto details = co_await detail::LanguageInternal::ResolveCompletionItemAsync(
+              *rt_inner->Languages(), provider_id, raw_json);
+          if (details) {
+            resolved_out.detail = std::move(details->detail);
+            resolved_out.documentation = std::move(details->documentation);
+            resolved_out.additional_text_edits.reserve(details->additional_text_edits.size());
+            for (auto& ed : details->additional_text_edits) {
+              resolved_out.additional_text_edits.push_back(ce::TextEdit{
+                  ce::TextRange{
+                      ce::TextPosition{ed.range.start.line, ed.range.start.column},
+                      ce::TextPosition{ed.range.end.line, ed.range.end.column},
+                  },
+                  std::move(ed.new_text),
+              });
+            }
+          }
+          co_return resolved_out;
+        };
+      }
+
       out.items.push_back(std::move(ci));
     }
+
+    constexpr std::size_t kMaxLspCompletionItems = 120;
+    if (out.items.size() > kMaxLspCompletionItems) {
+      std::partial_sort(
+          out.items.begin(),
+          out.items.begin() + static_cast<std::ptrdiff_t>(kMaxLspCompletionItems),
+          out.items.end(),
+          [](const ce::CompletionItem& a, const ce::CompletionItem& b) {
+            const auto& ka = a.sort_key.empty() ? a.label : a.sort_key;
+            const auto& kb = b.sort_key.empty() ? b.label : b.sort_key;
+            return ka < kb;
+          }
+      );
+      out.items.resize(kMaxLspCompletionItems);
+    }
+
     co_return out;
   }
 
 private:
   std::weak_ptr<IdeRuntime> runtime_;
+  ce::EditorController controller_;
   std::string uri_;
   std::string language_id_;
 };
@@ -583,6 +1704,7 @@ struct HoverOverlayPayload final {
   std::optional<DebugHoverEval> debug_eval;
   std::vector<sdk::Diagnostic> diagnostics;
   std::string markdown;
+  TextPosition position{};
   std::optional<Point> anchor_offset;
   bool from_mouse = false;
 
@@ -607,8 +1729,13 @@ struct LocationsOverlayPayload final {
 
 [[huxerui::composable]]
 View EditorHoverCard(
+    std::shared_ptr<IdeRuntime> runtime,
+    std::string uri,
+    std::string language_id,
     std::optional<HoverOverlayPayload> hover_state,
     std::function<void(std::string)> on_add_watch,
+    std::function<void(TextPosition)> on_quick_fix,
+    std::function<void(bool)> on_card_hover,
     std::function<void()> on_close
 ) {
   if (!hover_state) {
@@ -620,13 +1747,15 @@ View EditorHoverCard(
   const auto pal = ResolveIdePalette(wb_style, theme);
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
-  const auto close_icon = ResolveIdeIcon("close", 13.0F);
   const auto plus_icon = ResolveIdeIcon("plus", 12.0F);
+  const auto spark_icon = ResolveIdeIcon("sparkles", 11.5F);
+  const auto close_icon = ResolveIdeIcon("close", 11.5F);
 
-  std::vector<View> rows;
+  std::vector<View> sections;
+
   if (hover_state->debug_eval) {
     const auto& ev = *hover_state->debug_eval;
-    rows.push_back(
+    sections.push_back(
         Column {
           Row {
             Text(ev.expression)
@@ -647,84 +1776,168 @@ View EditorHoverCard(
                            .OnClick([on_add_watch, expr = ev.expression] { on_add_watch(expr); }))
                 : View{},
           }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-          Text(ev.value)
-              .Style(TextStyle{.font = Font::Monospace(12.0F), .foreground = theme.colors.on_surface}),
+          ScrollView(
+              Text(ev.value)
+                  .Style(TextStyle{.font = Font::Monospace(12.0F), .foreground = theme.colors.on_surface})
+          ).ScrollAxis(Axis::Horizontal),
         }.With(
-            Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
+            Padding(EdgeInsets::Symmetric(9.0F, 7.0F)),
             Spacing(4.0F),
             CrossAlign(CrossAxisAlignment::Stretch),
-            Background{WithAlpha(theme.colors.primary, dark ? 0.14F : 0.08F)},
-            Border{.color = WithAlpha(theme.colors.primary, 0.28F), .width = 1.0F},
+            Background{WithAlpha(theme.colors.primary, dark ? 0.13F : 0.075F)},
+            Border(WithAlpha(theme.colors.primary, dark ? 0.28F : 0.22F), 1.0F),
             CornerRadius(6.0F)
         )
     );
-    if (!hover_state->diagnostics.empty() || !hover_state->markdown.empty()) {
-      rows.push_back(Divider());
-    }
   }
-  for (const auto& d : hover_state->diagnostics) {
-    const Color dot = d.severity == sdk::DiagnosticSeverity::Error
-                          ? pal.git_deleted
-                          : (d.severity == sdk::DiagnosticSeverity::Warning ? pal.git_warning : theme.colors.primary);
-    rows.push_back(
-        Row {
-          Column {}.With(Frame{.width = 6.0F, .height = 6.0F}, Background{dot}, CornerRadius(3.0F)),
-          Text(d.message)
-              .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface})
-              .With(Grow()),
-        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center))
+
+  if (!hover_state->diagnostics.empty()) {
+    std::vector<View> diag_cards;
+    diag_cards.reserve(hover_state->diagnostics.size() + 1U);
+    for (const auto& d : hover_state->diagnostics) {
+      const Color accent =
+          d.severity == sdk::DiagnosticSeverity::Error
+              ? pal.git_deleted
+              : (d.severity == sdk::DiagnosticSeverity::Warning ? pal.git_warning : theme.colors.primary);
+      std::string meta;
+      if (!d.source.empty()) {
+        meta = d.source;
+      }
+      std::string code_str;
+      if (const auto* s = std::get_if<std::string>(&d.code); s && !s->empty()) {
+        code_str = *s;
+      } else if (const auto* n = std::get_if<std::int32_t>(&d.code)) {
+        code_str = std::to_string(*n);
+      }
+      if (!code_str.empty()) {
+        if (!meta.empty()) {
+          meta += " · ";
+        }
+        meta += code_str;
+      }
+      diag_cards.push_back(
+          Row {
+            Column {}.With(Frame{.width = 2.5F}, Background{accent}),
+            Column {
+              Text(d.message)
+                  .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface}),
+              !meta.empty()
+                  ? View(Text(std::move(meta))
+                             .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                             .LineLimit(1)
+                             .Overflow(TextOverflow::Ellipsis))
+                  : View{},
+            }.With(
+                Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
+                Spacing(2.0F),
+                CrossAlign(CrossAxisAlignment::Stretch),
+                Grow()
+            ),
+          }.With(
+              CrossAlign(CrossAxisAlignment::Stretch),
+              Background{WithAlpha(accent, dark ? 0.11F : 0.065F)},
+              Border(WithAlpha(accent, dark ? 0.22F : 0.16F), 1.0F),
+              CornerRadius(5.0F)
+          )
+      );
+    }
+    if (on_quick_fix) {
+      const TextPosition fix_pos = hover_state->position;
+      diag_cards.push_back(
+          Row {
+            Row {
+              spark_icon
+                  ? View(Image(*spark_icon).Tint(theme.colors.primary).With(Frame{.width = 11.5F, .height = 11.5F}))
+                  : View{},
+              Text("Quick Fix...")
+                  .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium),
+                                   .foreground = theme.colors.primary}),
+            }.With(
+                Frame{.height = 22.0F},
+                Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+                Spacing(4.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background{WithAlpha(theme.colors.primary, dark ? 0.14F : 0.085F)},
+                CornerRadius(4.0F),
+                PointerCursor(PointerCursorKind::Hand)
+            )
+                .OnClick([on_quick_fix, fix_pos] { on_quick_fix(fix_pos); }),
+            Spacer(),
+          }.With(CrossAlign(CrossAxisAlignment::Center))
+      );
+    }
+    sections.push_back(
+        Column(std::move(diag_cards)).With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Stretch))
     );
   }
-  if (!hover_state->diagnostics.empty() && !hover_state->markdown.empty()) {
-    rows.push_back(Divider());
-  }
+
   if (!hover_state->markdown.empty()) {
+    if (!sections.empty()) {
+      sections.push_back(Column {}.With(Frame{.height = 1.0F}, Background{pal.hairline}));
+    }
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
     bool rendered_md = false;
     try {
       auto md_doc = markdown::ParseMarkdown(hover_state->markdown, markdown::ParseOptions::GitHub());
-      markdown::MarkdownOptions md_opts;
-      md_opts.style = BuildCompactHoverMarkdownStyle(theme);
-      md_opts.selectable = true;
-      rows.push_back(markdown::Markdown(std::move(md_doc), std::move(md_opts)));
+      auto md_opts = BuildIdeMarkdownOptions(
+          runtime, theme, wb_style, pal, /*compact_hover=*/true, std::move(uri), std::move(language_id));
+      sections.push_back(markdown::Markdown(std::move(md_doc), std::move(md_opts)));
       rendered_md = true;
     } catch (...) {
     }
     if (!rendered_md) {
-      rows.push_back(
+      sections.push_back(
           Text(hover_state->markdown)
               .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = theme.colors.on_surface})
       );
     }
 #else
-    rows.push_back(
+    (void)runtime;
+    (void)uri;
+    (void)language_id;
+    sections.push_back(
         Text(hover_state->markdown)
             .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = theme.colors.on_surface})
     );
 #endif
   }
 
-  return Column {
-    Row {
-      Text(hover_state->debug_eval ? "Debug Value" : "Symbol Info")
-          .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
-                           .foreground = pal.muted_text})
-          .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close Hover").OnClick(std::move(on_close)))
-                 : View(Button("Close").OnClick(std::move(on_close))),
-    }.With(CrossAlign(CrossAxisAlignment::Center)),
-    ScrollView(Column(std::move(rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Frame{.max_height = 220.0F}),
+  View body = ScrollView(Column(std::move(sections)).With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+                  .With(Frame{.max_height = 280.0F});
+
+  View card_content = std::move(body);
+  if (!hover_state->from_mouse && close_icon) {
+    // Explicit keyboard hover keeps a subtle corner close icon without adding a dedicated title bar.
+    card_content = Stack {
+      std::move(card_content),
+      IconButton(*close_icon, "Close Hover")
+          .OnClick(std::move(on_close))
+          .With(Align(HorizontalAlignment::End, VerticalAlignment::Start)),
+    };
+  }
+
+  View card = Column {
+    std::move(card_content),
   }.With(
-      Frame{.width = 400.0F, .max_width = 460.0F},
-      Padding(EdgeInsets::All(10.0F)),
-      Spacing(6.0F),
+      Frame{.min_width = 180.0F, .max_width = 500.0F},
+      Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
-      CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
-      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
+      CornerRadius(is_m3 ? 12.0F : (is_flat ? 6.0F : 9.0F)),
+      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.50F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 20.0F}
   ).Key("editor-hover-card");
+
+  if (on_card_hover) {
+    card = std::move(card).On<ViewEvents::Hover>([on_card_hover](const HoverEvent& ev) {
+      if (ev.type == HoverEventType::Enter) {
+        on_card_hover(true);
+      } else if (ev.type == HoverEventType::Leave) {
+        on_card_hover(false);
+      }
+    });
+  }
+  return card;
 }
 
 [[huxerui::composable]]
@@ -782,7 +1995,11 @@ View EditorSignatureHelpCard(
                         .Style(TextSpanStyle{
                             .font_weight = FontWeight::Bold,
                             .foreground = theme.colors.primary,
-                            .background = WithAlpha(theme.colors.primary, dark ? 0.16F : 0.10F),
+                            .background = TextSpanBackground{
+                                .color = WithAlpha(theme.colors.primary, dark ? 0.16F : 0.10F),
+                                .corner_radius = 3.0F,
+                                .outset = EdgeInsets::Symmetric(1.5F, 0.5F),
+                            },
                         }));
     if (hl_end < sig.label.size()) {
       spans.emplace_back(sig.label.substr(hl_end));
@@ -829,7 +2046,7 @@ View EditorSignatureHelpCard(
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 10.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 4.0F}, .blur_radius = 14.0F}
   ).Key("editor-signature-help-card");
@@ -906,7 +2123,7 @@ View EditorLocationsCard(
       Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   ).Key("editor-locations-card");
@@ -990,7 +2207,7 @@ View EditorCodeActionsCard(
       Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   ).Key("editor-code-actions-card");
@@ -1059,7 +2276,7 @@ View EditorRenameBar(
       Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   )
@@ -1327,7 +2544,7 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border{.color = is_m3 ? pal.hairline : pal.strong_border, .width = 1.0F},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   )
@@ -1412,21 +2629,34 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const bool inlay_enabled = runtime->Languages()->ObservableInlayHintsEnabled();
   const bool semantic_enabled = runtime->Languages()->ObservableSemanticHighlightingEnabled();
 
-  auto lang_deco_state = UseState<std::shared_ptr<ce::DecorationProvider>>(nullptr);
-  if (!lang_deco_state.Get() && !doc->is_large_file) {
-    lang_deco_state = std::make_shared<IdeLanguageDecorationProvider>(runtime, uri);
+  auto diag_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
+  auto semantic_deco_state = UseState<std::shared_ptr<IdeSemanticHighlightDecorationProvider>>(nullptr);
+  auto inlay_deco_state = UseState<std::shared_ptr<IdeInlayHintDecorationProvider>>(nullptr);
+  auto highlight_deco_state = UseState<std::shared_ptr<IdeDocumentHighlightDecorationProvider>>(nullptr);
+  if (!doc->is_large_file) {
+    if (!diag_deco_state.Get()) {
+      diag_deco_state = std::make_shared<ce::PushDecorationProvider>(
+          std::set<ce::DecorationType>{ce::DecorationType::Diagnostic});
+    }
+    if (!semantic_deco_state.Get()) {
+      semantic_deco_state = std::make_shared<IdeSemanticHighlightDecorationProvider>(runtime, uri);
+    }
+    if (!inlay_deco_state.Get()) {
+      inlay_deco_state = std::make_shared<IdeInlayHintDecorationProvider>(runtime, uri);
+    }
+    if (!highlight_deco_state.Get()) {
+      highlight_deco_state = std::make_shared<IdeDocumentHighlightDecorationProvider>(runtime, uri);
+    }
   }
-  auto debug_deco_state = UseState<std::shared_ptr<IdeDebugDecorationProvider>>(nullptr);
+  auto debug_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
   if (!debug_deco_state.Get() && !doc->is_synthetic) {
-    debug_deco_state = std::make_shared<IdeDebugDecorationProvider>(runtime, uri);
+    debug_deco_state = std::make_shared<ce::PushDecorationProvider>(
+        std::set<ce::DecorationType>{ce::DecorationType::GutterIcon, ce::DecorationType::LineBackground});
   }
   const bool is_dark_theme = theme.brightness == ThemeBrightness::Dark;
-  if (const auto dbg_deco = debug_deco_state.Get()) {
-    dbg_deco->SetDarkTheme(is_dark_theme);
-  }
   auto lang_comp_state = UseState<std::shared_ptr<ce::CompletionProvider>>(nullptr);
   if (!lang_comp_state.Get() && !doc->is_large_file && !doc->is_read_only) {
-    lang_comp_state = std::make_shared<IdeLanguageCompletionProvider>(runtime, uri, doc->language_id);
+    lang_comp_state = std::make_shared<IdeLanguageCompletionProvider>(runtime, controller, uri, doc->language_id);
   }
 
   auto hover_overlay = UseState<std::optional<HoverOverlayPayload>>(std::nullopt);
@@ -1446,11 +2676,45 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const std::shared_ptr<EditorPaneBinding> state = holder.Get();
   auto loading_large = UseState(doc->is_large_file && !cached->loaded_from_disk);
 
-  Lifecycle([controller, state] {
-    if (state->ready) {
-      (void)controller.RequestDecorationRefresh();
+  const auto diag_deco = diag_deco_state.Get();
+  const auto semantic_deco = semantic_deco_state.Get();
+  const auto inlay_deco = inlay_deco_state.Get();
+  const auto debug_deco = debug_deco_state.Get();
+  const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+
+  auto publish_diagnostics = [runtime, uri, controller, diag_deco]() {
+    if (diag_deco) {
+      diag_deco->Publish(BuildDiagnosticsDecorationResult(*runtime, uri, controller));
     }
-  }, inlay_enabled, semantic_enabled, is_dark_theme);
+  };
+  auto publish_debug = [runtime, norm_uri, debug_deco, state]() {
+    if (debug_deco) {
+      debug_deco->Publish(BuildDebugDecorationResult(*runtime, norm_uri, state->dark_theme));
+    }
+  };
+
+  Lifecycle([controller, state, inlay_deco] {
+    if (inlay_deco) {
+      inlay_deco->Invalidate();
+      if (state->ready) {
+        (void)controller.RequestDecorationRefresh(inlay_deco);
+      }
+    }
+  }, inlay_enabled);
+
+  Lifecycle([controller, state, semantic_deco] {
+    if (semantic_deco) {
+      semantic_deco->Invalidate();
+      if (state->ready) {
+        (void)controller.RequestDecorationRefresh(semantic_deco);
+      }
+    }
+  }, semantic_enabled);
+
+  Lifecycle([state, is_dark_theme, publish_debug] {
+    state->dark_theme = is_dark_theme;
+    publish_debug();
+  }, is_dark_theme);
 
   auto current_cursor_pos = [controller]() -> TextPosition {
     if (const auto c = controller.GetCursorPosition()) {
@@ -1469,7 +2733,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     if (!anchor_rect) {
       anchor_rect = controller.GetCursorRect();
     }
-    const auto offset = ComputeAnchoredOverlayOffset(controller, anchor_rect, 400.0F, 180.0F, false);
+    const auto offset = ComputeAnchoredOverlayOffset(controller, anchor_rect, 360.0F, 180.0F, false);
     const bool debug_paused = runtime->Debug()->Snapshot().status == DebugSessionStatus::Paused;
     const bool allow_dbg_hover = debug_paused && runtime->Settings()->GetBool("debug.hoverEvaluate", true);
     const std::string debug_expr = allow_dbg_hover ? ExtractDebugHoverExpression(controller, pos) : std::string{};
@@ -1486,10 +2750,24 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
       }
       std::vector<sdk::Diagnostic> diags_at_pos;
+      std::vector<sdk::Diagnostic> line_diags;
       for (const auto& d : runtime->Languages()->DiagnosticsForUri(uri)) {
-        if (pos.line >= d.range.start.line && pos.line <= d.range.end.line) {
+        if (pos.line < d.range.start.line || pos.line > d.range.end.line) {
+          continue;
+        }
+        line_diags.push_back(d);
+        const bool after_start = (pos.line > d.range.start.line) || (pos.column >= d.range.start.column);
+        const std::uint32_t end_col =
+            (d.range.start.line == d.range.end.line)
+                ? std::max<std::uint32_t>(d.range.end.column, d.range.start.column + 1U)
+                : d.range.end.column;
+        const bool before_end = (pos.line < d.range.end.line) || (pos.column <= end_col);
+        if (after_start && before_end) {
           diags_at_pos.push_back(d);
         }
+      }
+      if (diags_at_pos.empty() && !from_mouse) {
+        diags_at_pos = std::move(line_diags);
       }
       std::string md;
       if (!debug_eval) {
@@ -1507,6 +2785,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
           .debug_eval = std::move(debug_eval),
           .diagnostics = std::move(diags_at_pos),
           .markdown = std::move(md),
+          .position = pos,
           .anchor_offset = offset,
           .from_mouse = from_mouse,
       };
@@ -1696,9 +2975,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     return dismissed;
   };
 
-  Lifecycle([runtime, uri, doc, cached, controller, state, tasks, loading_large,
-             invoke_show_hover, invoke_goto_def, invoke_find_refs, invoke_rename, invoke_quick_fix,
-             invoke_signature_help, invoke_format_document, dismiss_editor_overlays] {
+  Lifecycle([runtime, uri, norm_uri, doc, cached, controller, state, tasks, loading_large, semantic_deco, inlay_deco,
+             publish_diagnostics, publish_debug, invoke_show_hover, invoke_goto_def, invoke_find_refs, invoke_rename,
+             invoke_quick_fix, invoke_signature_help, invoke_format_document, dismiss_editor_overlays] {
     // Asynchronous zero-copy mmap open for large files (> policy threshold) once per URI lifetime.
     if (doc->is_large_file && !cached->loaded_from_disk) {
       tasks.Launch([runtime, uri, doc, controller, loading_large]() -> Task<void> {
@@ -1709,34 +2988,52 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       });
     }
 
-    // Refresh CodeEditor diagnostics whenever LanguageManager publishes updated buckets for this URI.
+    // Push updated diagnostics and refresh only semantic/inlay providers when LanguageManager updates this URI.
     state->diag_unsubscribe = runtime->Languages()->SubscribeDiagnosticsChanged(
-        [uri, controller, state](std::string_view changed_uri) {
-          if (!state->ready) {
-            return;
-          }
+        [uri, controller, state, semantic_deco, inlay_deco, publish_diagnostics](std::string_view changed_uri) {
           if (changed_uri.empty() || changed_uri == uri) {
-            (void)controller.RequestDecorationRefresh();
+            publish_diagnostics();
+            if (!state->ready) {
+              return;
+            }
+            if (semantic_deco) {
+              semantic_deco->Invalidate();
+              (void)controller.RequestDecorationRefresh(semantic_deco);
+            }
+            if (inlay_deco) {
+              inlay_deco->Invalidate();
+              (void)controller.RequestDecorationRefresh(inlay_deco);
+            }
           }
         }
     );
 
-    const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
-    state->debug_bp_unsubscribe = runtime->Debug()->SubscribeBreakpointsChanged(
-        [norm_uri, controller, state](std::string_view changed_uri) {
+    state->deco_refresh_unsubscribe = detail::LanguageInternal::SubscribeDecorationsRefresh(
+        *runtime->Languages(),
+        [controller, state, semantic_deco, inlay_deco](detail::LanguageDecorationRefreshKind kind) {
           if (!state->ready) {
             return;
           }
+          if (kind == detail::LanguageDecorationRefreshKind::SemanticTokens && semantic_deco) {
+            semantic_deco->Invalidate();
+            (void)controller.RequestDecorationRefresh(semantic_deco);
+          } else if (kind == detail::LanguageDecorationRefreshKind::InlayHints && inlay_deco) {
+            inlay_deco->Invalidate();
+            (void)controller.RequestDecorationRefresh(inlay_deco);
+          }
+        }
+    );
+
+    state->debug_bp_unsubscribe = runtime->Debug()->SubscribeBreakpointsChanged(
+        [norm_uri, publish_debug](std::string_view changed_uri) {
           if (changed_uri.empty() || changed_uri == norm_uri) {
-            (void)controller.RequestDecorationRefresh();
+            publish_debug();
           }
         }
     );
     state->debug_frame_unsubscribe = runtime->Debug()->SubscribeStoppedFrameChanged(
-        [controller, state](const std::optional<DebugStackFrame>&) {
-          if (state->ready) {
-            (void)controller.RequestDecorationRefresh();
-          }
+        [publish_debug](const std::optional<DebugStackFrame>&) {
+          publish_debug();
         }
     );
 
@@ -1810,13 +3107,17 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     );
 
     return [runtime, uri, state] {
-      state->doc_highlight_task.Cancel();
       state->hover_dwell_task.Cancel();
+      state->hover_dismiss_task.Cancel();
       state->sig_help_task.Cancel();
       state->bus_subscription.Reset();
       if (state->diag_unsubscribe) {
         state->diag_unsubscribe();
         state->diag_unsubscribe = nullptr;
+      }
+      if (state->deco_refresh_unsubscribe) {
+        state->deco_refresh_unsubscribe();
+        state->deco_refresh_unsubscribe = nullptr;
       }
       if (state->debug_bp_unsubscribe) {
         state->debug_bp_unsubscribe();
@@ -1850,8 +3151,17 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   if (cached->syntax_provider) {
     options.decoration_providers.push_back(cached->syntax_provider);
   }
-  if (lang_deco_state.Get()) {
-    options.decoration_providers.push_back(lang_deco_state.Get());
+  if (diag_deco_state.Get()) {
+    options.decoration_providers.push_back(diag_deco_state.Get());
+  }
+  if (semantic_deco_state.Get()) {
+    options.decoration_providers.push_back(semantic_deco_state.Get());
+  }
+  if (inlay_deco_state.Get()) {
+    options.decoration_providers.push_back(inlay_deco_state.Get());
+  }
+  if (highlight_deco_state.Get()) {
+    options.decoration_providers.push_back(highlight_deco_state.Get());
   }
   if (debug_deco_state.Get()) {
     options.decoration_providers.push_back(debug_deco_state.Get());
@@ -1866,12 +3176,23 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   View editor = ce::CodeEditor(controller, std::move(options))
                     .With(Grow())
                     .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only,
-                                                           is_synthetic] {
+                                                           is_synthetic, publish_diagnostics, publish_debug] {
                       state->ready = true;
                       (void)controller.SetEditorIconProvider([](std::string_view icon_id) {
                         return ResolveDebugGutterImageAsset(icon_id);
                       });
-                      (void)controller.RequestDecorationRefresh();
+                      (void)controller.SetCompletionItemRenderer([](const ce::CompletionItem& item, bool selected) {
+                        return IdeCompletionRowView(item, selected);
+                      });
+                      (void)controller.SetCompletionDocumentationRenderer(
+                          [runtime, uri, lang_id = doc->language_id](const ce::CompletionItem& item) -> View {
+                            if (item.documentation.empty() && item.additional_text_edits.empty()) {
+                              return View{};
+                            }
+                            return IdeCompletionDocView(runtime, uri, lang_id, item);
+                          });
+                      publish_diagnostics();
+                      publish_debug();
                       // Install streamlined high-frequency IDE right-click context menu on the mounted editor session.
                       (void)controller.SetContextMenuItemProvider(
                           [runtime, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
@@ -1988,7 +3309,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                         }
                     )
                     .On<ce::EditorEvents::CursorChanged>(
-                        [runtime, uri, controller, tasks, state, signature_overlay](const ce::CursorChangedEvent& evt) {
+                        [runtime, uri, signature_overlay](const ce::CursorChangedEvent& evt) {
                           const TextPosition pos{
                               static_cast<std::uint32_t>(evt.cursor_position.line),
                               static_cast<std::uint32_t>(evt.cursor_position.column),
@@ -1998,45 +3319,6 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                           if (const auto sig = signature_overlay.Get(); sig && sig->trigger_line != pos.line) {
                             signature_overlay = std::nullopt;
                           }
-                          if (!runtime->Languages()->IsSemanticDocument(uri)) {
-                            return;
-                          }
-                          state->doc_highlight_task.Cancel();
-                          const std::uint64_t gen = ++state->highlight_generation;
-                          state->doc_highlight_task =
-                              tasks.Launch([runtime, uri, pos, controller, state, gen]() -> Task<void> {
-                                co_await Delay(std::chrono::milliseconds{160});
-                                if (state->highlight_generation != gen || !state->ready) {
-                                  co_return;
-                                }
-                                auto highlights = co_await runtime->Languages()->DocumentHighlightsAsync(uri, pos);
-                                if (state->highlight_generation != gen || !state->ready) {
-                                  co_return;
-                                }
-                                if (highlights.empty()) {
-                                  (void)controller.ClearDocumentHighlights();
-                                  co_return;
-                                }
-                                ce::LineDecorations<ce::DocumentHighlight> line_hl;
-                                for (const auto& h : highlights) {
-                                  if (h.range.start.line != h.range.end.line) {
-                                    continue;
-                                  }
-                                  const std::uint32_t len = h.range.end.column > h.range.start.column
-                                                                ? (h.range.end.column - h.range.start.column)
-                                                                : 1U;
-                                  line_hl[h.range.start.line].push_back(ce::DocumentHighlight{
-                                      .column = h.range.start.column,
-                                      .length = len,
-                                      .kind = ToEditorHighlightKind(h.kind),
-                                  });
-                                }
-                                if (line_hl.empty()) {
-                                  (void)controller.ClearDocumentHighlights();
-                                } else {
-                                  (void)controller.SetBatchLineDocumentHighlights(std::move(line_hl));
-                                }
-                              });
                         }
                     )
                     .On<ce::EditorEvents::TextChanged>(
@@ -2045,8 +3327,6 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                           if (state->applying_external_sync) {
                             return;
                           }
-                          state->doc_highlight_task.Cancel();
-                          ++state->highlight_generation;
                           if (const auto hov = hover_overlay.Get(); hov && hov->from_mouse) {
                             hover_overlay = std::nullopt;
                           }
@@ -2080,9 +3360,21 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                             state->pointer_over_editor = false;
                             state->hover_dwell_task.Cancel();
                             ++state->hover_generation;
+                            if (const auto hov = hover_overlay.Get(); hov && hov->from_mouse) {
+                              state->hover_dismiss_task.Cancel();
+                              state->hover_dismiss_task = tasks.Launch([state, hover_overlay]() -> Task<void> {
+                                co_await Delay(std::chrono::milliseconds{180});
+                                if (!state->pointer_over_hover_card && !state->pointer_over_editor) {
+                                  if (const auto cur = hover_overlay.Get(); cur && cur->from_mouse) {
+                                    hover_overlay = std::nullopt;
+                                  }
+                                }
+                              });
+                            }
                             return;
                           }
                           state->pointer_over_editor = true;
+                          state->hover_dismiss_task.Cancel();
                           if (!state->ready || !runtime->Languages()->IsSemanticDocument(uri) ||
                               locations_overlay.Get().has_value() || code_actions_overlay.Get().has_value() ||
                               static_cast<bool>(rename_open)) {
@@ -2141,11 +3433,53 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     hover_overlay = std::nullopt;
   };
 
+  std::function<void(TextPosition)> quick_fix_from_hover;
+  if (!is_read_only) {
+    quick_fix_from_hover = [runtime, uri, tasks, hover_overlay, locations_overlay,
+                            code_actions_overlay](TextPosition pos) {
+      hover_overlay = std::nullopt;
+      locations_overlay = std::nullopt;
+      const TextRange range{pos, pos};
+      tasks.Launch([runtime, uri, range, code_actions_overlay]() -> Task<void> {
+        auto acts = co_await runtime->Languages()->CodeActionsAsync(uri, range);
+        if (acts.empty()) {
+          runtime->Workbench()->SetStatusMessage("No code actions available", false);
+          co_return;
+        }
+        code_actions_overlay = std::move(acts);
+      });
+    };
+  }
+
+  auto on_hover_card_hover = [tasks, state, hover_overlay](bool inside) {
+    state->pointer_over_hover_card = inside;
+    state->hover_dismiss_task.Cancel();
+    if (!inside) {
+      state->hover_dismiss_task = tasks.Launch([state, hover_overlay]() -> Task<void> {
+        co_await Delay(std::chrono::milliseconds{140});
+        if (!state->pointer_over_hover_card && !state->pointer_over_editor) {
+          if (const auto cur = hover_overlay.Get(); cur && cur->from_mouse) {
+            hover_overlay = std::nullopt;
+          }
+        }
+      });
+    }
+  };
+
   View anchored_hover_layer;
   if (hover_anchored) {
     const Point pt = *current_hover->anchor_offset;
     anchored_hover_layer = Stack {
-      EditorHoverCard(current_hover, add_watch_from_hover, [hover_overlay] { hover_overlay = std::nullopt; }),
+      EditorHoverCard(
+          runtime,
+          uri,
+          doc->language_id,
+          current_hover,
+          add_watch_from_hover,
+          quick_fix_from_hover,
+          on_hover_card_hover,
+          [hover_overlay] { hover_overlay = std::nullopt; }
+      ),
     }.With(
         Padding(EdgeInsets{.top = pt.y, .right = 12.0F, .bottom = 0.0F, .left = pt.x}),
         Align(HorizontalAlignment::Start, VerticalAlignment::Start)
@@ -2180,9 +3514,18 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       Column {
         EditorFindBar(runtime, controller, is_read_only),
         EditorRenameBar(runtime, uri, rename_open, rename_input, rename_pos),
-        hover_anchored ? View{}
-                       : EditorHoverCard(current_hover, add_watch_from_hover,
-                                         [hover_overlay] { hover_overlay = std::nullopt; }),
+        hover_anchored
+            ? View{}
+            : EditorHoverCard(
+                  runtime,
+                  uri,
+                  doc->language_id,
+                  current_hover,
+                  add_watch_from_hover,
+                  quick_fix_from_hover,
+                  on_hover_card_hover,
+                  [hover_overlay] { hover_overlay = std::nullopt; }
+              ),
         sig_anchored
             ? View{}
             : EditorSignatureHelpCard(

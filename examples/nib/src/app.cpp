@@ -34,6 +34,66 @@ struct NibCppLanguageBridge final {
   }
 };
 
+/// Builds clangd `initializationOptions` JSON (`fallbackFlags`) from synchronized project
+/// workspace properties so unbuilt projects and newly added files resolve SDK/project headers.
+std::string BuildClangdInitOptionsJson(const ide::sdk::LanguageWorkspaceEnv& env) {
+  std::vector<std::string> flags;
+  auto split_lines = [](std::string_view text) {
+    std::vector<std::string> items;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+      const std::size_t nl = text.find('\n', pos);
+      const std::string_view part =
+          (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+      if (!part.empty()) {
+        items.emplace_back(part);
+      }
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      pos = nl + 1;
+    }
+    return items;
+  };
+
+  if (const auto it = env.properties.find("cpp.standard"); it != env.properties.end() && !it->second.empty()) {
+    flags.push_back("-std=" + it->second);
+  }
+  if (const auto it = env.properties.find("cpp.system_include_dirs");
+      it != env.properties.end() && !it->second.empty()) {
+    for (const auto& dir : split_lines(it->second)) {
+      flags.push_back("-isystem");
+      flags.push_back(dir);
+    }
+  }
+  if (const auto it = env.properties.find("cpp.include_dirs"); it != env.properties.end() && !it->second.empty()) {
+    for (const auto& dir : split_lines(it->second)) {
+      flags.push_back("-I");
+      flags.push_back(dir);
+    }
+  }
+  if (const auto it = env.properties.find("cpp.extra_flags"); it != env.properties.end() && !it->second.empty()) {
+    for (const auto& flag : split_lines(it->second)) {
+      flags.push_back(flag);
+    }
+  }
+  if (flags.empty()) {
+    return {};
+  }
+
+  std::string json = "{\"fallbackFlags\":[";
+  for (std::size_t i = 0; i < flags.size(); ++i) {
+    if (i > 0) {
+      json.push_back(',');
+    }
+    json.push_back('"');
+    json.append(nib::projects::EscapeJsonString(flags[i]));
+    json.push_back('"');
+  }
+  json.append("]}");
+  return json;
+}
+
 void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
   auto settings = runtime.Settings();
   auto languages = runtime.Languages();
@@ -140,6 +200,9 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
             }
             return args;
           },
+      .resolve_initialization_options = [](const ide::sdk::LanguageWorkspaceEnv& env) {
+        return BuildClangdInitOptionsJson(env);
+      },
       .trigger_characters = {".", ":", ">", "/", "<", "\""},
       .log_callback =
           [wb](std::string_view line, bool is_err) { wb->AppendOutput("clangd", std::string(line), is_err); },

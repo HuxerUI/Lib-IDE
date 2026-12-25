@@ -868,7 +868,7 @@ View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime) {
           .With(Frame{.height = 28.0F},
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),
-                Border{.color = Color::Transparent(), .width = 0.0F},
+                Border(Color::Transparent(), 0.0F),
                 CornerRadius(btn_radius))
           .OnClick([runtime, tasks, picker] {
             if (!picker) {

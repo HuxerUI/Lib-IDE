@@ -74,7 +74,11 @@ AttributedText BuildHighlightedPreview(const std::string& preview,
                       .Style(TextSpanStyle{
                           .font_weight = FontWeight::SemiBold,
                           .foreground = pal.match_highlight_fg,
-                          .background = pal.match_highlight_bg,
+                          .background = TextSpanBackground{
+                              .color = pal.match_highlight_bg,
+                              .corner_radius = 3.0F,
+                              .outset = EdgeInsets::Symmetric(1.5F, 0.5F),
+                          },
                       }));
   if (pos + needle.size() < preview.size()) {
     spans.push_back(TextSpan(preview.substr(pos + needle.size())));

@@ -1,4 +1,5 @@
 #include <huxerui/ide/language.h>
+#include "runtime_internal.h"
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/vfs.h>
 
@@ -628,9 +629,18 @@ struct PendingRpc final {
   std::condition_variable cv;
   bool completed = false;
   bool failed = false;
+  int error_code = 0;
   Json result;
   std::string error;
 };
+
+struct RpcOutcome final {
+  std::optional<Json> result;
+  int error_code = 0;
+  bool failed = false;
+};
+
+constexpr int kLspErrorContentModified = -32801;
 
 struct LspSession final : std::enable_shared_from_this<LspSession> {
   std::string provider_id;
@@ -639,6 +649,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
   std::shared_ptr<sdk::DiagnosticSink> sink;
   std::function<void(std::string_view, bool)> log_callback;
   std::function<void(std::string)> on_unexpected_exit;
+  std::function<void(detail::LanguageDecorationRefreshKind)> on_decorations_refresh;
 
   std::optional<huxerui::process::Process> proc;
   std::mutex write_mutex;
@@ -666,6 +677,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
   bool supports_signature_help = false;
   bool supports_formatting = false;
   bool supports_range_formatting = false;
+  bool supports_completion_resolve = false;
   std::vector<sdk::SemanticTokenKind> semantic_legend_types;
   std::vector<std::uint32_t> semantic_legend_modifiers;
   std::vector<std::string> trigger_characters;
@@ -786,6 +798,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
       std::lock_guard lock(req->mutex);
       if (msg.contains("error") && msg["error"].is_object()) {
         req->failed = true;
+        req->error_code = msg["error"].value("code", 0);
         req->error = msg["error"].value("message", std::string("LSP request error"));
       } else {
         req->result = msg.contains("result") ? msg["result"] : Json(nullptr);
@@ -800,8 +813,36 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
       const std::string method = msg["method"].get<std::string>();
       Json reply_result = nullptr;
       if (method == "workspace/semanticTokens/refresh") {
-        std::lock_guard lock(cap_mutex);
-        semantic_full_cache.clear();
+        std::function<void(detail::LanguageDecorationRefreshKind)> refresh_cb;
+        {
+          std::lock_guard lock(cap_mutex);
+          semantic_full_cache.clear();
+          refresh_cb = on_decorations_refresh;
+        }
+        if (refresh_cb) {
+          if (task_scope) {
+            task_scope->Post([cb = std::move(refresh_cb)] {
+              cb(detail::LanguageDecorationRefreshKind::SemanticTokens);
+            });
+          } else {
+            refresh_cb(detail::LanguageDecorationRefreshKind::SemanticTokens);
+          }
+        }
+      } else if (method == "workspace/inlayHint/refresh") {
+        std::function<void(detail::LanguageDecorationRefreshKind)> refresh_cb;
+        {
+          std::lock_guard lock(cap_mutex);
+          refresh_cb = on_decorations_refresh;
+        }
+        if (refresh_cb) {
+          if (task_scope) {
+            task_scope->Post([cb = std::move(refresh_cb)] {
+              cb(detail::LanguageDecorationRefreshKind::InlayHints);
+            });
+          } else {
+            refresh_cb(detail::LanguageDecorationRefreshKind::InlayHints);
+          }
+        }
       } else if (method == "workspace/configuration" && msg.contains("params") && msg["params"].is_object() &&
           msg["params"].contains("items") && msg["params"]["items"].is_array()) {
         reply_result = Json::array();
@@ -1017,9 +1058,13 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
     }
   }
 
-  Task<std::optional<Json>> SendRequestAsync(std::string method, Json params, std::int64_t timeout_override_ms = 0) {
+  Task<RpcOutcome> SendRequestDetailedAsync(
+      std::string method,
+      Json params,
+      std::int64_t timeout_override_ms = 0
+  ) {
     if (closed.load(std::memory_order_acquire)) {
-      co_return std::nullopt;
+      co_return RpcOutcome{.failed = true};
     }
     const std::int64_t id = next_id.fetch_add(1, std::memory_order_relaxed);
     auto req = std::make_shared<PendingRpc>();
@@ -1035,11 +1080,11 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
     };
     const std::int64_t timeout_ms = timeout_override_ms > 0 ? timeout_override_ms : request_timeout_ms;
     auto self = shared_from_this();
-    auto outcome = co_await RunWorker([self, id, req, msg = std::move(msg), timeout_ms]() -> std::optional<Json> {
+    auto outcome = co_await RunWorker([self, id, req, msg = std::move(msg), timeout_ms]() -> RpcOutcome {
       if (!self->WriteFrame(msg)) {
         std::lock_guard plock(self->pending_mutex);
         self->pending.erase(id);
-        return std::nullopt;
+        return RpcOutcome{.failed = true};
       }
       std::unique_lock lock(req->mutex);
       if (timeout_ms > 0) {
@@ -1048,14 +1093,23 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
         req->cv.wait(lock, [&] { return req->completed; });
       }
       if (!req->completed || req->failed) {
+        const int code = req->completed ? req->error_code : 0;
         lock.unlock();
         std::lock_guard plock(self->pending_mutex);
         self->pending.erase(id);
-        return std::nullopt;
+        return RpcOutcome{.error_code = code, .failed = true};
       }
-      return std::move(req->result);
+      return RpcOutcome{.result = std::move(req->result), .error_code = 0, .failed = false};
     });
     co_return outcome;
+  }
+
+  Task<std::optional<Json>> SendRequestAsync(std::string method, Json params, std::int64_t timeout_override_ms = 0) {
+    auto outcome = co_await SendRequestDetailedAsync(std::move(method), std::move(params), timeout_override_ms);
+    if (outcome.failed) {
+      co_return std::nullopt;
+    }
+    co_return std::move(outcome.result);
   }
 
   void StopSync(bool graceful) {
@@ -1064,6 +1118,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
     {
       std::lock_guard lock(cap_mutex);
       on_unexpected_exit = nullptr;
+      on_decorations_refresh = nullptr;
     }
     if (first_close && graceful) {
       Json exit_msg{{"jsonrpc", "2.0"}, {"method", "exit"}, {"params", nullptr}};
@@ -1134,6 +1189,7 @@ struct LspLanguageAdapter::Impl final : std::enable_shared_from_this<Impl> {
   LspServerConfig config;
   mutable std::mutex mutex;
   std::optional<TaskScope> task_scope;
+  std::function<void(detail::LanguageDecorationRefreshKind)> on_decorations_refresh;
   std::vector<std::string> advertised_triggers;
   std::vector<std::string> advertised_signature_triggers = {"(", ","};
 #if !defined(__EMSCRIPTEN__)
@@ -1277,6 +1333,7 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
   {
     std::lock_guard lock(impl_->mutex);
     session->task_scope = impl_->task_scope;
+    session->on_decorations_refresh = impl_->on_decorations_refresh;
     session->trigger_characters = impl_->config.trigger_characters;
   }
 
@@ -1311,18 +1368,25 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
                 {"workspaceFolders", true},
                 {"workspaceEdit", Json{{"documentChanges", true}}},
                 {"semanticTokens", Json{{"refreshSupport", true}}},
+                {"inlayHint", Json{{"refreshSupport", true}}},
             }},
            {"textDocument",
             Json{
                 {"synchronization",
                  Json{{"dynamicRegistration", false}, {"willSave", false}, {"didSave", true}}},
                 {"completion",
-                 Json{{"completionItem",
-                       Json{
-                           {"snippetSupport", false},
-                           {"documentationFormat", Json::array({"markdown", "plaintext"})},
-                           {"labelDetailsSupport", true},
-                       }}}},
+                 Json{
+                     {"contextSupport", true},
+                     {"completionItem",
+                      Json{
+                          {"snippetSupport", true},
+                          {"insertReplaceSupport", true},
+                          {"documentationFormat", Json::array({"markdown", "plaintext"})},
+                          {"labelDetailsSupport", true},
+                          {"resolveSupport",
+                           Json{{"properties", Json::array({"documentation", "detail", "additionalTextEdits"})}}},
+                      }},
+                 }},
                 {"hover", Json{{"contentFormat", Json::array({"markdown", "plaintext"})}}},
                 {"signatureHelp",
                  Json{
@@ -1381,8 +1445,15 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
   } else {
     init_params["rootUri"] = nullptr;
   }
-  if (!impl_->config.initialization_options_json.empty()) {
-    Json opts = Json::parse(impl_->config.initialization_options_json, nullptr, false);
+  std::string init_options_raw;
+  if (impl_->config.resolve_initialization_options) {
+    init_options_raw = impl_->config.resolve_initialization_options(env);
+  }
+  if (init_options_raw.empty()) {
+    init_options_raw = impl_->config.initialization_options_json;
+  }
+  if (!init_options_raw.empty()) {
+    Json opts = Json::parse(init_options_raw, nullptr, false);
     if (!opts.is_discarded()) {
       init_params["initializationOptions"] = std::move(opts);
     }
@@ -1477,16 +1548,18 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
         session->supports_semantic_tokens_full = !(f.is_null() || (f.is_boolean() && !f.get<bool>()));
       }
     }
-    if (caps.contains("completionProvider") && caps["completionProvider"].is_object() &&
-        caps["completionProvider"].contains("triggerCharacters") &&
-        caps["completionProvider"]["triggerCharacters"].is_array()) {
-      std::set<std::string, std::less<>> merged(session->trigger_characters.begin(), session->trigger_characters.end());
-      for (const auto& ch : caps["completionProvider"]["triggerCharacters"]) {
-        if (ch.is_string() && !ch.get<std::string>().empty()) {
-          merged.insert(ch.get<std::string>());
+    if (caps.contains("completionProvider") && caps["completionProvider"].is_object()) {
+      const auto& cp = caps["completionProvider"];
+      session->supports_completion_resolve = cp.value("resolveProvider", false);
+      if (cp.contains("triggerCharacters") && cp["triggerCharacters"].is_array()) {
+        std::set<std::string, std::less<>> merged(session->trigger_characters.begin(), session->trigger_characters.end());
+        for (const auto& ch : cp["triggerCharacters"]) {
+          if (ch.is_string() && !ch.get<std::string>().empty()) {
+            merged.insert(ch.get<std::string>());
+          }
         }
+        session->trigger_characters.assign(merged.begin(), merged.end());
       }
-      session->trigger_characters.assign(merged.begin(), merged.end());
     }
   }
 
@@ -1731,25 +1804,33 @@ Task<sdk::DiagnosticsReport> LspLanguageAdapter::PullDiagnosticsAsync(sdk::Diagn
   co_return report;
 }
 
-Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
+Task<detail::DetailedCompletionResult> detail::LanguageInternal::TryAdapterCompleteDetailedAsync(
+    LspLanguageAdapter& adapter,
     std::string uri,
     sdk::TextPosition position,
+    int trigger_kind,
     std::optional<std::string> trigger_character
 ) {
-  std::vector<sdk::CompletionItem> out;
+  detail::DetailedCompletionResult out;
+  out.provider_id = adapter.impl_->config.provider_id;
 #if !defined(__EMSCRIPTEN__)
-  auto session = impl_->CurrentSession();
+  auto session = adapter.impl_->CurrentSession();
   if (!session) {
     co_return out;
+  }
+  {
+    std::lock_guard lock(session->cap_mutex);
+    out.supports_resolve = session->supports_completion_resolve;
   }
   Json params{
       {"textDocument", Json{{"uri", NormalizeLspUri(uri)}}},
       {"position", SerializePosition(position)},
   };
-  if (trigger_character && !trigger_character->empty()) {
+  const int clamped_kind = std::clamp(trigger_kind, 1, 3);
+  if (clamped_kind == 2 && trigger_character && !trigger_character->empty()) {
     params["context"] = Json{{"triggerKind", 2}, {"triggerCharacter", *trigger_character}};
   } else {
-    params["context"] = Json{{"triggerKind", 1}};
+    params["context"] = Json{{"triggerKind", clamped_kind}};
   }
   auto res = co_await session->SendRequestAsync("textDocument/completion", std::move(params));
   if (!res || res->is_null()) {
@@ -1759,12 +1840,13 @@ Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
   if (res->is_array()) {
     items = &(*res);
   } else if (res->is_object() && res->contains("items") && (*res)["items"].is_array()) {
+    out.is_incomplete = res->value("isIncomplete", false);
     items = &((*res)["items"]);
   }
   if (!items) {
     co_return out;
   }
-  out.reserve(items->size());
+  out.items.reserve(items->size());
   for (const auto& it : *items) {
     if (!it.is_object() || !it.contains("label") || !it["label"].is_string()) {
       continue;
@@ -1773,8 +1855,22 @@ Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
     ci.label = it["label"].get<std::string>();
     if (it.contains("detail") && it["detail"].is_string()) {
       ci.detail = it["detail"].get<std::string>();
-    } else if (it.contains("labelDetails") && it["labelDetails"].is_object()) {
-      ci.detail = it["labelDetails"].value("detail", std::string{});
+    }
+    if (it.contains("labelDetails") && it["labelDetails"].is_object()) {
+      const auto& ld = it["labelDetails"];
+      const std::string ld_detail = ld.value("detail", std::string{});
+      const std::string ld_desc = ld.value("description", std::string{});
+      if (ci.detail.empty()) {
+        if (!ld_detail.empty() && !ld_desc.empty()) {
+          ci.detail = ld_detail + " · " + ld_desc;
+        } else if (!ld_detail.empty()) {
+          ci.detail = ld_detail;
+        } else {
+          ci.detail = ld_desc;
+        }
+      } else if (!ld_desc.empty() && ci.detail.find(ld_desc) == std::string::npos) {
+        ci.detail += " · " + ld_desc;
+      }
     }
     if (it.contains("documentation")) {
       ci.documentation = ParseMarkupValue(it["documentation"]);
@@ -1782,8 +1878,18 @@ Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
     if (it.contains("insertText") && it["insertText"].is_string()) {
       ci.insert_text = it["insertText"].get<std::string>();
     }
+    if (it.contains("insertTextFormat") && it["insertTextFormat"].is_number_integer()) {
+      ci.is_snippet = (it["insertTextFormat"].get<int>() == 2);
+    }
     if (it.contains("textEdit")) {
       ci.text_edit = ParseTextEdit(it["textEdit"]);
+    }
+    if (it.contains("additionalTextEdits") && it["additionalTextEdits"].is_array()) {
+      for (const auto& extra : it["additionalTextEdits"]) {
+        if (auto parsed = ParseTextEdit(extra)) {
+          ci.additional_text_edits.push_back(std::move(*parsed));
+        }
+      }
     }
     if (it.contains("kind")) {
       ci.kind = ParseCompletionKind(it["kind"]);
@@ -1791,13 +1897,77 @@ Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
     if (it.contains("sortText") && it["sortText"].is_string()) {
       ci.sort_text = it["sortText"].get<std::string>();
     }
-    out.push_back(std::move(ci));
+    if (it.contains("filterText") && it["filterText"].is_string()) {
+      ci.filter_text = it["filterText"].get<std::string>();
+    }
+    detail::DetailedCompletionItem entry;
+    if (out.supports_resolve && (ci.documentation.empty() || ci.additional_text_edits.empty())) {
+      entry.resolve_payload_json = it.dump();
+    }
+    entry.item = std::move(ci);
+    out.items.push_back(std::move(entry));
   }
 #else
   (void)uri;
   (void)position;
+  (void)trigger_kind;
   (void)trigger_character;
 #endif
+  co_return out;
+}
+
+Task<std::optional<detail::ResolvedCompletionDetails>> detail::LanguageInternal::ResolveAdapterCompletionItemAsync(
+    LspLanguageAdapter& adapter,
+    std::string raw_item_json
+) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = adapter.impl_->CurrentSession();
+  if (!session || raw_item_json.empty()) {
+    co_return std::nullopt;
+  }
+  Json payload = Json::parse(raw_item_json, nullptr, false);
+  if (payload.is_discarded() || !payload.is_object()) {
+    co_return std::nullopt;
+  }
+  auto res = co_await session->SendRequestAsync("completionItem/resolve", std::move(payload));
+  if (!res || !res->is_object()) {
+    co_return std::nullopt;
+  }
+  detail::ResolvedCompletionDetails details;
+  if (res->contains("detail") && (*res)["detail"].is_string()) {
+    details.detail = (*res)["detail"].get<std::string>();
+  }
+  if (res->contains("documentation")) {
+    details.documentation = ParseMarkupValue((*res)["documentation"]);
+  }
+  if (res->contains("additionalTextEdits") && (*res)["additionalTextEdits"].is_array()) {
+    for (const auto& extra : (*res)["additionalTextEdits"]) {
+      if (auto parsed = ParseTextEdit(extra)) {
+        details.additional_text_edits.push_back(std::move(*parsed));
+      }
+    }
+  }
+  co_return details;
+#else
+  (void)adapter;
+  (void)raw_item_json;
+  co_return std::nullopt;
+#endif
+}
+
+Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
+    std::string uri,
+    sdk::TextPosition position,
+    std::optional<std::string> trigger_character
+) {
+  const int kind = (trigger_character && !trigger_character->empty()) ? 2 : 1;
+  auto detailed = co_await detail::LanguageInternal::TryAdapterCompleteDetailedAsync(
+      *this, std::move(uri), position, kind, std::move(trigger_character));
+  std::vector<sdk::CompletionItem> out;
+  out.reserve(detailed.items.size());
+  for (auto& entry : detailed.items) {
+    out.push_back(std::move(entry.item));
+  }
   co_return out;
 }
 
@@ -1990,32 +2160,63 @@ Task<std::vector<sdk::CodeAction>> LspLanguageAdapter::CodeActionsAsync(
   co_return out;
 }
 
-Task<std::vector<sdk::InlayHint>> LspLanguageAdapter::InlayHintsAsync(std::string uri, sdk::TextRange range) {
+Task<std::optional<std::vector<sdk::InlayHint>>> detail::LanguageInternal::TryAdapterInlayHintsAsync(
+    LspLanguageAdapter& adapter,
+    std::string uri,
+    sdk::TextRange range
+) {
   std::vector<sdk::InlayHint> out;
 #if !defined(__EMSCRIPTEN__)
-  auto session = impl_->CurrentSession();
+  auto session = adapter.impl_->CurrentSession();
   if (!session) {
-    co_return out;
+    co_return std::nullopt;
   }
+  const std::string norm_uri = NormalizeLspUri(uri);
   bool supported = true;
+  std::uint64_t start_gen = 0;
   {
     std::lock_guard lock(session->cap_mutex);
     supported = session->supports_inlay_hints;
+    start_gen = session->doc_generations[norm_uri];
   }
   if (!supported) {
     co_return out;
   }
-  auto res = co_await session->SendRequestAsync(
-      "textDocument/inlayHint",
-      Json{
-          {"textDocument", Json{{"uri", NormalizeLspUri(uri)}}},
-          {"range", SerializeRange(range)},
-      }
-  );
-  if (!res || !res->is_array()) {
+  auto send_once = [&]() {
+    return session->SendRequestDetailedAsync(
+        "textDocument/inlayHint",
+        Json{
+            {"textDocument", Json{{"uri", norm_uri}}},
+            {"range", SerializeRange(range)},
+        }
+    );
+  };
+  auto outcome = co_await send_once();
+  if (outcome.failed && outcome.error_code == kLspErrorContentModified) {
+    co_await RunWorker([] { std::this_thread::sleep_for(std::chrono::milliseconds{60}); });
+    if (adapter.impl_->CurrentSession() != session) {
+      co_return std::nullopt;
+    }
+    std::uint64_t cur_gen = 0;
+    {
+      std::lock_guard lock(session->cap_mutex);
+      cur_gen = session->doc_generations[norm_uri];
+    }
+    if (cur_gen != start_gen) {
+      co_return std::nullopt;
+    }
+    outcome = co_await send_once();
+  }
+  if (outcome.failed) {
+    co_return std::nullopt;
+  }
+  if (!outcome.result || outcome.result->is_null()) {
     co_return out;
   }
-  for (const auto& item : *res) {
+  if (!outcome.result->is_array()) {
+    co_return std::nullopt;
+  }
+  for (const auto& item : *outcome.result) {
     if (!item.is_object() || !item.contains("position") || !item.contains("label")) {
       continue;
     }
@@ -2034,21 +2235,28 @@ Task<std::vector<sdk::InlayHint>> LspLanguageAdapter::InlayHintsAsync(std::strin
     out.push_back(std::move(hint));
   }
 #else
+  (void)adapter;
   (void)uri;
   (void)range;
 #endif
   co_return out;
 }
 
-Task<std::vector<sdk::SemanticToken>> LspLanguageAdapter::SemanticTokensAsync(
+Task<std::vector<sdk::InlayHint>> LspLanguageAdapter::InlayHintsAsync(std::string uri, sdk::TextRange range) {
+  auto res = co_await detail::LanguageInternal::TryAdapterInlayHintsAsync(*this, std::move(uri), range);
+  co_return res.value_or(std::vector<sdk::InlayHint>{});
+}
+
+Task<std::optional<std::vector<sdk::SemanticToken>>> detail::LanguageInternal::TryAdapterSemanticTokensAsync(
+    LspLanguageAdapter& adapter,
     std::string uri,
     std::optional<sdk::TextRange> range
 ) {
   std::vector<sdk::SemanticToken> out;
 #if !defined(__EMSCRIPTEN__)
-  auto session = impl_->CurrentSession();
+  auto session = adapter.impl_->CurrentSession();
   if (!session) {
-    co_return out;
+    co_return std::nullopt;
   }
   const std::string norm_uri = NormalizeLspUri(uri);
   bool can_range = false;
@@ -2087,41 +2295,88 @@ Task<std::vector<sdk::SemanticToken>> LspLanguageAdapter::SemanticTokensAsync(
   if (cached_full) {
     co_return slice_range(*cached_full);
   }
-  if (range && can_range) {
-    auto res = co_await session->SendRequestAsync(
-        "textDocument/semanticTokens/range",
-        Json{
-            {"textDocument", Json{{"uri", norm_uri}}},
-            {"range", SerializeRange(*range)},
-        }
-    );
-    if (res && res->is_object() && res->contains("data")) {
-      out = DecodeSemanticTokensData((*res)["data"], legend_types, legend_mods);
+  const bool use_range = range.has_value() && can_range;
+  if (!use_range && !can_full) {
+    co_return out;
+  }
+  auto send_once = [&]() {
+    if (use_range) {
+      return session->SendRequestDetailedAsync(
+          "textDocument/semanticTokens/range",
+          Json{
+              {"textDocument", Json{{"uri", norm_uri}}},
+              {"range", SerializeRange(*range)},
+          }
+      );
     }
+    return session->SendRequestDetailedAsync(
+        "textDocument/semanticTokens/full",
+        Json{{"textDocument", Json{{"uri", norm_uri}}}}
+    );
+  };
+  auto outcome = co_await send_once();
+  if (outcome.failed && outcome.error_code == kLspErrorContentModified) {
+    co_await RunWorker([] { std::this_thread::sleep_for(std::chrono::milliseconds{60}); });
+    if (adapter.impl_->CurrentSession() != session) {
+      co_return std::nullopt;
+    }
+    std::uint64_t cur_gen = 0;
+    {
+      std::lock_guard lock(session->cap_mutex);
+      cur_gen = session->doc_generations[norm_uri];
+    }
+    if (cur_gen != start_gen) {
+      co_return std::nullopt;
+    }
+    outcome = co_await send_once();
+  }
+  if (outcome.failed) {
+    co_return std::nullopt;
+  }
+  if (!outcome.result || outcome.result->is_null()) {
     co_return out;
   }
-  if (!can_full) {
-    co_return out;
+  if (!outcome.result->is_object() || !outcome.result->contains("data")) {
+    co_return std::nullopt;
   }
-  auto res = co_await session->SendRequestAsync(
-      "textDocument/semanticTokens/full",
-      Json{{"textDocument", Json{{"uri", norm_uri}}}}
-  );
-  if (!res || !res->is_object() || !res->contains("data")) {
-    co_return out;
+  auto decoded = DecodeSemanticTokensData((*outcome.result)["data"], legend_types, legend_mods);
+  if (use_range) {
+    co_return decoded;
   }
-  auto full_tokens = DecodeSemanticTokensData((*res)["data"], legend_types, legend_mods);
   {
     std::lock_guard lock(session->cap_mutex);
     if (session->doc_generations[norm_uri] == start_gen) {
-      session->semantic_full_cache[norm_uri] = full_tokens;
+      session->semantic_full_cache[norm_uri] = decoded;
     }
   }
-  co_return slice_range(full_tokens);
+  co_return slice_range(decoded);
 #else
+  (void)adapter;
   (void)uri;
   (void)range;
   co_return out;
+#endif
+}
+
+Task<std::vector<sdk::SemanticToken>> LspLanguageAdapter::SemanticTokensAsync(
+    std::string uri,
+    std::optional<sdk::TextRange> range
+) {
+  auto res = co_await detail::LanguageInternal::TryAdapterSemanticTokensAsync(*this, std::move(uri), range);
+  co_return res.value_or(std::vector<sdk::SemanticToken>{});
+}
+
+void detail::LanguageInternal::SetAdapterDecorationsRefreshCallback(
+    LspLanguageAdapter& adapter,
+    std::function<void(detail::LanguageDecorationRefreshKind)> callback
+) {
+  std::lock_guard lock(adapter.impl_->mutex);
+  adapter.impl_->on_decorations_refresh = callback;
+#if !defined(__EMSCRIPTEN__)
+  if (adapter.impl_->session) {
+    std::lock_guard cap_lock(adapter.impl_->session->cap_mutex);
+    adapter.impl_->session->on_decorations_refresh = std::move(callback);
+  }
 #endif
 }
 

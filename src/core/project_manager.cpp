@@ -306,14 +306,27 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
+  std::vector<sdk::LanguageWorkspaceEnv> CollectLanguageEnvsLocked() const {
+    std::vector<sdk::LanguageWorkspaceEnv> envs;
+    for (const auto& entry : detected) {
+      if (entry.project_key == active_project_key) {
+        envs.insert(envs.end(), entry.snapshot.language_envs.begin(), entry.snapshot.language_envs.end());
+      }
+    }
+    for (const auto& entry : detected) {
+      if (entry.project_key != active_project_key) {
+        envs.insert(envs.end(), entry.snapshot.language_envs.begin(), entry.snapshot.language_envs.end());
+      }
+    }
+    return envs;
+  }
+
   void NotifyLanguageEnvsChanged() {
     std::vector<sdk::LanguageWorkspaceEnv> envs;
     std::vector<std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)>> listeners;
     {
       std::lock_guard lock(mutex);
-      for (const auto& entry : detected) {
-        envs.insert(envs.end(), entry.snapshot.language_envs.begin(), entry.snapshot.language_envs.end());
-      }
+      envs = CollectLanguageEnvsLocked();
       listeners.reserve(env_listeners.size());
       for (const auto& [_, fn] : env_listeners) {
         if (fn) {
@@ -323,6 +336,75 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     }
     for (auto& fn : listeners) {
       fn(envs);
+    }
+  }
+
+  static Task<void> RefreshProjectSnapshotSilentlyImpl(std::weak_ptr<Impl> weak_impl, std::string project_key) {
+    auto self = weak_impl.lock();
+    if (!self) {
+      co_return;
+    }
+    std::shared_ptr<sdk::ProjectSystem> system;
+    std::string system_id;
+    std::string root_uri;
+    std::optional<std::string> variant;
+    {
+      std::lock_guard lock(self->mutex);
+      for (const auto& entry : self->detected) {
+        if (entry.project_key == project_key) {
+          system_id = entry.system_id;
+          root_uri = entry.root_uri;
+          if (entry.project_key == self->active_project_key && !self->active_variant_id.empty()) {
+            variant = self->active_variant_id;
+          } else if (!entry.snapshot.active_variant_id.empty()) {
+            variant = entry.snapshot.active_variant_id;
+          }
+          if (const auto it = self->systems.find(entry.system_id); it != self->systems.end()) {
+            system = it->second.system;
+          }
+          break;
+        }
+      }
+    }
+    if (!system || root_uri.empty()) {
+      co_return;
+    }
+    ProjectSnapshot updated;
+    try {
+      updated = co_await system->SyncAsync(root_uri, variant, nullptr);
+    } catch (...) {
+      co_return;
+    }
+    self = weak_impl.lock();
+    if (!self) {
+      co_return;
+    }
+    bool snapshot_changed = false;
+    bool envs_changed = false;
+    {
+      std::lock_guard lock(self->mutex);
+      if (updated.system_id.empty()) {
+        updated.system_id = system_id;
+      }
+      if (updated.root_uri.empty()) {
+        updated.root_uri = root_uri;
+      }
+      for (auto& entry : self->detected) {
+        if (entry.project_key == project_key) {
+          envs_changed = (entry.snapshot.language_envs != updated.language_envs);
+          snapshot_changed = (entry.snapshot != updated);
+          if (snapshot_changed) {
+            entry.snapshot = std::move(updated);
+          }
+          break;
+        }
+      }
+    }
+    if (snapshot_changed) {
+      self->PublishSnapshot(true);
+    }
+    if (envs_changed) {
+      self->NotifyLanguageEnvsChanged();
     }
   }
 
@@ -1054,6 +1136,7 @@ void ProjectManager::SetActiveProject(std::string project_key) {
   }
   if (changed) {
     impl_->PublishSnapshot(false);
+    impl_->NotifyLanguageEnvsChanged();
     if (should_refresh_devices && scope) {
       std::weak_ptr<Impl> weak_impl = impl_;
       scope->Launch([weak_impl]() -> Task<void> { (void)co_await Impl::RefreshDevicesForActiveImpl(weak_impl); });
@@ -1083,6 +1166,7 @@ void ProjectManager::SetActiveVariant(std::string variant_id) {
 
 void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run_config_id) {
   bool changed = false;
+  bool active_project_changed = false;
   bool should_refresh_devices = false;
   std::optional<TaskScope> scope;
   {
@@ -1109,6 +1193,7 @@ void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run
           should_refresh_devices = (impl_->devices_project_key != impl_->active_project_key);
           scope = impl_->task_scope;
           changed = true;
+          active_project_changed = true;
           break;
         }
       }
@@ -1121,6 +1206,9 @@ void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run
   }
   if (changed) {
     impl_->PublishSnapshot(false);
+    if (active_project_changed) {
+      impl_->NotifyLanguageEnvsChanged();
+    }
     if (should_refresh_devices && scope) {
       std::weak_ptr<Impl> weak_impl = impl_;
       scope->Launch([weak_impl]() -> Task<void> { (void)co_await Impl::RefreshDevicesForActiveImpl(weak_impl); });
@@ -1299,6 +1387,9 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(
     impl_->AppendInfoLine("Stopped by user.", BuildLogSeverity::Warning);
   }
   impl_->PublishSnapshot(false);
+  if (!threw && !stopped && exit_code == 0) {
+    co_await Impl::RefreshProjectSnapshotSilentlyImpl(impl_, project_key);
+  }
   if (threw) {
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, err_msg});
   }
@@ -1404,6 +1495,9 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
     impl_->AppendInfoLine("Stopped by user.", BuildLogSeverity::Warning);
   }
   impl_->PublishSnapshot(false);
+  if (!threw && !stopped && exit_code == 0) {
+    co_await Impl::RefreshProjectSnapshotSilentlyImpl(impl_, project_key);
+  }
   if (threw) {
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, err_msg});
   }
@@ -1553,12 +1647,8 @@ State<std::uint64_t> ProjectManager::ObservableLogRevision() const {
 }
 
 std::vector<sdk::LanguageWorkspaceEnv> ProjectManager::AllLanguageEnvs() const {
-  std::vector<sdk::LanguageWorkspaceEnv> out;
   std::lock_guard lock(impl_->mutex);
-  for (const auto& entry : impl_->detected) {
-    out.insert(out.end(), entry.snapshot.language_envs.begin(), entry.snapshot.language_envs.end());
-  }
-  return out;
+  return impl_->CollectLanguageEnvsLocked();
 }
 
 std::function<void()> ProjectManager::SubscribeLanguageEnvsChanged(

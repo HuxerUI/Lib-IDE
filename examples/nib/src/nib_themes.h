@@ -103,7 +103,7 @@ inline huxerui::ThemeDefinition FinalizeHuxerIdeTheme(
   def.Set(MenuStyle{
       .surface = {
           .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
+          .border = Border(pal.strong_border, 1.0F),
           .corner_radii = CornerRadii{item_radius + 2.0F},
           .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.54F : 0.16F), {0.0F, 6.0F}, 20.0F, 0.0F},
       },

@@ -337,6 +337,12 @@ struct CompletionItem {
   CompletionKind kind = CompletionKind::Text;
   /// Optional sort key overriding lexicographical ordering by `label`.
   std::string sort_text;
+  /// Optional matching string overriding `label` during prefix/fuzzy filtering (LSP `filterText`).
+  std::string filter_text;
+  /// When `true`, `insert_text` / `text_edit->new_text` uses LSP snippet tab-stop syntax.
+  bool is_snippet = false;
+  /// Additional non-overlapping edits applied atomically on acceptance (for example auto-inserted `#include`).
+  std::vector<TextEdit> additional_text_edits;
 
   bool operator==(const CompletionItem&) const = default;
 };

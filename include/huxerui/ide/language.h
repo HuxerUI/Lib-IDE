@@ -35,6 +35,10 @@ namespace huxerui::ide {
 
 class DocumentViewRegistry;
 
+namespace detail {
+struct LanguageInternal;
+}
+
 // ---------------------------------------------------------------------------
 // Executable Discovery & Generic Stdio LSP Server Configuration
 // ---------------------------------------------------------------------------
@@ -62,7 +66,9 @@ struct LspServerConfig {
   std::function<std::string()> resolve_executable;
   /// Optional callback producing launch arguments for a synchronized `LanguageWorkspaceEnv`.
   std::function<std::vector<std::string>(const sdk::LanguageWorkspaceEnv&)> resolve_arguments;
-  /// Optional JSON object string sent as `initializationOptions` in the LSP `initialize` request.
+  /// Optional callback producing a JSON object string for `initializationOptions` from a synchronized `LanguageWorkspaceEnv`.
+  std::function<std::string(const sdk::LanguageWorkspaceEnv&)> resolve_initialization_options;
+  /// Optional static JSON object string sent as `initializationOptions` when `resolve_initialization_options` is unset or empty.
   std::string initialization_options_json;
   /// Default completion trigger characters merged with server-advertised `triggerCharacters`.
   std::vector<std::string> trigger_characters = {"."};
@@ -192,6 +198,7 @@ public:
   ) override;
 
 private:
+  friend struct detail::LanguageInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
@@ -496,6 +503,7 @@ public:
   std::function<void()> SubscribeDiagnosticsChanged(std::function<void(std::string_view uri)> listener);
 
 private:
+  friend struct detail::LanguageInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

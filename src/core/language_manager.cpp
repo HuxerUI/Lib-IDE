@@ -323,6 +323,8 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
 
   std::uint64_t next_diag_listener_id = 1;
   std::map<std::uint64_t, std::function<void(std::string_view)>> diag_listeners;
+  std::uint64_t next_deco_refresh_listener_id = 1;
+  std::map<std::uint64_t, std::function<void(detail::LanguageDecorationRefreshKind)>> deco_refresh_listeners;
   std::uint64_t next_override_listener_id = 1;
   std::map<std::uint64_t, std::function<void(std::string_view, std::string_view)>> override_listeners;
 
@@ -566,6 +568,22 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
     }
     for (auto& fn : listeners) {
       fn(uri);
+    }
+  }
+
+  void NotifyDecorationsRefresh(detail::LanguageDecorationRefreshKind kind) {
+    std::vector<std::function<void(detail::LanguageDecorationRefreshKind)>> listeners;
+    {
+      std::lock_guard lock(mutex);
+      listeners.reserve(deco_refresh_listeners.size());
+      for (const auto& [_, fn] : deco_refresh_listeners) {
+        if (fn) {
+          listeners.push_back(fn);
+        }
+      }
+    }
+    for (auto& fn : listeners) {
+      fn(kind);
     }
   }
 
@@ -943,6 +961,48 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
       owned_gate->Complete(false);
     }
     co_return ok;
+  }
+
+  static Task<void> FlushPendingChangesForUriAsync(
+      std::weak_ptr<Impl> weak_impl,
+      const std::string& provider_id,
+      const std::string& canonical_uri
+  ) {
+    auto self = weak_impl.lock();
+    if (!self) {
+      co_return;
+    }
+    std::shared_ptr<sdk::LanguageProvider> provider;
+    std::vector<PendingSyncOp> change_ops;
+    {
+      std::lock_guard lock(self->mutex);
+      const auto pit = self->providers.find(provider_id);
+      if (pit == self->providers.end()) {
+        co_return;
+      }
+      auto& entry = *pit->second;
+      if (!entry.active || !entry.synced_uris.contains(canonical_uri)) {
+        co_return;
+      }
+      provider = entry.provider;
+      for (auto it = entry.pending_ops.begin(); it != entry.pending_ops.end();) {
+        if (it->kind == PendingSyncKind::Change && it->uri == canonical_uri) {
+          change_ops.push_back(std::move(*it));
+          it = entry.pending_ops.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    if (!provider || change_ops.empty()) {
+      co_return;
+    }
+    for (auto& op : change_ops) {
+      try {
+        (void)co_await provider->DidChangeAsync(op.uri, op.version, std::move(op.changes));
+      } catch (...) {
+      }
+    }
   }
 
   static Task<void> PumpProviderQueue(std::weak_ptr<Impl> weak_impl, std::string provider_id) {
@@ -1324,10 +1384,19 @@ void LanguageManager::RegisterProvider(
     entry->plugin_id = std::move(plugin_id);
     entry->availability_probe = std::move(availability_probe);
     entry->available = initial_available;
-    if (impl_->task_scope) {
-      if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(entry->provider.get())) {
+    if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(entry->provider.get())) {
+      if (impl_->task_scope) {
         lsp->BindTaskScope(*impl_->task_scope);
       }
+      std::weak_ptr<Impl> weak = impl_;
+      detail::LanguageInternal::SetAdapterDecorationsRefreshCallback(
+          *lsp,
+          [weak](detail::LanguageDecorationRefreshKind kind) {
+            if (auto self = weak.lock()) {
+              self->NotifyDecorationsRefresh(kind);
+            }
+          }
+      );
     }
     impl_->providers.insert_or_assign(pid, std::move(entry));
   }
@@ -1508,13 +1577,17 @@ void LanguageManager::UpdateWorkspaceEnvs(std::vector<sdk::LanguageWorkspaceEnv>
   std::set<std::string, std::less<>> changed_providers;
   {
     std::lock_guard lock(impl_->mutex);
+    // Keep the first (active / highest-priority project) environment reported for each language.
+    std::map<std::string, sdk::LanguageWorkspaceEnv, std::less<>> merged;
     for (auto& env : envs) {
       if (env.language_id.empty()) {
         continue;
       }
-      const auto prev = impl_->workspace_envs.find(env.language_id);
+      merged.try_emplace(env.language_id, std::move(env));
+    }
+    for (auto& [lang, env] : merged) {
+      const auto prev = impl_->workspace_envs.find(lang);
       const bool env_changed = (prev == impl_->workspace_envs.end() || prev->second != env);
-      const std::string lang = env.language_id;
       impl_->workspace_envs.insert_or_assign(lang, std::move(env));
       if (env_changed) {
         for (const auto& [pid, ptr] : impl_->providers) {
@@ -1685,33 +1758,86 @@ std::vector<std::string> LanguageManager::SignatureTriggerCharactersForLanguage(
 // Semantic Query Facade
 // ---------------------------------------------------------------------------
 
+Task<detail::DetailedCompletionResult> detail::LanguageInternal::CompleteDetailedAsync(
+    LanguageManager& manager,
+    std::string uri,
+    TextPosition position,
+    int trigger_kind,
+    std::optional<std::string> trigger_character
+) {
+  detail::DetailedCompletionResult empty;
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = manager.impl_->documents ? manager.impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !manager.impl_->IsSemanticDocumentUri(canonical)) {
+    co_return empty;
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(manager.impl_->mutex);
+    primary_id = manager.impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = manager.impl_->providers.find(primary_id); it != manager.impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await LanguageManager::Impl::EnsureDocumentSyncedAsync(
+                       manager.impl_, primary_id, canonical, doc->language_id)) {
+    co_return empty;
+  }
+  co_await LanguageManager::Impl::FlushPendingChangesForUriAsync(manager.impl_, primary_id, canonical);
+  try {
+    if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(provider.get())) {
+      co_return co_await TryAdapterCompleteDetailedAsync(
+          *lsp, canonical, position, trigger_kind, std::move(trigger_character));
+    }
+    auto items = co_await provider->CompleteAsync(canonical, position, std::move(trigger_character));
+    detail::DetailedCompletionResult res;
+    res.provider_id = primary_id;
+    res.items.reserve(items.size());
+    for (auto& it : items) {
+      res.items.push_back(detail::DetailedCompletionItem{.item = std::move(it)});
+    }
+    co_return res;
+  } catch (...) {
+    co_return empty;
+  }
+}
+
+Task<std::optional<detail::ResolvedCompletionDetails>> detail::LanguageInternal::ResolveCompletionItemAsync(
+    LanguageManager& manager,
+    std::string provider_id,
+    std::string raw_item_json
+) {
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(manager.impl_->mutex);
+    if (const auto it = manager.impl_->providers.find(provider_id); it != manager.impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(provider.get())) {
+    try {
+      co_return co_await ResolveAdapterCompletionItemAsync(*lsp, std::move(raw_item_json));
+    } catch (...) {
+    }
+  }
+  co_return std::nullopt;
+}
+
 Task<std::vector<sdk::CompletionItem>> LanguageManager::CompleteAsync(
     std::string uri,
     TextPosition position,
     std::optional<std::string> trigger_character
 ) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
-  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
-  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
-    co_return std::vector<sdk::CompletionItem>{};
+  const int kind = (trigger_character && !trigger_character->empty()) ? 2 : 1;
+  auto detailed = co_await detail::LanguageInternal::CompleteDetailedAsync(
+      *this, std::move(uri), position, kind, std::move(trigger_character));
+  std::vector<sdk::CompletionItem> out;
+  out.reserve(detailed.items.size());
+  for (auto& entry : detailed.items) {
+    out.push_back(std::move(entry.item));
   }
-  std::string primary_id;
-  std::shared_ptr<sdk::LanguageProvider> provider;
-  {
-    std::lock_guard lock(impl_->mutex);
-    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
-    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
-      provider = it->second->provider;
-    }
-  }
-  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
-    co_return std::vector<sdk::CompletionItem>{};
-  }
-  try {
-    co_return co_await provider->CompleteAsync(canonical, position, std::move(trigger_character));
-  } catch (...) {
-    co_return std::vector<sdk::CompletionItem>{};
-  }
+  co_return out;
 }
 
 Task<std::optional<sdk::HoverInfo>> LanguageManager::HoverAsync(std::string uri, TextPosition position) {
@@ -1883,31 +2009,84 @@ Task<std::vector<sdk::CodeAction>> LanguageManager::CodeActionsAsync(
   }
 }
 
-Task<std::vector<sdk::InlayHint>> LanguageManager::InlayHintsAsync(std::string uri, TextRange range) {
-  if (!IsInlayHintsEnabled()) {
+Task<std::optional<std::vector<sdk::InlayHint>>> detail::LanguageInternal::TryInlayHintsAsync(
+    LanguageManager& manager,
+    std::string uri,
+    TextRange range
+) {
+  if (!manager.IsInlayHintsEnabled()) {
     co_return std::vector<sdk::InlayHint>{};
   }
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
-  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
-  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+  const auto doc = manager.impl_->documents ? manager.impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !manager.impl_->IsSemanticDocumentUri(canonical)) {
     co_return std::vector<sdk::InlayHint>{};
   }
   std::string primary_id;
   std::shared_ptr<sdk::LanguageProvider> provider;
   {
-    std::lock_guard lock(impl_->mutex);
-    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
-    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+    std::lock_guard lock(manager.impl_->mutex);
+    primary_id = manager.impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = manager.impl_->providers.find(primary_id); it != manager.impl_->providers.end()) {
       provider = it->second->provider;
     }
   }
-  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+  if (!provider) {
     co_return std::vector<sdk::InlayHint>{};
   }
+  if (!co_await LanguageManager::Impl::EnsureDocumentSyncedAsync(manager.impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::nullopt;
+  }
   try {
+    if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(provider.get())) {
+      co_return co_await TryAdapterInlayHintsAsync(*lsp, canonical, range);
+    }
     co_return co_await provider->InlayHintsAsync(canonical, range);
   } catch (...) {
-    co_return std::vector<sdk::InlayHint>{};
+    co_return std::nullopt;
+  }
+}
+
+Task<std::vector<sdk::InlayHint>> LanguageManager::InlayHintsAsync(std::string uri, TextRange range) {
+  auto res = co_await detail::LanguageInternal::TryInlayHintsAsync(*this, std::move(uri), range);
+  co_return res.value_or(std::vector<sdk::InlayHint>{});
+}
+
+Task<std::optional<std::vector<sdk::SemanticToken>>> detail::LanguageInternal::TrySemanticTokensAsync(
+    LanguageManager& manager,
+    std::string uri,
+    std::optional<TextRange> range
+) {
+  if (!manager.IsSemanticHighlightingEnabled()) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = manager.impl_->documents ? manager.impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !manager.impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(manager.impl_->mutex);
+    primary_id = manager.impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = manager.impl_->providers.find(primary_id); it != manager.impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider) {
+    co_return std::vector<sdk::SemanticToken>{};
+  }
+  if (!co_await LanguageManager::Impl::EnsureDocumentSyncedAsync(manager.impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::nullopt;
+  }
+  try {
+    if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(provider.get())) {
+      co_return co_await TryAdapterSemanticTokensAsync(*lsp, canonical, range);
+    }
+    co_return co_await provider->SemanticTokensAsync(canonical, range);
+  } catch (...) {
+    co_return std::nullopt;
   }
 }
 
@@ -1915,31 +2094,40 @@ Task<std::vector<sdk::SemanticToken>> LanguageManager::SemanticTokensAsync(
     std::string uri,
     std::optional<TextRange> range
 ) {
-  if (!IsSemanticHighlightingEnabled()) {
-    co_return std::vector<sdk::SemanticToken>{};
-  }
+  auto res = co_await detail::LanguageInternal::TrySemanticTokensAsync(*this, std::move(uri), range);
+  co_return res.value_or(std::vector<sdk::SemanticToken>{});
+}
+
+bool detail::LanguageInternal::HasActivePrimaryForUri(const LanguageManager& manager, std::string_view uri) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
-  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
-  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
-    co_return std::vector<sdk::SemanticToken>{};
+  const auto doc = manager.impl_->documents ? manager.impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !manager.impl_->IsSemanticDocumentUri(canonical)) {
+    return false;
   }
-  std::string primary_id;
-  std::shared_ptr<sdk::LanguageProvider> provider;
+  std::lock_guard lock(manager.impl_->mutex);
+  return !manager.impl_->ResolvePrimaryIdLocked(doc->language_id).empty();
+}
+
+std::function<void()> detail::LanguageInternal::SubscribeDecorationsRefresh(
+    LanguageManager& manager,
+    std::function<void(detail::LanguageDecorationRefreshKind)> listener
+) {
+  if (!listener) {
+    return [] {};
+  }
+  std::uint64_t id = 0;
   {
-    std::lock_guard lock(impl_->mutex);
-    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
-    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
-      provider = it->second->provider;
+    std::lock_guard lock(manager.impl_->mutex);
+    id = manager.impl_->next_deco_refresh_listener_id++;
+    manager.impl_->deco_refresh_listeners.emplace(id, std::move(listener));
+  }
+  std::weak_ptr<LanguageManager::Impl> weak = manager.impl_;
+  return [weak, id] {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      self->deco_refresh_listeners.erase(id);
     }
-  }
-  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
-    co_return std::vector<sdk::SemanticToken>{};
-  }
-  try {
-    co_return co_await provider->SemanticTokensAsync(canonical, range);
-  } catch (...) {
-    co_return std::vector<sdk::SemanticToken>{};
-  }
+  };
 }
 
 Task<std::vector<sdk::DocumentHighlight>> LanguageManager::DocumentHighlightsAsync(

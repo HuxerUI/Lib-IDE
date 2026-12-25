@@ -97,89 +97,6 @@ std::uint32_t CountLineBreaks(std::string_view text) {
   return breaks;
 }
 
-std::size_t FindIgnoreCase(std::string_view hay, std::string_view sub) {
-  if (sub.empty() || hay.size() < sub.size()) {
-    return std::string_view::npos;
-  }
-  for (std::size_t i = 0; i + sub.size() <= hay.size(); ++i) {
-    bool match = true;
-    for (std::size_t j = 0; j < sub.size(); ++j) {
-      if (std::tolower(static_cast<unsigned char>(hay[i + j])) !=
-          std::tolower(static_cast<unsigned char>(sub[j]))) {
-        match = false;
-        break;
-      }
-    }
-    if (match) {
-      return i;
-    }
-  }
-  return std::string_view::npos;
-}
-
-std::int32_t HexNibble(char ch) {
-  if (ch >= '0' && ch <= '9') {
-    return ch - '0';
-  }
-  if (ch >= 'a' && ch <= 'f') {
-    return ch - 'a' + 10;
-  }
-  if (ch >= 'A' && ch <= 'F') {
-    return ch - 'A' + 10;
-  }
-  return -1;
-}
-
-bool ParseColorLiteral(std::string_view literal, std::int32_t& out_argb) {
-  if (literal.size() >= 2 &&
-      ((literal.front() == '"' && literal.back() == '"') || (literal.front() == '\'' && literal.back() == '\''))) {
-    literal = literal.substr(1, literal.size() - 2);
-  }
-  if (literal.size() == 10 && literal[0] == '0' && (literal[1] == 'x' || literal[1] == 'X')) {
-    std::uint32_t argb = 0;
-    for (std::size_t i = 2; i < 10; ++i) {
-      const std::int32_t n = HexNibble(literal[i]);
-      if (n < 0) {
-        return false;
-      }
-      argb = (argb << 4) | static_cast<std::uint32_t>(n);
-    }
-    if ((argb & 0xFF000000U) == 0U) {
-      return false;
-    }
-    out_argb = static_cast<std::int32_t>(argb);
-    return true;
-  }
-  if (literal.size() < 4 || literal.front() != '#') {
-    return false;
-  }
-  const std::string_view digits = literal.substr(1);
-  std::uint32_t rgb = 0;
-  if (digits.size() == 3) {
-    for (const char ch : digits) {
-      const std::int32_t n = HexNibble(ch);
-      if (n < 0) {
-        return false;
-      }
-      rgb = (rgb << 8) | static_cast<std::uint32_t>((n << 4) | n);
-    }
-    out_argb = static_cast<std::int32_t>(0xFF000000U | rgb);
-    return true;
-  }
-  if (digits.size() == 6) {
-    for (const char ch : digits) {
-      const std::int32_t n = HexNibble(ch);
-      if (n < 0) {
-        return false;
-      }
-      rgb = (rgb << 4) | static_cast<std::uint32_t>(n);
-    }
-    out_argb = static_cast<std::int32_t>(0xFF000000U | rgb);
-    return true;
-  }
-  return false;
-}
-
 struct Utf16LineCursor {
   std::string text;
   std::size_t byte_pos = 0;
@@ -455,7 +372,7 @@ struct IdeSweetLineDecorationProvider::Analysis final {
       return;
     }
 
-    // Stage 2: Settled viewport enrichments (rainbow brackets, folds, occurrences, TODO/FIXME, colors, URLs).
+    // Stage 2: Settled viewport enrichments (rainbow brackets, folds, clickable URL links).
     ce::DecorationResult rich_stage;
 
     sl::Budget bracket_budget{0, 0, 6000, &cancelled};
@@ -512,41 +429,7 @@ struct IdeSweetLineDecorationProvider::Analysis final {
     }
 
     if (options.enable_rich_decorations) {
-      rich_stage.document_highlights.mode = ce::ApplyMode::ReplaceRange;
-      rich_stage.inlay_hints.mode = ce::ApplyMode::ReplaceRange;
-      rich_stage.diagnostics.mode = ce::ApplyMode::ReplaceRange;
       rich_stage.links.mode = ce::ApplyMode::ReplaceRange;
-
-      std::vector<Utf16LineCursor> line_cursors;
-      line_cursors.reserve(highlight_buf.lines.size());
-      for (std::size_t rel = 0; rel < highlight_buf.lines.size(); ++rel) {
-        const std::size_t line = static_cast<std::size_t>(highlight_buf.start_line) + rel;
-        std::string text = context.document.GetLineColumns(line) > kDefaultReadColumnCap
-                               ? context.document.GetLineSlice(line, 0, kDefaultReadColumnCap)
-                               : context.document.GetLineText(line);
-        line_cursors.emplace_back(std::move(text));
-      }
-
-      std::string active_word;
-      for (std::size_t rel = 0; rel < highlight_buf.lines.size(); ++rel) {
-        const std::size_t line = static_cast<std::size_t>(highlight_buf.start_line) + rel;
-        if (line != context.cursor_position.line) {
-          continue;
-        }
-        for (const sl::Token& token : highlight_buf.tokensOfLine(rel)) {
-          if (token.start <= context.cursor_position.column &&
-              context.cursor_position.column <= token.start + token.length) {
-            const std::string_view literal = line_cursors[rel].Slice(token.start, token.length);
-            if (!literal.empty() &&
-                ((literal.front() >= 'A' && literal.front() <= 'Z') ||
-                 (literal.front() >= 'a' && literal.front() <= 'z') || literal.front() == '_')) {
-              active_word = std::string(literal);
-            }
-            break;
-          }
-        }
-        break;
-      }
 
       for (std::size_t rel = 0; rel < highlight_buf.lines.size(); ++rel) {
         const std::size_t line = static_cast<std::size_t>(highlight_buf.start_line) + rel;
@@ -554,47 +437,29 @@ struct IdeSweetLineDecorationProvider::Analysis final {
         if (tokens.empty()) {
           continue;
         }
-        Utf16LineCursor& cursor = line_cursors[rel];
-        std::vector<ce::DocumentHighlight> highlights;
-        std::vector<ce::InlayHint> inlays;
-        std::vector<ce::Diagnostic> diagnostics;
-        std::vector<ce::LinkSpan> links;
-
+        bool has_url = false;
         for (const sl::Token& token : tokens) {
-          if (token.length == 0) {
+          if (token.length > 0 && static_cast<ce::EditorStyle>(token.style_id) == ce::EditorStyle::Url) {
+            has_url = true;
+            break;
+          }
+        }
+        if (!has_url) {
+          continue;
+        }
+        std::string text = context.document.GetLineColumns(line) > kDefaultReadColumnCap
+                               ? context.document.GetLineSlice(line, 0, kDefaultReadColumnCap)
+                               : context.document.GetLineText(line);
+        Utf16LineCursor cursor(std::move(text));
+        std::vector<ce::LinkSpan> links;
+        for (const sl::Token& token : tokens) {
+          if (token.length == 0 || static_cast<ce::EditorStyle>(token.style_id) != ce::EditorStyle::Url) {
             continue;
           }
           const std::string_view literal = cursor.Slice(token.start, token.length);
-          if (!active_word.empty() && literal == active_word) {
-            highlights.push_back({token.start, token.length, ce::DocumentHighlightKind::TEXT});
-          }
-          const auto style = static_cast<ce::EditorStyle>(token.style_id);
-          if (style == ce::EditorStyle::Comment) {
-            if (const std::size_t fixme = FindIgnoreCase(literal, "FIXME"); fixme != std::string_view::npos) {
-              diagnostics.push_back({token.start + static_cast<std::uint32_t>(fixme), 5,
-                                     ce::DiagnosticSeverity::DIAG_ERROR});
-            } else if (const std::size_t todo = FindIgnoreCase(literal, "TODO"); todo != std::string_view::npos) {
-              diagnostics.push_back({token.start + static_cast<std::uint32_t>(todo), 4,
-                                     ce::DiagnosticSeverity::DIAG_WARNING});
-            }
-          } else if (style == ce::EditorStyle::String || style == ce::EditorStyle::Number) {
-            std::int32_t argb = 0;
-            if (ParseColorLiteral(literal, argb)) {
-              inlays.push_back(ce::InlayHint::Color(token.start, argb));
-            }
-          } else if (style == ce::EditorStyle::Url && !literal.empty()) {
+          if (!literal.empty()) {
             links.push_back({token.start, token.length, std::string(literal)});
           }
-        }
-
-        if (!highlights.empty()) {
-          rich_stage.document_highlights.values.emplace(line, std::move(highlights));
-        }
-        if (!inlays.empty()) {
-          rich_stage.inlay_hints.values.emplace(line, std::move(inlays));
-        }
-        if (!diagnostics.empty()) {
-          rich_stage.diagnostics.values.emplace(line, std::move(diagnostics));
         }
         if (!links.empty()) {
           rich_stage.links.values.emplace(line, std::move(links));
@@ -655,9 +520,6 @@ std::set<ce::DecorationType> IdeSweetLineDecorationProvider::GetCapabilities() c
       Type::OverlayHighlight,
       Type::IndentGuide,
       Type::FoldRegion,
-      Type::DocumentHighlight,
-      Type::Diagnostic,
-      Type::InlayHint,
       Type::Link,
   };
 }
@@ -680,6 +542,127 @@ Task<void> IdeSweetLineDecorationProvider::ProvideDecorations(
       std::move(receiver)
   );
 #endif
+}
+
+std::vector<HighlightedToken> HighlightCodeSnippetUtf16(
+    const std::string& syntax_json,
+    std::string_view code,
+    std::size_t max_bytes
+) {
+  std::vector<HighlightedToken> out;
+  if (syntax_json.empty() || code.empty() || code.size() > max_bytes) {
+    return out;
+  }
+  const auto syntax = CompileOrReuseSyntax(syntax_json);
+  if (!syntax) {
+    return out;
+  }
+
+  std::vector<std::string_view> lines;
+  std::vector<std::uint32_t> line_starts_u16;
+  std::vector<std::uint32_t> line_lens_u16;
+  std::uint32_t total_u16 = 0;
+  std::size_t i = 0;
+  while (i <= code.size()) {
+    const std::size_t byte_start = i;
+    const std::uint32_t u16_start = total_u16;
+    std::uint32_t u16_len = 0;
+    while (i < code.size() && code[i] != '\n' && code[i] != '\r') {
+      const unsigned char c = static_cast<unsigned char>(code[i]);
+      if (c < 0x80u) {
+        i += 1;
+        u16_len += 1;
+      } else if ((c & 0xE0u) == 0xC0u) {
+        i = std::min(code.size(), i + 2);
+        u16_len += 1;
+      } else if ((c & 0xF0u) == 0xE0u) {
+        i = std::min(code.size(), i + 3);
+        u16_len += 1;
+      } else if ((c & 0xF8u) == 0xF0u) {
+        i = std::min(code.size(), i + 4);
+        u16_len += 2;
+      } else {
+        i += 1;
+        u16_len += 1;
+      }
+    }
+    lines.push_back(code.substr(byte_start, i - byte_start));
+    line_starts_u16.push_back(u16_start);
+    line_lens_u16.push_back(u16_len);
+    total_u16 += u16_len;
+
+    if (i >= code.size()) {
+      break;
+    }
+    if (code[i] == '\r' && i + 1 < code.size() && code[i + 1] == '\n') {
+      i += 2;
+      total_u16 += 2;
+    } else {
+      i += 1;
+      total_u16 += 1;
+    }
+  }
+  if (lines.empty()) {
+    return out;
+  }
+
+  class SnippetLineSource final : public sl::LineSource {
+  public:
+    explicit SnippetLineSource(const std::vector<std::string_view>& rows) : rows_(rows) {}
+    std::uint32_t lineCount() const override { return static_cast<std::uint32_t>(rows_.size()); }
+    bool readLine(std::uint32_t line, std::string_view& out_view, sl::U8String&) const override {
+      if (line >= rows_.size()) {
+        return false;
+      }
+      out_view = rows_[line];
+      return true;
+    }
+
+  private:
+    const std::vector<std::string_view>& rows_;
+  };
+
+  auto source = std::make_shared<SnippetLineSource>(lines);
+  sl::AnalyzerConfig config;
+  config.max_line_bytes = 16384;
+  config.enable_indent_guides = false;
+  config.enable_bracket_pairs = false;
+  sl::Analyzer analyzer(syntax, source, config);
+
+  sl::HighlightResult hl;
+  sl::HighlightQueryOptions opts;
+  opts.column_unit = sl::ColumnUnit::UTF16_CODE_UNITS;
+  opts.mode = sl::HighlightMode::EXACT;
+  opts.budget = sl::Budget{0, 0, 8000, nullptr};
+  analyzer.queryHighlight(0, static_cast<std::uint32_t>(lines.size()), hl, opts);
+
+  std::uint32_t prev_end = 0;
+  for (std::size_t rel = 0; rel < hl.lines.size(); ++rel) {
+    const std::size_t ln = static_cast<std::size_t>(hl.start_line) + rel;
+    if (ln >= line_starts_u16.size()) {
+      break;
+    }
+    const std::uint32_t base = line_starts_u16[ln];
+    const std::uint32_t max_col = line_lens_u16[ln];
+    for (const sl::Token& tok : hl.tokensOfLine(rel)) {
+      if (tok.style_id == 0 || tok.length == 0 || tok.start >= max_col) {
+        continue;
+      }
+      const std::uint32_t start = base + tok.start;
+      const std::uint32_t len = std::min(tok.length, max_col - tok.start);
+      const std::uint32_t end = start + len;
+      if (start < prev_end || end <= start || end > total_u16) {
+        continue;
+      }
+      out.push_back(HighlightedToken{
+          .utf16_start = start,
+          .utf16_length = len,
+          .style_id = static_cast<std::uint32_t>(tok.style_id),
+      });
+      prev_end = end;
+    }
+  }
+  return out;
 }
 
 } // namespace huxerui::ide::detail

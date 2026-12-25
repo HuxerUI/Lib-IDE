@@ -128,7 +128,7 @@ View ShortcutKeycap(std::string text) {
       .With(
           Padding(EdgeInsets::Symmetric(6.0F, 1.5F)),
           Background{is_m3 ? theme.colors.surface_container_highest : pal.hover_bg},
-          Border{.color = is_m3 ? Color::Transparent() : pal.strong_border, .width = is_m3 ? 0.0F : 1.0F},
+          Border(is_m3 ? Color::Transparent() : pal.strong_border, is_m3 ? 0.0F : 1.0F),
           CornerRadius(is_m3 ? 6.0F : (is_flat ? 3.0F : 4.0F))
       );
 }
@@ -815,7 +815,7 @@ View WelcomeQuickCard(std::string title,
       Spacing(12.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{card_bg},
-      Border{.color = card_border, .width = (is_m3 && !lit) ? 0.0F : 1.0F},
+      Border(card_border, (is_m3 && !lit) ? 0.0F : 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 6.0F : 10.0F)),
       PointerCursor(PointerCursorKind::Hand)
   );
@@ -1033,7 +1033,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
           Spacing(2.0F),
           CrossAlign(CrossAxisAlignment::Stretch),
           Background{pal.sidebar_bg},
-          Border{.color = is_m3_welcome ? Color::Transparent() : pal.hairline, .width = is_m3_welcome ? 0.0F : 1.0F},
+          Border(is_m3_welcome ? Color::Transparent() : pal.hairline, is_m3_welcome ? 0.0F : 1.0F),
           CornerRadius(is_m3_welcome ? 12.0F : (is_flat_welcome ? 6.0F : 10.0F))
       ),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
@@ -1259,7 +1259,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 9.0F}),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pill_bg},
-        Border{.color = pill_border, .width = is_active ? 1.0F : 0.0F},
+        Border(pill_border, is_active ? 1.0F : 0.0F),
         CornerRadius(7.0F),
         PointerCursor(PointerCursorKind::Hand),
         Tooltip(std::move(tab_tooltip))
@@ -1663,6 +1663,40 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
   if (snap.status == DebugSessionStatus::Idle) {
     return View{};
   }
+
+  // Avoid duplicating stepping controls when the docked Debug panel is already visible on screen.
+  const auto wb = runtime->Workbench();
+  (void)static_cast<std::uint64_t>(wb->ObservableLayoutRevision());
+  const PanelZone debug_zone = wb->EffectiveZone("ide.debug");
+  const auto vp = UseViewportClass();
+  bool debug_panel_visible = false;
+  if (vp == ViewportClass::Compact) {
+    if (debug_zone == PanelZone::Bottom) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableCompactBottomSheetOpen()) &&
+                            (static_cast<std::string>(wb->ObservableActiveBottomPanel()) == "ide.debug");
+    } else if (debug_zone == PanelZone::Left) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableCompactDrawerOpen()) &&
+                            (static_cast<std::string>(wb->ObservableActiveLeftPanel()) == "ide.debug");
+    } else if (debug_zone == PanelZone::Right) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableCompactDrawerOpen()) &&
+                            (static_cast<std::string>(wb->ObservableActiveRightPanel()) == "ide.debug");
+    }
+  } else {
+    if (debug_zone == PanelZone::Bottom) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableBottomVisible()) &&
+                            (static_cast<std::string>(wb->ObservableActiveBottomPanel()) == "ide.debug");
+    } else if (debug_zone == PanelZone::Left) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableLeftVisible()) &&
+                            (static_cast<std::string>(wb->ObservableActiveLeftPanel()) == "ide.debug");
+    } else if (debug_zone == PanelZone::Right) {
+      debug_panel_visible = static_cast<bool>(wb->ObservableRightVisible()) &&
+                            (static_cast<std::string>(wb->ObservableActiveRightPanel()) == "ide.debug");
+    }
+  }
+  if (debug_panel_visible) {
+    return View{};
+  }
+
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ui::UseIdePalette(theme);
@@ -2395,8 +2429,8 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
       Spacing(7.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{pill_bg},
-      Border{.color = is_m3 ? Color::Transparent() : (is_hover ? pal.strong_border : pal.hairline),
-             .width = is_m3 ? 0.0F : 1.0F},
+      Border(is_m3 ? Color::Transparent() : (is_hover ? pal.strong_border : pal.hairline),
+             is_m3 ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip("Quick Open File (" + PrimaryShortcutHint("P") + ")")
@@ -2601,8 +2635,8 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime) {
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{pill_bg},
-      Border{.color = is_m3 ? Color::Transparent() : (lit ? pal.strong_border : pal.hairline),
-             .width = is_m3 ? 0.0F : 1.0F},
+      Border(is_m3 ? Color::Transparent() : (lit ? pal.strong_border : pal.hairline),
+             is_m3 ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(std::move(tip))

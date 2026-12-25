@@ -141,7 +141,7 @@ View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
         MainAlign(MainAxisAlignment::Center),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pill_bg},
-        Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+        Border(pill_border, selected ? 1.0F : 0.0F),
         CornerRadius(8.0F)
     );
     if (selected) {
@@ -237,7 +237,7 @@ View ActivityRailSettingsItem(std::shared_ptr<IdeRuntime> runtime, bool selected
         MainAlign(MainAxisAlignment::Center),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pill_bg},
-        Border{.color = pill_border, .width = selected ? 1.0F : 0.0F},
+        Border(pill_border, selected ? 1.0F : 0.0F),
         CornerRadius(8.0F)
     );
     if (selected) {
@@ -351,7 +351,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
         Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pill_bg},
-        Border{.color = pill_border, .width = is_active ? 1.0F : 0.0F},
+        Border(pill_border, is_active ? 1.0F : 0.0F),
         CornerRadius(6.0F),
         PointerCursor(PointerCursorKind::Hand)
     );

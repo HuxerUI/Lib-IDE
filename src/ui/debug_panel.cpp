@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -16,9 +17,31 @@
 namespace huxerui::ide::ui {
 namespace {
 
+enum class DebugPanelTab : std::size_t {
+  Debugger = 0,
+  Console = 1,
+  Breakpoints = 2,
+};
+
 std::string FileNameFromUri(std::string_view uri) {
   const std::size_t slash = uri.find_last_of("/\\");
   return slash == std::string_view::npos ? std::string(uri) : std::string(uri.substr(slash + 1));
+}
+
+std::string ParentFolderHintFromUri(std::string_view uri) {
+  const std::size_t last = uri.find_last_of("/\\");
+  if (last == std::string_view::npos || last == 0) {
+    return {};
+  }
+  const std::size_t prev = uri.find_last_of("/\\", last - 1);
+  if (prev == std::string_view::npos) {
+    return {};
+  }
+  const std::string_view seg = uri.substr(prev + 1, last - prev - 1);
+  if (seg.empty() || seg.find(':') != std::string_view::npos) {
+    return {};
+  }
+  return std::string(seg);
 }
 
 struct VariableTreeNode final {
@@ -96,30 +119,140 @@ std::vector<std::shared_ptr<VariableTreeNode>> BuildVariablesRoots(const DebugSe
 }
 
 [[huxerui::composable]]
-View SectionHeaderBar(std::string title, View trailing = View{}) {
+View DebugSubheaderBar(std::string title, std::optional<std::size_t> count = std::nullopt, View trailing = View{}) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+
   return Row {
     Text(std::move(title))
         .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
                          .foreground = pal.muted_text})
-        .LineLimit(1)
-        .With(Grow()),
+        .LineLimit(1),
+    count.has_value()
+        ? View(Text(std::to_string(*count))
+                   .Style(TextStyle{.font = Font::Monospace(10.0F).WithWeight(FontWeight::Medium),
+                                    .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(6.0F)))
+        : View{},
+    Spacer().With(Grow()),
     std::move(trailing),
   }.With(
-      Frame{.height = 26.0F},
+      Frame{.height = 24.0F},
       Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
       Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Background{pal.chrome_bg}
+      Background{pal.editor_bg}
   );
 }
 
 [[huxerui::composable]]
-View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+View DebugTabPill(
+    std::string label,
+    std::optional<std::size_t> count,
+    bool show_unread_dot,
+    bool active,
+    std::function<void()> on_click,
+    std::string key
+) {
+  const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+
+  const Color bg = active
+                       ? (is_m3 ? theme.colors.secondary_container : pal.elevated_bg)
+                       : (static_cast<bool>(hovered)
+                              ? WithAlpha(theme.colors.on_surface, dark ? 0.06F : 0.045F)
+                              : Color::Transparent());
+  const Color fg = active
+                       ? (is_m3 ? theme.colors.on_secondary_container : theme.colors.on_surface)
+                       : pal.muted_text;
+  const Color badge_bg = active
+                             ? WithAlpha(theme.colors.primary, dark ? 0.22F : 0.13F)
+                             : WithAlpha(theme.colors.on_surface, dark ? 0.09F : 0.07F);
+  const Color badge_fg = active ? theme.colors.primary : pal.muted_text;
+
+  View pill = Row {
+    Text(std::move(label))
+        .Style(TextStyle{.font = Font::System(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Medium),
+                         .foreground = fg})
+        .LineLimit(1),
+    count.has_value()
+        ? View(Text(std::to_string(*count))
+                   .Style(TextStyle{.font = Font::Monospace(10.0F).WithWeight(FontWeight::Medium),
+                                    .foreground = badge_fg})
+                   .LineLimit(1)
+                   .With(Padding(EdgeInsets::Symmetric(4.5F, 0.5F)), Background{badge_bg}, CornerRadius(6.0F)))
+        : View{},
+    show_unread_dot
+        ? View(Column {}.With(Frame{.width = 5.0F, .height = 5.0F},
+                              Background{theme.colors.primary},
+                              CornerRadius(2.5F)))
+        : View{},
+  }.With(
+      Frame{.height = 22.0F},
+      Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+      Spacing(5.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{bg},
+      Border((active && !is_m3) ? WithAlpha(theme.colors.on_surface, dark ? 0.10F : 0.08F)
+                                : Color::Transparent(),
+             (active && !is_m3) ? 1.0F : 0.0F),
+      CornerRadius(is_m3 ? 9.0F : (is_flat ? 4.0F : 5.0F)),
+      PointerCursor(PointerCursorKind::Hand)
+  );
+
+  if (active && !is_m3 && !is_flat) {
+    pill = std::move(pill).With(
+        Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.26F : 0.06F), .offset = {0.0F, 1.0F}, .blur_radius = 2.0F});
+  }
+
+  return std::move(pill)
+      .Key(std::move(key))
+      .OnClick(std::move(on_click))
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+View DebugSegmentedTrack(std::vector<View> items, const IdeWorkbenchStyle& wb_style, const ThemeSpec& theme) {
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const Color track_bg = is_m3 ? theme.colors.surface_container_high
+                               : WithAlpha(theme.colors.on_surface, dark ? 0.08F : 0.055F);
+  return Row(std::move(items)).With(
+      Padding(EdgeInsets::All(2.0F)),
+      Spacing(2.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{track_bg},
+      CornerRadius(is_m3 ? 11.0F : (is_flat ? 5.0F : 7.0F))
+  );
+}
+
+[[huxerui::composable]]
+View DebugSessionToolbar(
+    std::shared_ptr<IdeRuntime> runtime,
+    const DebugServiceSnapshot& snap,
+    bool narrow_layout,
+    std::size_t active_tab,
+    std::size_t breakpoint_count,
+    bool has_unread_console,
+    std::function<void(std::size_t)> on_select_tab
+) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
   const auto thread_anchor = UseViewHandle();
@@ -139,6 +272,9 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
   const auto restart_icon = ResolveIdeIcon("refresh", 13.0F);
   const auto stop_icon = ResolveIdeIcon("stop", 12.0F);
   const auto chev_icon = ResolveIdeIcon("chevron_down", 11.0F);
+  const auto clear_icon = ResolveIdeIcon("eraser", 12.5F);
+  const auto check_icon = ResolveIdeIcon("check", 12.5F);
+  const auto trash_icon = ResolveIdeIcon("trash", 12.5F);
 
   std::string status_text = "Idle";
   Color status_color = pal.muted_text;
@@ -177,6 +313,100 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
     }
   }
 
+  View tabs_control;
+  if (!narrow_layout) {
+    std::vector<View> seg_items;
+    seg_items.push_back(DebugTabPill(
+        "Debugger",
+        std::nullopt,
+        false,
+        active_tab == static_cast<std::size_t>(DebugPanelTab::Debugger),
+        [on_select_tab] { on_select_tab(static_cast<std::size_t>(DebugPanelTab::Debugger)); },
+        "debug-tab-debugger"
+    ));
+    seg_items.push_back(DebugTabPill(
+        "Console",
+        snap.console_entries.empty() ? std::nullopt : std::optional<std::size_t>(snap.console_entries.size()),
+        has_unread_console && active_tab != static_cast<std::size_t>(DebugPanelTab::Console),
+        active_tab == static_cast<std::size_t>(DebugPanelTab::Console),
+        [on_select_tab] { on_select_tab(static_cast<std::size_t>(DebugPanelTab::Console)); },
+        "debug-tab-console"
+    ));
+    seg_items.push_back(DebugTabPill(
+        "Breakpoints",
+        breakpoint_count > 0 ? std::optional<std::size_t>(breakpoint_count) : std::nullopt,
+        false,
+        active_tab == static_cast<std::size_t>(DebugPanelTab::Breakpoints),
+        [on_select_tab] { on_select_tab(static_cast<std::size_t>(DebugPanelTab::Breakpoints)); },
+        "debug-tab-breakpoints"
+    ));
+    tabs_control = DebugSegmentedTrack(std::move(seg_items), wb_style, theme);
+  }
+
+  View trailing_action;
+  if (!narrow_layout && active_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
+    trailing_action = clear_icon
+                          ? View(IconButton(*clear_icon, "Clear Console")
+                                     .With(Enabled(!snap.console_entries.empty()),
+                                           Tooltip("Clear Debug Console"))
+                                     .OnClick([runtime] { runtime->Debug()->ClearConsole(); })
+                                     .Key("debug-console-clear"))
+                          : View{};
+  } else if (!narrow_layout && active_tab == static_cast<std::size_t>(DebugPanelTab::Breakpoints)) {
+    const auto all_bps = runtime->Debug()->AllBreakpoints();
+    bool any_enabled = false;
+    for (const auto& bp : all_bps) {
+      if (bp.enabled) {
+        any_enabled = true;
+        break;
+      }
+    }
+    trailing_action = Row {
+      !all_bps.empty() && check_icon
+          ? View(IconButton(*check_icon, any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints")
+                     .With(Tooltip(any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints"))
+                     .OnClick([runtime, any_enabled] { runtime->Debug()->SetAllBreakpointsEnabled(!any_enabled); }))
+          : View{},
+      !all_bps.empty() && trash_icon
+          ? View(IconButton(*trash_icon, "Remove All Breakpoints")
+                     .With(Tooltip("Remove All Breakpoints"))
+                     .OnClick([runtime] { runtime->Debug()->ClearAllBreakpoints(); }))
+          : View{},
+    }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
+  } else if (!snap.threads.empty()) {
+    trailing_action = Row {
+      Text(thread_label.empty() ? "Threads" : thread_label)
+          .Style(TextStyle{.font = Font::System(11.0F), .foreground = theme.colors.on_surface_variant})
+          .LineLimit(1)
+          .Overflow(TextOverflow::Ellipsis),
+      chev_icon ? View(Image(*chev_icon).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
+                : View{},
+    }.With(
+        thread_anchor,
+        Frame{.height = 22.0F, .max_width = 160.0F},
+        Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+        Spacing(4.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.hover_bg},
+        CornerRadius(5.0F),
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip("Switch Active Thread")
+    ).OnClick([runtime, tasks, menu, thread_anchor, threads = snap.threads, active_tid = snap.active_thread_id] {
+      std::vector<MenuEntry> entries;
+      for (const auto& t : threads) {
+        const std::int64_t tid = t.id;
+        const std::string lbl = t.name.empty() ? ("Thread #" + std::to_string(tid)) : t.name;
+        entries.push_back(MenuItem(lbl, [runtime, tasks, tid] {
+                            tasks.Launch([runtime, tid]() -> Task<void> {
+                              co_await runtime->Debug()->SelectThreadAsync(tid);
+                            });
+                          }).Checked(tid == active_tid));
+      }
+      menu.Show(thread_anchor, std::move(entries),
+                MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
+    });
+  }
+
   return Row {
     Row {
       Column {}.With(Frame{.width = 7.0F, .height = 7.0F}, Background{status_color}, CornerRadius(3.5F)),
@@ -186,12 +416,15 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
           .LineLimit(1)
           .Overflow(TextOverflow::Ellipsis),
     }.With(
+        Frame{.max_width = 220.0F},
         Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
         Spacing(6.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{WithAlpha(status_color, dark ? 0.16F : 0.10F)},
         CornerRadius(5.0F)
     ),
+    Column {}.With(Frame{.width = 1.0F, .height = 14.0F},
+                   Background{WithAlpha(theme.colors.on_surface, dark ? 0.14F : 0.12F)}),
     !running
         ? (play_icon
                ? View(IconButton(*play_icon, paused ? "Continue" : "Start Debugging")
@@ -248,273 +481,128 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
                    .Key("debug-panel-stop"))
         : View{},
     Spacer().With(Grow()),
-    !snap.threads.empty()
-        ? Row {
-            Text(thread_label.empty() ? "Threads" : thread_label)
-                .Style(TextStyle{.font = Font::System(11.0F), .foreground = theme.colors.on_surface_variant})
-                .LineLimit(1)
-                .Overflow(TextOverflow::Ellipsis),
-            chev_icon ? View(Image(*chev_icon).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
-                      : View{},
-          }.With(
-              thread_anchor,
-              Frame{.height = 22.0F, .max_width = 180.0F},
-              Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
-              Spacing(4.0F),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background{pal.hover_bg},
-              CornerRadius(4.0F),
-              PointerCursor(PointerCursorKind::Hand),
-              Tooltip("Switch Active Thread")
-          )
-              .OnClick([runtime, tasks, menu, thread_anchor, threads = snap.threads, active_tid = snap.active_thread_id] {
-                std::vector<MenuEntry> entries;
-                for (const auto& t : threads) {
-                  const std::int64_t tid = t.id;
-                  const std::string lbl = t.name.empty() ? ("Thread #" + std::to_string(tid)) : t.name;
-                  entries.push_back(MenuItem(lbl, [runtime, tasks, tid] {
-                                      tasks.Launch([runtime, tid]() -> Task<void> {
-                                        co_await runtime->Debug()->SelectThreadAsync(tid);
-                                      });
-                                    }).Checked(tid == active_tid));
-                }
-                menu.Show(thread_anchor, std::move(entries),
-                          MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
-              })
-        : View{},
+    std::move(tabs_control),
+    std::move(trailing_action),
   }.With(
       Frame{.height = 34.0F},
       Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-      Spacing(4.0F),
+      Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{pal.chrome_bg}
   );
 }
 
 [[huxerui::composable]]
-View CallStackColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+View CallStackRowView(
+    std::shared_ptr<IdeRuntime> runtime,
+    DebugStackFrame frame,
+    bool active
+) {
+  const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
+
+  const bool subtle = (frame.presentation_hint == "subtle") || frame.source_uri.empty();
+  std::string display_name = frame.name;
+  while (!display_name.empty() && (display_name.front() == ' ' || display_name.front() == '\t')) {
+    display_name.erase(display_name.begin());
+  }
+  if (display_name.empty()) {
+    display_name = "<frame>";
+  }
+  std::string loc;
+  if (!frame.source_uri.empty() && !frame.source_name.empty()) {
+    loc = frame.source_name + ":" + std::to_string(frame.line + 1U);
+  } else if (!frame.source_name.empty() && frame.source_name != display_name) {
+    loc = frame.source_name + ":" + std::to_string(frame.line + 1U);
+  } else if (!frame.module_name.empty()) {
+    loc = frame.module_name;
+  }
+  const std::int64_t fid = frame.id;
+  const Color bg = active ? pal.active_bg
+                          : (static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent());
+
+  return Row {
+    Text(std::move(display_name))
+        .Style(TextStyle{
+            .font = Font::Monospace(11.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+            .foreground = active ? theme.colors.primary
+                                 : (subtle ? pal.muted_text : theme.colors.on_surface),
+        })
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Frame{.min_width = 40.0F}, Grow()),
+    !loc.empty()
+        ? View(Text(std::move(loc))
+                   .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::Ellipsis)
+                   .With(Frame{.max_width = 128.0F}))
+        : View{},
+  }.With(
+      Frame{.height = 24.0F},
+      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Spacing(8.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{bg},
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .Key("debug-frame-" + std::to_string(fid))
+      .OnClick([runtime, tasks, fid] {
+        tasks.Launch([runtime, fid]() -> Task<void> {
+          co_await runtime->Debug()->SelectFrameAsync(fid);
+        });
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ResolveIdePalette(wb_style, theme);
 
   std::vector<View> rows;
   if (snap.frames.empty()) {
     rows.push_back(
         Text(snap.status == DebugSessionStatus::Paused ? "No stack frames reported."
-                                                     : "Pause execution to inspect call stack.")
+                                                       : "Pause execution to inspect call stack.")
             .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
-            .With(Padding(EdgeInsets::All(10.0F)))
+            .With(Padding(EdgeInsets::Symmetric(10.0F, 10.0F)))
     );
   } else {
     rows.reserve(snap.frames.size());
     for (const auto& frame : snap.frames) {
       const bool active = (frame.id == snap.active_frame_id);
-      const bool subtle = (frame.presentation_hint == "subtle");
-      const std::string loc = frame.source_name.empty()
-                                  ? frame.module_name
-                                  : (frame.source_name + ":" + std::to_string(frame.line + 1U));
-      const std::int64_t fid = frame.id;
-      rows.push_back(
-          Row {
-            Text(frame.name)
-                .Style(TextStyle{
-                    .font = Font::Monospace(11.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
-                    .foreground = active ? theme.colors.primary
-                                         : (subtle ? pal.muted_text : theme.colors.on_surface),
-                })
-                .LineLimit(1)
-                .Overflow(TextOverflow::Ellipsis)
-                .With(Grow()),
-            !loc.empty()
-                ? View(Text(loc)
-                           .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
-                           .LineLimit(1))
-                : View{},
-          }.With(
-              Frame{.height = 24.0F},
-              Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-              Spacing(8.0F),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background{active ? pal.active_bg : Color::Transparent()},
-              PointerCursor(PointerCursorKind::Hand)
-          )
-              .Key("debug-frame-" + std::to_string(fid))
-              .OnClick([runtime, tasks, fid] {
-                tasks.Launch([runtime, fid]() -> Task<void> {
-                  co_await runtime->Debug()->SelectFrameAsync(fid);
-                });
-              })
-      );
+      rows.push_back(CallStackRowView(runtime, frame, active));
     }
   }
 
   return Column {
-    SectionHeaderBar("CALL STACK"),
+    DebugSubheaderBar("Frames", snap.frames.empty() ? std::nullopt : std::optional<std::size_t>(snap.frames.size())),
     Divider(),
-    ScrollView(Column(std::move(rows)).With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch))).With(Grow()),
-  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
-}
-
-[[huxerui::composable]]
-View BreakpointsColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
-  (void)snap.breakpoints_revision;
-  const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
-  const auto tasks = UseTaskScope();
-  const auto all_bps = runtime->Debug()->AllBreakpoints();
-
-  auto editing_bp_id = UseState<std::uint64_t>(0);
-  auto cond_val = UseState(TextEditingValue{});
-  auto hit_val = UseState(TextEditingValue{});
-  auto log_val = UseState(TextEditingValue{});
-
-  const auto edit_icon = ResolveIdeIcon("pencil", 12.0F);
-  const auto trash_icon = ResolveIdeIcon("trash", 12.0F);
-  const auto check_icon = ResolveIdeIcon("check", 12.0F);
-  const auto close_icon = ResolveIdeIcon("close", 12.0F);
-
-  bool any_enabled = false;
-  for (const auto& bp : all_bps) {
-    if (bp.enabled) {
-      any_enabled = true;
-      break;
-    }
-  }
-
-  View header_actions = Row {
-    !all_bps.empty() && check_icon
-        ? View(IconButton(*check_icon, any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints")
-                   .With(Tooltip(any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints"))
-                   .OnClick([runtime, any_enabled] { runtime->Debug()->SetAllBreakpointsEnabled(!any_enabled); }))
-        : View{},
-    !all_bps.empty() && trash_icon
-        ? View(IconButton(*trash_icon, "Remove All Breakpoints")
-                   .With(Tooltip("Remove All Breakpoints"))
-                   .OnClick([runtime] { runtime->Debug()->ClearAllBreakpoints(); }))
-        : View{},
-  }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
-
-  std::vector<View> rows;
-  if (all_bps.empty()) {
-    rows.push_back(
-        Text("Click an editor gutter or press F9 to add a breakpoint.")
-            .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
-            .With(Padding(EdgeInsets::All(10.0F)))
-    );
-  } else {
-    const std::uint64_t edit_id = editing_bp_id;
-    for (const auto& bp : all_bps) {
-      const std::uint64_t id = bp.id;
-      const std::string fname = FileNameFromUri(bp.uri);
-      const std::uint32_t disp_line = (bp.verified && bp.verified_line) ? *bp.verified_line : bp.line;
-      std::string subtitle;
-      if (!bp.log_message.empty()) {
-        subtitle = "log: " + bp.log_message;
-      } else if (!bp.condition.empty()) {
-        subtitle = "if " + bp.condition;
-      } else if (!bp.hit_condition.empty()) {
-        subtitle = "hit " + bp.hit_condition;
-      }
-
-      const Color dot_color = !bp.enabled
-                                  ? pal.muted_text
-                                  : (!bp.log_message.empty() ? Color::Rgb(147, 51, 234) : Color::Rgb(229, 57, 53));
-
-      rows.push_back(
-          Row {
-            Checkbox(bp.enabled)
-                .OnChanged([runtime, id](bool checked) { (void)runtime->Debug()->SetBreakpointEnabled(id, checked); }),
-            Column {}.With(Frame{.width = 7.0F, .height = 7.0F}, Background{dot_color}, CornerRadius(3.5F)),
-            Row {
-              Text(fname + ":" + std::to_string(disp_line + 1U))
-                  .Style(TextStyle{.font = Font::Monospace(11.5F),
-                                   .foreground = bp.enabled ? theme.colors.on_surface : pal.muted_text})
-                  .LineLimit(1),
-              !subtitle.empty()
-                  ? View(Text(subtitle)
-                             .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.primary})
-                             .LineLimit(1)
-                             .Overflow(TextOverflow::Ellipsis))
-                  : View{},
-            }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Grow(), PointerCursor(PointerCursorKind::Hand))
-                .OnClick([runtime, tasks, uri = bp.uri, disp_line] {
-                  tasks.Launch([runtime, uri, disp_line]() -> Task<void> {
-                    (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{disp_line, 0});
-                  });
-                }),
-            edit_icon
-                ? View(IconButton(*edit_icon, "Edit Condition / Logpoint")
-                           .With(Tooltip("Edit Condition / Logpoint"))
-                           .OnClick([editing_bp_id, cond_val, hit_val, log_val, bp] {
-                             editing_bp_id = bp.id;
-                             cond_val = TextEditingValue{.text = bp.condition};
-                             hit_val = TextEditingValue{.text = bp.hit_condition};
-                             log_val = TextEditingValue{.text = bp.log_message};
-                           }))
-                : View{},
-            close_icon
-                ? View(IconButton(*close_icon, "Remove Breakpoint")
-                           .With(Tooltip("Remove Breakpoint"))
-                           .OnClick([runtime, editing_bp_id, id] {
-                             if (static_cast<std::uint64_t>(editing_bp_id) == id) {
-                               editing_bp_id = std::uint64_t{0};
-                             }
-                             (void)runtime->Debug()->RemoveBreakpoint(id);
-                           }))
-                : View{},
-          }.With(
-              Frame{.height = 26.0F},
-              Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-              Spacing(6.0F),
-              CrossAlign(CrossAxisAlignment::Center)
-          ).Key("debug-bp-row-" + std::to_string(id))
-      );
-
-      if (edit_id == id) {
-        rows.push_back(
-            Column {
-              TextField(cond_val)
-                  .Placeholder("Condition (e.g. count > 10)")
-                  .OnChanged([cond_val](const TextEditingValue& v) { cond_val = v; })
-                  .With(Frame{.height = 24.0F}),
-              TextField(hit_val)
-                  .Placeholder("Hit count (e.g. 5)")
-                  .OnChanged([hit_val](const TextEditingValue& v) { hit_val = v; })
-                  .With(Frame{.height = 24.0F}),
-              TextField(log_val)
-                  .Placeholder("Logpoint message (optional)")
-                  .OnChanged([log_val](const TextEditingValue& v) { log_val = v; })
-                  .With(Frame{.height = 24.0F}),
-              Row {
-                Spacer().With(Grow()),
-                Button("Cancel").OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
-                Button("Apply").OnClick([runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
-                  (void)runtime->Debug()->SetBreakpointCondition(id, cond_val->text, hit_val->text, log_val->text);
-                  editing_bp_id = std::uint64_t{0};
-                }),
-              }.With(Spacing(6.0F)),
-            }.With(
-                Padding(EdgeInsets::Symmetric(10.0F, 6.0F)),
-                Spacing(4.0F),
-                CrossAlign(CrossAxisAlignment::Stretch),
-                Background{pal.chrome_bg}
-            ).Key("debug-bp-editor-" + std::to_string(id))
-        );
-      }
-    }
-  }
-
-  return Column {
-    SectionHeaderBar("BREAKPOINTS (" + std::to_string(all_bps.size()) + ")", std::move(header_actions)),
-    Divider(),
-    ScrollView(Column(std::move(rows)).With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch))).With(Grow()),
+    ScrollView(Column(std::move(rows))
+                   .With(Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
+                         Spacing(1.0F),
+                         CrossAlign(CrossAxisAlignment::Stretch)))
+        .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
 View VariableTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<VariableTreeNode>& node) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
 
@@ -549,19 +637,28 @@ View VariableTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<
         entries.push_back(MakeIdeMenuItem("copy", "Copy Value", [runtime, clipboard, val = node->value] {
           CopyTextWithFeedback(runtime, clipboard, val, "variable value");
         }));
-        entries.push_back(MakeIdeMenuItem("plus", "Add to Watch", [runtime, expr = node->evaluate_name] {
-          (void)runtime->Debug()->AddWatch(expr);
-          runtime->Workbench()->SetStatusMessage("Added '" + expr + "' to Watch", false);
-        }));
+        if (!node->evaluate_name.empty()) {
+          entries.push_back(MakeIdeMenuItem("copy", "Copy Expression",
+                                            [runtime, clipboard, expr = node->evaluate_name] {
+                                              CopyTextWithFeedback(runtime, clipboard, expr, "expression");
+                                            }));
+          entries.push_back(MakeIdeMenuItem("plus", "Add to Watch", [runtime, expr = node->evaluate_name] {
+            (void)runtime->Debug()->AddWatch(expr);
+            runtime->Workbench()->SetStatusMessage("Added '" + expr + "' to Watch", false);
+          }));
+        }
         menu.ShowAt(pt, std::move(entries));
       });
 }
 
 [[huxerui::composable]]
-View VariablesAndWatchColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
+  const auto clipboard = TryUseClipboard();
+  const auto menu = UseMenu();
 
   auto ui_state = UseState<std::shared_ptr<VariablesTreeController>>(nullptr);
   if (!ui_state.Get()) {
@@ -571,18 +668,147 @@ View VariablesAndWatchColumn(std::shared_ptr<IdeRuntime> runtime, const DebugSer
   auto tree_rev = UseState<std::uint64_t>(0);
   (void)static_cast<std::uint64_t>(tree_rev);
 
+  auto adding_watch = UseState(false);
   auto watch_input = UseState(TextEditingValue{});
-  const auto plus_icon = ResolveIdeIcon("plus", 12.5F);
+  const auto plus_icon = ResolveIdeIcon("plus", 12.0F);
   const auto close_icon = ResolveIdeIcon("close", 12.0F);
 
-  auto roots = BuildVariablesRoots(snap);
+  auto submit_watch = [runtime, watch_input, adding_watch] {
+    const std::string expr = watch_input->text;
+    if (!expr.empty()) {
+      (void)runtime->Debug()->AddWatch(expr);
+      watch_input = TextEditingValue{};
+      adding_watch = false;
+    }
+  };
 
+  View header_actions = Row {
+    plus_icon
+        ? View(Row {
+                 Image(*plus_icon).Tint(pal.muted_text).With(Frame{.width = 11.5F, .height = 11.5F}),
+                 Text("Watch")
+                     .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::Medium),
+                                      .foreground = pal.muted_text})
+                     .LineLimit(1),
+               }.With(
+                   Frame{.height = 20.0F},
+                   Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+                   Spacing(3.0F),
+                   CrossAlign(CrossAxisAlignment::Center),
+                   Background{static_cast<bool>(adding_watch) ? pal.active_bg : Color::Transparent()},
+                   CornerRadius(4.0F),
+                   PointerCursor(PointerCursorKind::Hand),
+                   Tooltip("Add Watch Expression")
+               )
+                   .OnClick([adding_watch] { adding_watch = !static_cast<bool>(adding_watch); })
+                   .Key("debug-watch-add-btn"))
+        : View{},
+  }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+
+  View watch_composer;
+  if (static_cast<bool>(adding_watch)) {
+    watch_composer = Column {
+      Row {
+        TextField(watch_input)
+            .Placeholder("Watch expression (Enter to add)...")
+            .OnChanged([watch_input](const TextEditingValue& v) { watch_input = v; })
+            .OnSubmitted(submit_watch)
+            .With(Grow()),
+        plus_icon
+            ? View(IconButton(*plus_icon, "Add Watch")
+                       .With(Tooltip("Add Watch"))
+                       .OnClick(submit_watch))
+            : View{},
+        close_icon
+            ? View(IconButton(*close_icon, "Cancel")
+                       .With(Tooltip("Close"))
+                       .OnClick([adding_watch, watch_input] {
+                         adding_watch = false;
+                         watch_input = TextEditingValue{};
+                       }))
+            : View{},
+      }.With(Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
+             Spacing(4.0F),
+             CrossAlign(CrossAxisAlignment::Center),
+             Background{pal.chrome_bg}),
+      Divider(),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  View watches_block;
+  if (!snap.watches.empty()) {
+    std::vector<View> watch_rows;
+    watch_rows.reserve(snap.watches.size());
+    for (const auto& w : snap.watches) {
+      const std::uint64_t wid = w.id;
+      const bool has_err = !w.error.empty();
+      const std::string rhs =
+          w.evaluating ? "..." : (has_err ? w.error : (w.value.empty() ? "<not available>" : w.value));
+      watch_rows.push_back(
+          Row {
+            Text("watch")
+                .Style(TextStyle{.font = Font::System(9.5F).WithWeight(FontWeight::SemiBold),
+                                 .foreground = theme.colors.primary})
+                .With(Padding(EdgeInsets::Symmetric(4.5F, 1.0F)),
+                      Background{WithAlpha(theme.colors.primary, theme.brightness == ThemeBrightness::Dark ? 0.18F : 0.10F)},
+                      CornerRadius(3.5F)),
+            Text(w.expression)
+                .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::Medium),
+                                 .foreground = theme.colors.primary})
+                .LineLimit(1),
+            Text("=").Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text}),
+            Text(rhs)
+                .Style(TextStyle{.font = Font::Monospace(11.5F),
+                                 .foreground = has_err ? pal.git_deleted : theme.colors.on_surface})
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
+                .With(Grow()),
+            !w.type.empty()
+                ? View(Text(w.type)
+                           .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                           .LineLimit(1))
+                : View{},
+            close_icon
+                ? View(IconButton(*close_icon, "Remove Watch")
+                           .With(Tooltip("Remove Watch"))
+                           .OnClick([runtime, wid] { (void)runtime->Debug()->RemoveWatch(wid); }))
+                : View{},
+          }.With(
+              Frame{.height = 24.0F},
+              Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+              Spacing(6.0F),
+              CrossAlign(CrossAxisAlignment::Center)
+          )
+              .Key("debug-watch-" + std::to_string(wid))
+              .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, wid, rhs](Point pt) {
+                std::vector<MenuEntry> entries;
+                entries.push_back(MakeIdeMenuItem("copy", "Copy Value", [runtime, clipboard, rhs] {
+                  CopyTextWithFeedback(runtime, clipboard, rhs, "watch value");
+                }));
+                entries.push_back(MakeIdeMenuItem("trash", "Remove Watch", [runtime, wid] {
+                  (void)runtime->Debug()->RemoveWatch(wid);
+                }));
+                menu.ShowAt(pt, std::move(entries));
+              })
+      );
+    }
+    watches_block = Column {
+      ScrollView(Column(std::move(watch_rows))
+                     .With(Padding(EdgeInsets::Symmetric(0.0F, 3.0F)),
+                           Spacing(1.0F),
+                           CrossAlign(CrossAxisAlignment::Stretch)))
+          .With(Frame{.max_height = 84.0F}),
+      Divider(),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  auto roots = BuildVariablesRoots(snap);
   View vars_body;
   if (roots.empty()) {
     vars_body = Column {
       Spacer(),
       Text(snap.status == DebugSessionStatus::Paused ? "No variables in current scope."
-                                                   : "Variables appear here when paused.")
+                                                     : "Variables appear here when paused.")
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text}),
       Spacer(),
@@ -655,79 +881,297 @@ View VariablesAndWatchColumn(std::shared_ptr<IdeRuntime> runtime, const DebugSer
                     .Key("debug-variables-tree");
   }
 
-  auto submit_watch = [runtime, watch_input] {
-    const std::string expr = watch_input->text;
-    if (!expr.empty()) {
-      (void)runtime->Debug()->AddWatch(expr);
-      watch_input = TextEditingValue{};
-    }
-  };
-
-  std::vector<View> watch_rows;
-  for (const auto& w : snap.watches) {
-    const std::uint64_t wid = w.id;
-    const bool has_err = !w.error.empty();
-    const std::string rhs = w.evaluating ? "..." : (has_err ? w.error : (w.value.empty() ? "<not available>" : w.value));
-    watch_rows.push_back(
-        Row {
-          Text(w.expression)
-              .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::Medium),
-                               .foreground = theme.colors.primary})
-              .LineLimit(1),
-          Text("=").Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text}),
-          Text(rhs)
-              .Style(TextStyle{.font = Font::Monospace(11.5F),
-                               .foreground = has_err ? pal.git_deleted : theme.colors.on_surface})
-              .LineLimit(1)
-              .Overflow(TextOverflow::Ellipsis)
-              .With(Grow()),
-          close_icon
-              ? View(IconButton(*close_icon, "Remove Watch")
-                         .With(Tooltip("Remove Watch"))
-                         .OnClick([runtime, wid] { (void)runtime->Debug()->RemoveWatch(wid); }))
-              : View{},
-        }.With(
-            Frame{.height = 24.0F},
-            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-            Spacing(5.0F),
-            CrossAlign(CrossAxisAlignment::Center)
-        ).Key("debug-watch-" + std::to_string(wid))
-    );
-  }
-
-  View watch_section = Column {
-    SectionHeaderBar("WATCH (" + std::to_string(snap.watches.size()) + ")"),
-    Divider(),
-    Row {
-      TextField(watch_input)
-          .Placeholder("Add watch expression...")
-          .OnChanged([watch_input](const TextEditingValue& v) { watch_input = v; })
-          .OnSubmitted(submit_watch)
-          .With(Frame{.height = 24.0F}, Grow()),
-      plus_icon
-          ? View(IconButton(*plus_icon, "Add Watch")
-                     .With(Tooltip("Add Watch"))
-                     .OnClick(submit_watch)
-                     .Key("debug-watch-add-btn"))
-          : View{},
-    }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)), Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
-    ScrollView(Column(std::move(watch_rows)).With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Frame{.min_height = 44.0F, .max_height = 110.0F}),
-  }.With(CrossAlign(CrossAxisAlignment::Stretch));
-
   return Column {
-    SectionHeaderBar("VARIABLES"),
+    DebugSubheaderBar("Variables", std::nullopt, std::move(header_actions)),
     Divider(),
+    std::move(watch_composer),
+    std::move(watches_block),
     std::move(vars_body),
-    Divider(),
-    std::move(watch_section),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
-View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+View BreakpointRowView(
+    std::shared_ptr<IdeRuntime> runtime,
+    DebugBreakpoint bp,
+    bool is_session_active,
+    std::function<void()> on_edit,
+    std::function<void()> on_remove
+) {
+  const auto hovered = UseState(false);
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto tasks = UseTaskScope();
+
+  const auto edit_icon = ResolveIdeIcon("pencil", 12.0F);
+  const auto close_icon = ResolveIdeIcon("close", 12.0F);
+
+  const std::uint64_t id = bp.id;
+  const std::string fname = FileNameFromUri(bp.uri);
+  const std::string parent_hint = ParentFolderHintFromUri(bp.uri);
+  const std::uint32_t disp_line = (bp.verified && bp.verified_line) ? *bp.verified_line : bp.line;
+  const bool is_logpoint = !bp.log_message.empty();
+
+  std::string condition_badge;
+  if (is_logpoint) {
+    condition_badge = "log: " + bp.log_message;
+  } else if (!bp.condition.empty()) {
+    condition_badge = "if " + bp.condition;
+  } else if (!bp.hit_condition.empty()) {
+    condition_badge = "hit " + bp.hit_condition;
+  }
+
+  const Color accent = is_logpoint ? Color::Rgb(147, 51, 234) : Color::Rgb(229, 57, 53);
+  const bool hollow = !bp.enabled || (is_session_active && !bp.verified);
+  const Color marker_fill = hollow ? Color::Transparent() : accent;
+  const Color marker_border = !bp.enabled ? pal.muted_text : accent;
+
+  return Row {
+    // Compact toggleable breakpoint marker (replaces oversized Checkbox + redundant dot).
+    Row {
+      Column {}.With(
+          Frame{.width = 10.0F, .height = 10.0F},
+          Background{marker_fill},
+          Border(marker_border, hollow ? 1.5F : 0.0F),
+          CornerRadius(is_logpoint ? 2.0F : 5.0F)
+      ),
+    }.With(
+        Frame{.width = 22.0F, .height = 22.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(4.0F),
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(bp.enabled ? "Disable Breakpoint" : "Enable Breakpoint")
+    ).OnClick([runtime, id, enabled = bp.enabled] {
+      (void)runtime->Debug()->SetBreakpointEnabled(id, !enabled);
+    }),
+    Row {
+      Text(fname + ":" + std::to_string(disp_line + 1U))
+          .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::Medium),
+                           .foreground = bp.enabled ? theme.colors.on_surface : pal.muted_text})
+          .LineLimit(1),
+      !parent_hint.empty()
+          ? View(Text(parent_hint)
+                     .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+                     .LineLimit(1))
+          : View{},
+      !condition_badge.empty()
+          ? View(Text(condition_badge)
+                     .Style(TextStyle{.font = Font::Monospace(10.5F),
+                                      .foreground = is_logpoint ? accent : theme.colors.primary})
+                     .LineLimit(1)
+                     .Overflow(TextOverflow::Ellipsis)
+                     .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+                           Background{WithAlpha(is_logpoint ? accent : theme.colors.primary, dark ? 0.16F : 0.10F)},
+                           CornerRadius(4.0F)))
+          : View{},
+      (is_session_active && bp.enabled && !bp.verified && !bp.message.empty())
+          ? View(Text(bp.message)
+                     .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text})
+                     .LineLimit(1)
+                     .Overflow(TextOverflow::Ellipsis))
+          : View{},
+      Spacer().With(Grow()),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center), Grow(), PointerCursor(PointerCursorKind::Hand))
+        .OnClick([runtime, tasks, uri = bp.uri, disp_line] {
+          tasks.Launch([runtime, uri, disp_line]() -> Task<void> {
+            (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{disp_line, 0});
+          });
+        }),
+    edit_icon
+        ? View(IconButton(*edit_icon, "Edit Condition / Logpoint")
+                   .With(Tooltip("Edit Condition / Logpoint"))
+                   .OnClick(std::move(on_edit)))
+        : View{},
+    close_icon
+        ? View(IconButton(*close_icon, "Remove Breakpoint")
+                   .With(Tooltip("Remove Breakpoint"))
+                   .OnClick(std::move(on_remove)))
+        : View{},
+  }.With(
+      Frame{.height = 28.0F},
+      Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+      Spacing(6.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
+      CornerRadius(4.0F)
+  )
+      .Key("debug-bp-row-" + std::to_string(id))
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+  (void)snap.breakpoints_revision;
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto all_bps = runtime->Debug()->AllBreakpoints();
+  const bool session_active = (snap.status == DebugSessionStatus::Running || snap.status == DebugSessionStatus::Paused);
+
+  auto editing_bp_id = UseState<std::uint64_t>(0);
+  auto cond_val = UseState(TextEditingValue{});
+  auto hit_val = UseState(TextEditingValue{});
+  auto log_val = UseState(TextEditingValue{});
+
+  std::vector<View> rows;
+  if (all_bps.empty()) {
+    rows.push_back(
+        Column {
+          Spacer(),
+          Text("Click an editor gutter or press F9 to add a breakpoint.")
+              .Align(TextAlign::Center)
+              .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text}),
+          Spacer(),
+        }.With(Grow(), Padding(16.0F), CrossAlign(CrossAxisAlignment::Center))
+    );
+  } else {
+    const std::uint64_t edit_id = editing_bp_id;
+    for (const auto& bp : all_bps) {
+      const std::uint64_t id = bp.id;
+      rows.push_back(BreakpointRowView(
+          runtime,
+          bp,
+          session_active,
+          [editing_bp_id, cond_val, hit_val, log_val, bp] {
+            editing_bp_id = bp.id;
+            cond_val = TextEditingValue{.text = bp.condition};
+            hit_val = TextEditingValue{.text = bp.hit_condition};
+            log_val = TextEditingValue{.text = bp.log_message};
+          },
+          [runtime, editing_bp_id, id] {
+            if (static_cast<std::uint64_t>(editing_bp_id) == id) {
+              editing_bp_id = std::uint64_t{0};
+            }
+            (void)runtime->Debug()->RemoveBreakpoint(id);
+          }
+      ));
+
+      if (edit_id == id) {
+        rows.push_back(
+            Column {
+              Row {
+                TextField(cond_val)
+                    .Placeholder("Condition (e.g. count > 10)")
+                    .OnChanged([cond_val](const TextEditingValue& v) { cond_val = v; })
+                    .With(Grow()),
+                TextField(hit_val)
+                    .Placeholder("Hit count (e.g. 5)")
+                    .OnChanged([hit_val](const TextEditingValue& v) { hit_val = v; })
+                    .With(Frame{.width = 140.0F}),
+                TextField(log_val)
+                    .Placeholder("Logpoint message (optional)")
+                    .OnChanged([log_val](const TextEditingValue& v) { log_val = v; })
+                    .With(Grow()),
+                Button("Cancel").OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
+                Button("Apply").OnClick([runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
+                  (void)runtime->Debug()->SetBreakpointCondition(id, cond_val->text, hit_val->text, log_val->text);
+                  editing_bp_id = std::uint64_t{0};
+                }),
+              }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+            }.With(
+                Padding(EdgeInsets::Symmetric(12.0F, 8.0F)),
+                CrossAlign(CrossAxisAlignment::Stretch),
+                Background{pal.chrome_bg},
+                CornerRadius(6.0F)
+            ).Key("debug-bp-editor-" + std::to_string(id))
+        );
+      }
+    }
+  }
+
+  return ScrollView(Column(std::move(rows))
+                        .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
+                              Spacing(2.0F),
+                              CrossAlign(CrossAxisAlignment::Stretch)))
+      .With(Grow());
+}
+
+[[huxerui::composable]]
+View DebugConsoleRowView(
+    std::shared_ptr<IdeRuntime> runtime,
+    DebugConsoleEntry entry
+) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto tasks = UseTaskScope();
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
+
+  Color fg = theme.colors.on_surface;
+  FontWeight wt = FontWeight::Regular;
+  switch (entry.category) {
+    case DebugConsoleCategory::Console:
+      fg = pal.muted_text;
+      break;
+    case DebugConsoleCategory::Stdout:
+      fg = theme.colors.on_surface;
+      break;
+    case DebugConsoleCategory::Stderr:
+    case DebugConsoleCategory::Error:
+      fg = pal.git_deleted;
+      break;
+    case DebugConsoleCategory::Input:
+      fg = theme.colors.primary;
+      wt = FontWeight::SemiBold;
+      break;
+    case DebugConsoleCategory::Result:
+      fg = pal.git_added;
+      break;
+  }
+
+  const bool has_loc = !entry.source_uri.empty();
+  View row = Row {
+    Text(entry.text)
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(wt), .foreground = fg})
+        .With(Grow()),
+    has_loc
+        ? View(Text(FileNameFromUri(entry.source_uri) + ":" + std::to_string(entry.line + 1U))
+                   .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+                         Background{pal.hover_bg},
+                         CornerRadius(4.0F)))
+        : View{},
+  }.With(
+      Padding(EdgeInsets::Symmetric(10.0F, 2.5F)),
+      Spacing(8.0F),
+      CrossAlign(CrossAxisAlignment::Start)
+  ).Key("dbg-con-" + std::to_string(entry.id))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, text = entry.text](Point pt) {
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem("copy", "Copy Line", [runtime, clipboard, text] {
+          CopyTextWithFeedback(runtime, clipboard, text, "console line");
+        }));
+        menu.ShowAt(pt, std::move(entries));
+      });
+
+  if (has_loc) {
+    row = std::move(row)
+              .With(PointerCursor(PointerCursorKind::Hand))
+              .OnClick([runtime, tasks, uri = entry.source_uri, line = entry.line] {
+                tasks.Launch([runtime, uri, line]() -> Task<void> {
+                  (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{line, 0});
+                });
+              });
+  }
+  return row;
+}
+
+[[huxerui::composable]]
+View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
 
   auto input_val = UseState(TextEditingValue{});
@@ -749,7 +1193,6 @@ View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceS
       entry_count
   );
 
-  const auto clear_icon = ResolveIdeIcon("eraser", 12.5F);
   const bool can_eval = (snap.status == DebugSessionStatus::Paused || snap.status == DebugSessionStatus::Running);
 
   auto submit_repl = [runtime, tasks, input_val, hist] {
@@ -776,81 +1219,22 @@ View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceS
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text}),
       Spacer(),
-    }.With(Grow(), Padding(10.0F), CrossAlign(CrossAxisAlignment::Center));
+    }.With(Grow(), Padding(16.0F), CrossAlign(CrossAxisAlignment::Center));
   } else {
     auto entries_copy = snap.console_entries;
     log_view = VirtualList(
                    entries_copy.size(),
-                   [runtime, tasks, pal, theme, entries_copy](std::size_t idx) -> View {
-                     const auto& entry = entries_copy[idx];
-                     Color fg = theme.colors.on_surface;
-                     FontWeight wt = FontWeight::Regular;
-                     switch (entry.category) {
-                       case DebugConsoleCategory::Console:
-                         fg = pal.muted_text;
-                         break;
-                       case DebugConsoleCategory::Stdout:
-                         fg = theme.colors.on_surface;
-                         break;
-                       case DebugConsoleCategory::Stderr:
-                       case DebugConsoleCategory::Error:
-                         fg = pal.git_deleted;
-                         break;
-                       case DebugConsoleCategory::Input:
-                         fg = theme.colors.primary;
-                         wt = FontWeight::SemiBold;
-                         break;
-                       case DebugConsoleCategory::Result:
-                         fg = pal.git_added;
-                         break;
-                     }
-                     const bool has_loc = !entry.source_uri.empty();
-                     View row = Row {
-                       Text(entry.text)
-                           .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(wt), .foreground = fg})
-                           .LineLimit(1)
-                           .Overflow(TextOverflow::Ellipsis)
-                           .With(Grow()),
-                       has_loc
-                           ? View(Text(FileNameFromUri(entry.source_uri) + ":" + std::to_string(entry.line + 1U))
-                                      .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
-                                      .LineLimit(1))
-                           : View{},
-                     }.With(
-                         Frame{.height = 20.0F},
-                         Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-                         Spacing(6.0F),
-                         CrossAlign(CrossAxisAlignment::Center)
-                     ).Key("dbg-con-" + std::to_string(entry.id));
-
-                     if (has_loc) {
-                       row = std::move(row)
-                                 .With(PointerCursor(PointerCursorKind::Hand))
-                                 .OnClick([runtime, tasks, uri = entry.source_uri, line = entry.line] {
-                                   tasks.Launch([runtime, uri, line]() -> Task<void> {
-                                     (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{line, 0});
-                                   });
-                                 });
-                     }
-                     return row;
+                   [runtime, entries_copy](std::size_t idx) -> View {
+                     return DebugConsoleRowView(runtime, entries_copy[idx]);
                    }
                )
                    .Controller(scroll_ctrl)
-                   .EstimatedItemExtent(20.0F)
-                   .With(Grow())
+                   .EstimatedItemExtent(22.0F)
+                   .With(Grow(), Padding(EdgeInsets::Symmetric(0.0F, 4.0F)))
                    .Key("debug-console-list");
   }
 
   return Column {
-    SectionHeaderBar(
-        "DEBUG CONSOLE",
-        clear_icon ? View(IconButton(*clear_icon, "Clear Console")
-                              .With(Tooltip("Clear Debug Console"))
-                              .OnClick([runtime] { runtime->Debug()->ClearConsole(); })
-                              .Key("debug-console-clear"))
-                   : View{}
-    ),
-    Divider(),
     std::move(log_view),
     Divider(),
     Row {
@@ -861,7 +1245,7 @@ View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceS
           .Placeholder(can_eval ? "Evaluate expression (Enter)..." : "Start debugging to evaluate expressions")
           .OnChanged([input_val](const TextEditingValue& v) { input_val = v; })
           .OnSubmitted(submit_repl)
-          .With(Frame{.height = 24.0F}, Grow())
+          .With(Grow())
           .On<ViewEvents::KeyIntercept>([input_val, hist](const KeyEvent& ev) {
             if (ev.type != KeyEventType::Down || hist->entries.empty()) {
               return false;
@@ -888,9 +1272,8 @@ View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceS
             return false;
           }),
     }.With(
-        Frame{.height = 30.0F},
-        Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-        Spacing(6.0F),
+        Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
+        Spacing(8.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.chrome_bg}
     ),
@@ -901,79 +1284,144 @@ View DebugConsoleColumn(std::shared_ptr<IdeRuntime> runtime, const DebugServiceS
 
 [[huxerui::composable]]
 View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
-  const auto pal = UseIdePalette(theme);
+  const auto pal = ResolveIdePalette(wb_style, theme);
   const DebugServiceSnapshot snap = runtime->Debug()->ObservableSnapshot();
   const auto vp = UseViewportClass();
   const PanelZone zone = runtime->Workbench()->EffectiveZone("ide.debug");
   const bool narrow_layout = (vp == ViewportClass::Compact || zone == PanelZone::Left || zone == PanelZone::Right);
 
+  auto desktop_tab = UseState<std::size_t>(static_cast<std::size_t>(DebugPanelTab::Debugger));
   auto narrow_tab = UseState<std::size_t>(0);
+  auto seen_console_count = UseState<std::size_t>(0);
+  auto prev_status = UseState(DebugSessionStatus::Idle);
+
+  const std::size_t bp_count = runtime->Debug()->AllBreakpoints().size();
+  const std::size_t console_count = snap.console_entries.size();
+  const std::size_t cur_desktop_tab = desktop_tab;
+  const std::size_t cur_narrow_tab = narrow_tab;
+  const bool viewing_console =
+      (!narrow_layout && cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Console)) ||
+      (narrow_layout && cur_narrow_tab == 3);
+
+  Lifecycle(
+      [seen_console_count, viewing_console, console_count] {
+        const std::size_t seen = seen_console_count;
+        if (viewing_console || console_count < seen) {
+          if (seen != console_count) {
+            seen_console_count = console_count;
+          }
+        }
+      },
+      viewing_console,
+      console_count
+  );
+
+  // Automatically bring the Debugger (Frames + Variables) tab forward on transition into Paused.
+  Lifecycle(
+      [prev_status, desktop_tab, narrow_tab, status = snap.status] {
+        const DebugSessionStatus was = prev_status;
+        if (was != status) {
+          prev_status = status;
+          if (status == DebugSessionStatus::Paused && was != DebugSessionStatus::Paused) {
+            desktop_tab = static_cast<std::size_t>(DebugPanelTab::Debugger);
+            narrow_tab = 0;
+          }
+        }
+      },
+      snap.status
+  );
+
+  const bool has_unread_console = !viewing_console && (console_count > static_cast<std::size_t>(seen_console_count));
 
   View content;
   if (narrow_layout) {
     const std::size_t tab = narrow_tab;
-    auto seg_btn = [&](std::size_t idx, const char* label) -> View {
-      const bool active = (tab == idx);
-      return Row {
-        Text(label)
-            .Style(TextStyle{
-                .font = Font::System(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
-                .foreground = active ? theme.colors.primary : theme.colors.on_surface_variant,
-            })
-            .LineLimit(1),
-      }.With(
-          Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
-          Background{active ? pal.active_bg : Color::Transparent()},
-          CornerRadius(4.0F),
-          PointerCursor(PointerCursorKind::Hand)
-      ).OnClick([narrow_tab, idx] { narrow_tab = idx; });
-    };
+    std::vector<View> seg_items;
+    seg_items.push_back(DebugTabPill(
+        "Variables", std::nullopt, false, tab == 0, [narrow_tab] { narrow_tab = 0; }, "debug-narrow-vars"));
+    seg_items.push_back(DebugTabPill(
+        "Frames",
+        snap.frames.empty() ? std::nullopt : std::optional<std::size_t>(snap.frames.size()),
+        false,
+        tab == 1,
+        [narrow_tab] { narrow_tab = 1; },
+        "debug-narrow-frames"
+    ));
+    seg_items.push_back(DebugTabPill(
+        "Console",
+        console_count > 0 ? std::optional<std::size_t>(console_count) : std::nullopt,
+        has_unread_console && tab != 3,
+        tab == 3,
+        [narrow_tab, seen_console_count, console_count] {
+          narrow_tab = 3;
+          seen_console_count = console_count;
+        },
+        "debug-narrow-console"
+    ));
+    seg_items.push_back(DebugTabPill(
+        "Breakpoints",
+        bp_count > 0 ? std::optional<std::size_t>(bp_count) : std::nullopt,
+        false,
+        tab == 2,
+        [narrow_tab] { narrow_tab = 2; },
+        "debug-narrow-bps"
+    ));
 
     View body_view;
     if (tab == 0) {
-      body_view = VariablesAndWatchColumn(runtime, snap);
+      body_view = VariablesPane(runtime, snap);
     } else if (tab == 1) {
-      body_view = CallStackColumn(runtime, snap);
+      body_view = CallStackPane(runtime, snap);
     } else if (tab == 2) {
-      body_view = BreakpointsColumn(runtime, snap);
+      body_view = BreakpointsPane(runtime, snap);
     } else {
-      body_view = DebugConsoleColumn(runtime, snap);
+      body_view = DebugConsolePane(runtime, snap);
     }
 
     content = Column {
       Row {
-        seg_btn(0, "Variables"),
-        seg_btn(1, "Stack"),
-        seg_btn(2, "Breakpoints"),
-        seg_btn(3, "Console"),
+        DebugSegmentedTrack(std::move(seg_items), wb_style, theme),
+        Spacer().With(Grow()),
       }.With(
-          Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-          Spacing(4.0F),
+          Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
           Background{pal.chrome_bg}
       ),
       Divider(),
       std::move(body_view),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   } else {
-    content = SplitLayout {
-      SplitLayout {
-        CallStackColumn(runtime, snap).With(Grow(0.55F)),
-        BreakpointsColumn(runtime, snap).With(Grow(0.45F)),
+    if (cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Debugger)) {
+      content = SplitLayout {
+        CallStackPane(runtime, snap).With(Grow(0.34F)),
+        VariablesPane(runtime, snap).With(Grow(0.66F)),
       }
-          .Orientation(Axis::Vertical)
+          .Orientation(Axis::Horizontal)
           .ShowSeparators(true)
-          .With(Grow(0.28F)),
-      VariablesAndWatchColumn(runtime, snap).With(Grow(0.36F)),
-      DebugConsoleColumn(runtime, snap).With(Grow(0.36F)),
+          .With(Grow());
+    } else if (cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
+      content = DebugConsolePane(runtime, snap);
+    } else {
+      content = BreakpointsPane(runtime, snap);
     }
-        .Orientation(Axis::Horizontal)
-        .ShowSeparators(true)
-        .With(Grow());
   }
 
   return Column {
-    DebugSessionToolbar(runtime, snap),
+    DebugSessionToolbar(
+        runtime,
+        snap,
+        narrow_layout,
+        cur_desktop_tab,
+        bp_count,
+        has_unread_console,
+        [desktop_tab, seen_console_count, console_count](std::size_t next_tab) {
+          desktop_tab = next_tab;
+          if (next_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
+            seen_console_count = console_count;
+          }
+        }
+    ),
     Divider(),
     std::move(content),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg}).Key("ide-debug-panel");

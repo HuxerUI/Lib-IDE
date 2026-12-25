@@ -82,7 +82,7 @@ View SettingsToolbarButton(std::string label,
       Padding(EdgeInsets::Symmetric(is_m3 ? 12.0F : 10.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = border_c, .width = (is_m3 && active) ? 0.0F : 1.0F},
+      Border(border_c, (is_m3 && active) ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand)
   );
@@ -120,7 +120,7 @@ View SettingsToolbarIconButton(VectorAsset icon,
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = pal.strong_border, .width = 1.0F},
+      Border(pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F)),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(std::move(tooltip))
@@ -244,7 +244,7 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
           Spacing(2.0F),
           CrossAlign(CrossAxisAlignment::Center),
           Background{pal.input_bg},
-          Border{.color = is_m3 ? pal.strong_border : pal.hairline, .width = 1.0F},
+          Border(is_m3 ? pal.strong_border : pal.hairline, 1.0F),
           CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 6.0F))
       );
       break;
@@ -285,7 +285,7 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
             MainAlign(MainAxisAlignment::SpaceBetween),
             CrossAlign(CrossAxisAlignment::Center),
             Background{pal.input_bg},
-            Border{.color = pal.strong_border, .width = 1.0F},
+            Border(pal.strong_border, 1.0F),
             CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 5.0F)),
             PointerCursor(PointerCursorKind::Hand)
         ).OnClick([registry, id, options = desc.enum_options, cur_val, menu, enum_anchor] {

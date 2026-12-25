@@ -291,7 +291,7 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
       .normal = {
           .background = pal.hover_bg,
           .foreground = colors.on_surface,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
+          .border = Border(pal.strong_border, 1.0F),
           .corner_radii = CornerRadii{5.0F},
       },
       .disabled = {
@@ -341,13 +341,13 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
       .normal = {
           .background = Color::Transparent(),
           .foreground = colors.on_surface_variant,
-          .border = Border{.color = pal.hairline, .width = 1.0F},
+          .border = Border(pal.hairline, 1.0F),
           .corner_radii = CornerRadii{4.0F},
       },
       .selected = {
           .background = colors.primary_container,
           .foreground = colors.on_primary_container,
-          .border = Border{.color = WithAlpha(colors.primary, 0.65F), .width = 1.0F},
+          .border = Border(WithAlpha(colors.primary, 0.65F), 1.0F),
       },
       .label_style = TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium), colors.on_surface_variant},
       .padding = EdgeInsets::Symmetric(6.0F, 2.0F),
@@ -365,8 +365,8 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
       .selected_background = pal.active_bg,
       .label_style = TextStyle{Font::System(11.5F), colors.on_surface_variant},
       .selected_label = colors.on_surface,
-      .border = Border{.color = pal.hairline, .width = 1.0F},
-      .selected_border = Border{.color = WithAlpha(colors.primary, 0.45F), .width = 1.0F},
+      .border = Border(pal.hairline, 1.0F),
+      .selected_border = Border(WithAlpha(colors.primary, 0.45F), 1.0F),
       .padding = EdgeInsets::Symmetric(9.0F, 2.0F),
       .icon_size = 13.0F,
       .icon_spacing = 4.0F,
@@ -407,7 +407,7 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
   definition.Set(MenuStyle{
       .surface = {
           .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
+          .border = Border(pal.strong_border, 1.0F),
           .corner_radii = CornerRadii{8.0F},
           .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.56F : 0.16F), {0.0F, 6.0F}, 22.0F, 0.0F},
       },
@@ -450,7 +450,7 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
   definition.Set(TooltipStyle{
       .surface = {
           .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
+          .border = Border(pal.strong_border, 1.0F),
           .corner_radii = CornerRadii{5.0F},
           .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.45F : 0.14F), {0.0F, 3.0F}, 10.0F, 0.0F},
       },
@@ -465,7 +465,7 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
       .scrim = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.28F),
       .surface = {
           .background = pal.elevated_bg,
-          .border = Border{.color = pal.strong_border, .width = 1.0F},
+          .border = Border(pal.strong_border, 1.0F),
           .corner_radii = CornerRadii{10.0F},
           .shadow = Shadow{Color::Rgb(0, 0, 0, dark ? 0.60F : 0.22F), {0.0F, 12.0F}, 32.0F, 0.0F},
       },
@@ -475,7 +475,7 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
       .negative_action_style = TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_surface},
       .positive_action_background = colors.primary,
       .negative_action_background = pal.hover_bg,
-      .negative_action_border = Border{.color = pal.strong_border, .width = 1.0F},
+      .negative_action_border = Border(pal.strong_border, 1.0F),
       .content_padding = EdgeInsets::All(20.0F),
       .action_padding = EdgeInsets::Symmetric(14.0F, 6.0F),
       .content_spacing = 10.0F,

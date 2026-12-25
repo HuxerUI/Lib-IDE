@@ -12,6 +12,10 @@
 #include <huxerui/presentation.h>
 #include <huxerui/view.h>
 
+#if defined(HUXERUI_IDE_HAS_MARKDOWN)
+#include <huxerui/markdown.h>
+#endif
+
 namespace huxerui::ide::ui {
 
 // -- Panel Docking Host Helpers --------------------------------------------
@@ -87,6 +91,27 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);
 View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+
+#if defined(HUXERUI_IDE_HAS_MARKDOWN)
+/// Builds a theme-harmonized MarkdownStyle layered on MarkdownStyle::FromTheme / CompactFromTheme.
+markdown::MarkdownStyle BuildIdeMarkdownStyle(
+    const ThemeSpec& theme,
+    const IdeWorkbenchPalette& pal,
+    bool compact_hover = false
+);
+
+/// Builds MarkdownOptions with SweetLine syntax-highlighted code blocks, semantic admonitions,
+/// and (for full preview) copyable code fences and local image rendering.
+markdown::MarkdownOptions BuildIdeMarkdownOptions(
+    std::shared_ptr<IdeRuntime> runtime,
+    const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style,
+    const IdeWorkbenchPalette& pal,
+    bool compact_hover = false,
+    std::string base_uri = {},
+    std::string default_code_lang = {}
+);
+#endif
 
 // -- Searchable Scrollable Picker Popovers ---------------------------------
 

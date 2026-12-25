@@ -698,11 +698,42 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
   auto bps = runtime->Debug()->BreakpointsForUri(src_uri);
   EXPECT(bps.size() == 1 && bps[0].verified);
 
-  // Verify Workbench UI mounted the active debug session bar and rendered frame rows & variables tree.
-  ui.Pump();
-  EXPECT(ui.Find(testing::UiSelector::Key("editor-debug-session-bar")).Exists());
+  // Verify Workbench UI suppresses the redundant editor debug bar while the docked Debug panel
+  // is visible, and renders frame rows & variables tree with comfortable height.
+  ui.PumpAndSettle();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-debug-session-bar")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-tab-debugger")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-tab-console")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-tab-breakpoints")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("debug-variables-tree")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("debug-frame-101")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-variables-tree")).One().bounds.height >= 70.0F);
+
+  // Verify the fallback editor debug bar automatically appears when switching away from the Debug panel
+  // or hiding the bottom dock, then hides again once Debug is shown.
+  runtime->Workbench()->ShowPanel("ide.output", false);
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("editor-debug-session-bar")).Exists());
+  runtime->Workbench()->HideZone(PanelZone::Bottom);
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("editor-debug-session-bar")).Exists());
+  runtime->Workbench()->ShowPanel("ide.debug", false);
+  ui.PumpAndSettle();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-debug-session-bar")).Exists());
+
+  // Verify switching Debug panel sub-tabs between Console, Breakpoints, and Debugger.
+  ui.Find(testing::UiSelector::Key("debug-tab-console")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-console-list")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-console-list")).One().bounds.width >= 600.0F);
+
+  ui.Find(testing::UiSelector::Key("debug-tab-breakpoints")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-bp-row-" + std::to_string(bps.front().id))).Exists());
+
+  ui.Find(testing::UiSelector::Key("debug-tab-debugger")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(testing::UiSelector::Key("debug-variables-tree")).Exists());
 
   // Verify lazy expansion of structured variable `state` (variablesReference = 2000).
   std::atomic<bool> expand_done{false};

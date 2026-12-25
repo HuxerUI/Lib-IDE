@@ -79,7 +79,7 @@ View SeverityFilterChip(
       Spacing(4.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
-      Border{.color = active ? WithAlpha(accent, 0.28F) : Color::Transparent(), .width = 1.0F},
+      Border(active ? WithAlpha(accent, 0.28F) : Color::Transparent(), 1.0F),
       CornerRadius(5.0F),
       PointerCursor(PointerCursorKind::Hand),
       Tooltip(std::move(tooltip))
