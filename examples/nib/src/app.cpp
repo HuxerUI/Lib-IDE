@@ -128,13 +128,15 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
         .title = ResolveNibString(sptr, app::strings::cpp_server_title, "C/C++ Language Server"),
         .description = ResolveNibString(
             sptr, app::strings::cpp_server_desc,
-            "Select the primary C/C++ language server. Auto prefers clice when installed and falls back to clangd."),
-        .keywords = {"cpp", "c++", "lsp", "clice", "clangd"},
+            "Select the primary C/C++ language server. Auto prefers clice, then mcppls (C++ modules), then clangd."),
+        .keywords = {"cpp", "c++", "lsp", "clice", "mcppls", "clangd", "modules"},
         .kind = ide::SettingKind::Enum,
         .default_value = std::string("auto"),
         .enum_options = {
-            {.value = "auto", .label = ResolveNibString(sptr, app::strings::cpp_server_auto, "Auto (clice / clangd)")},
+            {.value = "auto",
+             .label = ResolveNibString(sptr, app::strings::cpp_server_auto, "Auto (clice / mcppls / clangd)")},
             {.value = "nib.lsp.clice", .label = "clice"},
+            {.value = "nib.lsp.mcppls", .label = "mcppls"},
             {.value = "nib.lsp.clangd", .label = "clangd"},
             {.value = "disabled", .label = ResolveNibString(sptr, app::strings::cpp_server_disabled, "Disabled")},
         },
@@ -152,6 +154,19 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
         .kind = ide::SettingKind::String,
         .default_value = std::string{},
         .order = 20,
+    });
+    settings->Register(ide::SettingDescriptor{
+        .id = "language.cpp.mcpplsPath",
+        .category = "Language",
+        .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
+        .title = ResolveNibString(sptr, app::strings::cpp_mcppls_path_title, "mcppls Executable Path"),
+        .description = ResolveNibString(
+            sptr, app::strings::cpp_mcppls_path_desc,
+            "Optional custom path to the mcppls C++ modules language server (searches PATH when empty)."),
+        .keywords = {"mcppls", "mcpp", "modules", "path", "binary", "lsp"},
+        .kind = ide::SettingKind::String,
+        .default_value = std::string{},
+        .order = 25,
     });
     settings->Register(ide::SettingDescriptor{
         .id = "language.cpp.clangdPath",
@@ -236,6 +251,46 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
       [clice_adapter, bridge]() { return clice_adapter->IsAvailable(); }
   );
 
+  auto mcppls_adapter = std::make_shared<ide::LspLanguageAdapter>(ide::LspServerConfig{
+      .provider_id = "nib.lsp.mcppls",
+      .display_name = "mcppls",
+      .executable = "mcppls",
+      .base_arguments = {"serve"},
+      .resolve_executable = [settings]() { return settings->GetString("language.cpp.mcpplsPath", ""); },
+      .resolve_arguments =
+          [settings](const ide::sdk::LanguageWorkspaceEnv&) {
+            std::vector<std::string> args = {"serve"};
+            if (const std::string clangd_path = settings->GetString("language.cpp.clangdPath", "");
+                !clangd_path.empty()) {
+              args.push_back("--clangd");
+              args.push_back(clangd_path);
+            }
+            if (const std::string mcpp_path = settings->GetString("plugin.nib.mcpp.mcpp_path", "");
+                !mcpp_path.empty()) {
+              args.push_back("--mcpp");
+              args.push_back(mcpp_path);
+            }
+            return args;
+          },
+      .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      .log_callback =
+          [wb](std::string_view line, bool is_err) { wb->AppendOutput("mcppls", std::string(line), is_err); },
+  });
+  languages->RegisterProvider(
+      ide::sdk::LanguageDescriptor{
+          .provider_id = "nib.lsp.mcppls",
+          .display_name = "mcppls",
+          .language_ids = {"c", "cpp", "objc"},
+          .role = ide::sdk::ProviderRole::Primary,
+          .priority = 80,
+          .capabilities = kCppCaps,
+          .trigger_characters = {".", ":", ">", "/", "<", "\""},
+      },
+      mcppls_adapter,
+      {},
+      [mcppls_adapter]() { return mcppls_adapter->IsAvailable(); }
+  );
+
   auto clangd_adapter = std::make_shared<ide::LspLanguageAdapter>(ide::LspServerConfig{
       .provider_id = "nib.lsp.clangd",
       .display_name = "clangd",
@@ -295,10 +350,11 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
           ~ResetGuard() { flag.store(false); }
         } guard{b->syncing};
 
-        if (id == "language.cpp.clicePath" || id == "language.cpp.clangdPath") {
+        if (id == "language.cpp.clicePath" || id == "language.cpp.mcpplsPath" || id == "language.cpp.clangdPath") {
           langs->RefreshAvailability();
         }
-        if (id == "language.cpp.server" || id == "language.cpp.clicePath" || id == "language.cpp.clangdPath") {
+        if (id == "language.cpp.server" || id == "language.cpp.clicePath" || id == "language.cpp.mcpplsPath" ||
+            id == "language.cpp.clangdPath") {
           const std::string selected = s->GetString("language.cpp.server", "auto");
           langs->SetPrimaryOverride("c", selected);
           langs->SetPrimaryOverride("cpp", selected);
@@ -384,8 +440,8 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
 }
 
 /// Nib registers its core host modules strictly through Lib-IDE's public API (<huxerui/ide.h>).
-/// Desktop project systems and debug providers (`nib.huxerui`, `nib.cpp`) are built and
-/// packaged as Nib's bundled PluginKit extensions from `examples/plugins/`.
+/// Desktop project systems and debug providers (`nib.huxerui`, `nib.mcpp`, `nib.cpp`) are built
+/// and packaged as Nib's bundled PluginKit extensions from `examples/plugins/`.
 void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);

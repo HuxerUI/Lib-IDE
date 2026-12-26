@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "nib.mcpp",
+  "version": "0.1.0",
+  "name": {"resource": "nib_mcpp_res:strings/plugin_name"},
+  "description": {"resource": "nib_mcpp_res:strings/plugin_description"},
+  "icon": {"resource": "nib_mcpp_res:images/icon"},
+  "target": "@package_target@",
+  "execution_modes": ["in_process", "worker_process"],
+  "cpp_abi": "@cpp_abi@",
+  "extensions": [
+    {
+      "point": "huxerui.ide.project-systems",
+      "metadata": {
+        "system_id": "mcpp",
+        "display_name": "mcpp",
+        "icon_id": "blocks",
+        "priority": 88,
+        "manifest_patterns": [
+          "mcpp.toml",
+          "build.mcpp",
+          "mcpp.lock"
+        ]
+      }
+    },
+    {
+      "point": "huxerui.ide.tool-panel-providers",
+      "metadata": {
+        "id": "nib.mcpp.panel",
+        "title": "mcpp",
+        "icon_id": "blocks",
+        "preferred_zone": "left",
+        "allowed_zones": ["left", "right", "bottom"],
+        "default_visible": false,
+        "preferred_extent_dp": 280,
+        "order": 140,
+        "rail_section": "primary"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "mcpp_path",
+      "type": "string",
+      "title": {"resource": "nib_mcpp_res:strings/setting_mcpp_path_title"},
+      "description": {"resource": "nib_mcpp_res:strings/setting_mcpp_path_desc"},
+      "default": ""
+    },
+    {
+      "key": "toolchain",
+      "type": "string",
+      "title": {"resource": "nib_mcpp_res:strings/setting_toolchain_title"},
+      "description": {"resource": "nib_mcpp_res:strings/setting_toolchain_desc"},
+      "default": ""
+    },
+    {
+      "key": "features",
+      "type": "string",
+      "title": {"resource": "nib_mcpp_res:strings/setting_features_title"},
+      "description": {"resource": "nib_mcpp_res:strings/setting_features_desc"},
+      "default": ""
+    },
+    {
+      "key": "extra_args",
+      "type": "string",
+      "title": {"resource": "nib_mcpp_res:strings/setting_extra_args_title"},
+      "description": {"resource": "nib_mcpp_res:strings/setting_extra_args_desc"},
+      "default": ""
+    }
+  ]
+}

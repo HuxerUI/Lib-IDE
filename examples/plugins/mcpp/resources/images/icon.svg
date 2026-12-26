@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="mcpp-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="mcpp-left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#312e81"/>
+    </linearGradient>
+    <linearGradient id="mcpp-right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#06b6d4"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="mcpp-cap" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#mcpp-top)" d="M64 12 L112 38 L64 64 L16 38 Z"/>
+  <path fill="url(#mcpp-left)" d="M16 38 L64 64 V116 L16 90 Z"/>
+  <path fill="url(#mcpp-right)" d="M112 38 L64 64 V116 L112 90 Z"/>
+  <path fill="#ffffff" fill-opacity="0.18" d="M64 12 L112 38 L88 51 L40 25 Z"/>
+  <path fill="url(#mcpp-cap)" d="M64 28 L92 43 L64 58 L36 43 Z"/>
+  <path fill="#ffffff" fill-opacity="0.92" d="M32 61 L42 66.5 V93 L32 87.5 Z M47 69 L57 74.5 V101 L47 95.5 Z"/>
+  <path fill="#ffffff" fill-opacity="0.92" d="M74 79 L84 73.5 V81.5 L92 77 V85 L84 89.5 V97.5 L74 103 V95 L66 99.5 V91.5 L74 87 Z"/>
+</svg>
