@@ -97,7 +97,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name} PUBLIC
                 TARGET HuxerUI::PluginKit
                 URL "https://github.com/HuxerUI/Lib-PluginKit.git"
-                COMMIT "fd064ca5c9dce20582141b5dd4fd6483c6944fbb"
+                COMMIT "d1d760f806f0d4d8c35a5fe2ed80a6d404bb0729"
         )
         _huxerui_ide_use_ecosystem_library(${target_name} PUBLIC
                 TARGET HuxerUI::RemoteRender

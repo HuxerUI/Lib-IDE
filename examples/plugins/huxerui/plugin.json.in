@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "nib.huxerui",
+  "version": "0.1.0",
+  "target": "@package_target@",
+  "execution_modes": ["in_process", "worker_process"],
+  "cpp_abi": "@cpp_abi@",
+  "extensions": [
+    {
+      "point": "huxerui.ide.project-systems",
+      "metadata": {
+        "plugin_name": "HuxerUI",
+        "system_id": "huxerui",
+        "display_name": "HuxerUI",
+        "description": "HuxerUI CLI project discovery, example apps, cross-platform build/run/package tasks, device listing, and compile_commands.json integration.",
+        "icon_id": "layers",
+        "priority": 95,
+        "manifest_patterns": ["HuxerUIProject.cmake"]
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "cli_path",
+      "type": "string",
+      "title": "HuxerUI CLI Path",
+      "description": "Optional custom path to the huxerui executable (searches PATH when empty).",
+      "default": ""
+    },
+    {
+      "key": "sdk_home",
+      "type": "string",
+      "title": "HuxerUI SDK Directory",
+      "description": "Optional override for HUXERUI_HOME used to expose SDK include paths to C/C++ language servers.",
+      "default": ""
+    }
+  ]
+}

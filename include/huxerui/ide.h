@@ -45,6 +45,7 @@
 #include <huxerui/ide/theme.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/ui_contracts.h>
+#include <huxerui/ide/uri.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/ide/workbench.h>
 #include <huxerui/ide/workspace.h>

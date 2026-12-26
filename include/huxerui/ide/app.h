@@ -181,6 +181,13 @@ struct IdeOptions {
   std::optional<File> plugin_directory_override;
   /// Optional explicit `hpk-worker` executable path overriding auto-discovery beside the host executable.
   std::optional<File> plugin_worker_executable_override;
+  /// Optional explicit directory of host-bundled plugin packages (each subdirectory containing `plugin.json`,
+  /// or `.hpk` bundles) overriding auto-discovery beside the host executable (`<exe_dir>/plugins` on
+  /// Windows/Linux, `<bundle>/Contents/PlugIns` on macOS).
+  std::optional<File> bundled_plugins_directory_override;
+  /// Preferred execution isolation mode when installing host-bundled plugins (`InProcess` by default for
+  /// first-party plugins compiled alongside the host; automatically falls back to a package-supported mode).
+  PluginExecutionMode bundled_plugin_execution_mode = PluginExecutionMode::InProcess;
   /// Optional module setup callbacks executed in order after built-in core services initialize.
   std::vector<IdeModuleCallback> modules;
 };

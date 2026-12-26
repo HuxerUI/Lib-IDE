@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <huxerui/huxerui.h>
+#include <nlohmann/json.hpp>
 
 namespace huxerui::ide::ui {
 namespace {
@@ -36,48 +37,19 @@ std::string PointDisplayLabel(std::string_view point_id) {
   return std::string(point_id);
 }
 
-/// Lightweight zero-dependency string field extractor for flat manifest extension metadata JSON.
-std::string ExtractJsonStringField(std::string_view json, std::string_view key) {
-  if (json.empty() || key.empty()) {
-    return {};
-  }
-  const std::string needle = "\"" + std::string(key) + "\"";
-  std::size_t pos = json.find(needle);
-  while (pos != std::string_view::npos) {
-    std::size_t cur = pos + needle.size();
-    while (cur < json.size() && std::isspace(static_cast<unsigned char>(json[cur]))) {
-      ++cur;
-    }
-    if (cur < json.size() && json[cur] == ':') {
-      ++cur;
-      while (cur < json.size() && std::isspace(static_cast<unsigned char>(json[cur]))) {
-        ++cur;
-      }
-      if (cur < json.size() && json[cur] == '"') {
-        ++cur;
-        std::string out;
-        while (cur < json.size() && json[cur] != '"') {
-          if (json[cur] == '\\' && cur + 1 < json.size()) {
-            ++cur;
-          }
-          out.push_back(json[cur++]);
-        }
-        return out;
-      }
-    }
-    pos = json.find(needle, pos + needle.size());
-  }
-  return {};
-}
-
 std::string FormatExtensionContributionBadge(const IdePluginExtensionSummary& ext) {
   std::string label = PointDisplayLabel(ext.point_id);
-  std::string qualifier = ExtractJsonStringField(ext.metadata_json, "system_id");
-  if (qualifier.empty()) {
-    qualifier = ExtractJsonStringField(ext.metadata_json, "provider_id");
-  }
-  if (qualifier.empty()) {
-    qualifier = ExtractJsonStringField(ext.metadata_json, "id");
+  std::string qualifier;
+  if (!ext.metadata_json.empty()) {
+    const auto parsed = nlohmann::json::parse(ext.metadata_json, nullptr, false);
+    if (parsed.is_object()) {
+      for (const char* key : {"system_id", "provider_id", "id"}) {
+        if (const auto it = parsed.find(key); it != parsed.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
+          qualifier = it->get<std::string>();
+          break;
+        }
+      }
+    }
   }
   if (!qualifier.empty()) {
     label += " · " + qualifier;
@@ -412,15 +384,17 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
         CopyTextWithFeedback(runtime, clipboard, plugin_id, "extension ID");
       }
   ));
-  entries.push_back(MenuSection{});
-  entries.push_back(MakeIdeMenuItem(
-      "trash",
-      GetIdeString(runtime.get(), s::common_remove, "Remove"),
-      [dialog, runtime, tasks, plugin] {
-        PromptUninstallPlugin(dialog, runtime, tasks, plugin);
-      },
-      !busy
-  ));
+  if (!plugin.bundled) {
+    entries.push_back(MenuSection{});
+    entries.push_back(MakeIdeMenuItem(
+        "trash",
+        GetIdeString(runtime.get(), s::common_remove, "Remove"),
+        [dialog, runtime, tasks, plugin] {
+          PromptUninstallPlugin(dialog, runtime, tasks, plugin);
+        },
+        !busy
+    ));
+  }
   return entries;
 }
 
@@ -972,7 +946,8 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   };
 
   const std::string filter_lower = ToLowerAscii(query->text);
-  std::vector<View> rows;
+  std::vector<View> installed_rows;
+  std::vector<View> builtin_rows;
   for (const auto& rec : snap.plugins) {
     if (!filter_lower.empty()) {
       const bool match = ToLowerAscii(rec.id).find(filter_lower) != std::string::npos ||
@@ -983,7 +958,12 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
       }
     }
     const bool selected = (active_doc_uri == ("extension://" + rec.id));
-    rows.push_back(ExtensionListRow(runtime, rec, selected, snap.busy).Key("ext-row-" + rec.id));
+    View row = ExtensionListRow(runtime, rec, selected, snap.busy).Key("ext-row-" + rec.id);
+    if (rec.bundled) {
+      builtin_rows.push_back(std::move(row));
+    } else {
+      installed_rows.push_back(std::move(row));
+    }
   }
 
   const auto search_icon = ResolveIdeIcon("search", 13.0F);
@@ -1047,7 +1027,7 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   const auto blocks_icon = ResolveIdeIcon("extensions", 24.0F);
   View body;
-  if (rows.empty()) {
+  if (installed_rows.empty() && builtin_rows.empty()) {
     body = Column {
       Spacer(),
       blocks_icon ? View(Image(*blocks_icon).Tint(pal.muted_text).With(Frame{.width = 24.0F, .height = 24.0F}))
@@ -1077,29 +1057,41 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
       Spacer(),
     }.With(Grow(), Padding(18.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
   } else {
-    View section_hdr = Row {
-      Text(UseIdeString(s::ext_installed_header, "INSTALLED"))
-          .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::SemiBold),
-                           .foreground = pal.muted_text})
-          .With(Grow()),
-      Text(std::to_string(rows.size()))
-          .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
-          .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)),
-                Background{pal.hover_bg},
-                CornerRadius(7.0F)),
-    }.With(
-        Padding(EdgeInsets{.top = 6.0F, .right = 12.0F, .bottom = 2.0F, .left = 12.0F}),
-        CrossAlign(CrossAxisAlignment::Center)
-    );
-
-    body = ScrollView {
-      Column {
-        std::move(section_hdr),
-        Column(std::move(rows))
+    auto make_section = [&pal](std::string title, std::vector<View> section_rows) -> View {
+      const std::size_t count = section_rows.size();
+      View hdr = Row {
+        Text(std::move(title))
+            .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::SemiBold),
+                             .foreground = pal.muted_text})
+            .With(Grow()),
+        Text(std::to_string(count))
+            .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
+            .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)),
+                  Background{pal.hover_bg},
+                  CornerRadius(7.0F)),
+      }.With(
+          Padding(EdgeInsets{.top = 6.0F, .right = 12.0F, .bottom = 2.0F, .left = 12.0F}),
+          CrossAlign(CrossAxisAlignment::Center)
+      );
+      return Column {
+        std::move(hdr),
+        Column(std::move(section_rows))
             .With(Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
                   Spacing(2.0F),
                   CrossAlign(CrossAxisAlignment::Stretch)),
-      }.With(CrossAlign(CrossAxisAlignment::Stretch)),
+      }.With(CrossAlign(CrossAxisAlignment::Stretch));
+    };
+
+    std::vector<View> sections;
+    if (!installed_rows.empty()) {
+      sections.push_back(make_section(UseIdeString(s::ext_installed_header, "INSTALLED"), std::move(installed_rows)));
+    }
+    if (!builtin_rows.empty()) {
+      sections.push_back(make_section(UseIdeString(s::ext_builtin_header, "BUILT-IN"), std::move(builtin_rows)));
+    }
+
+    body = ScrollView {
+      Column(std::move(sections)).With(CrossAlign(CrossAxisAlignment::Stretch)),
     }.With(Grow(), ScrollBar());
   }
 
@@ -1249,6 +1241,15 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
                   Background{pal.hover_bg},
                   Border(pal.hairline, 1.0F),
                   CornerRadius(5.0F)),
+        plugin.bundled
+            ? View(Text(UseIdeString(s::ext_badge_builtin, "Built-in"))
+                       .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::Medium),
+                                        .foreground = theme.colors.primary})
+                       .With(Padding(EdgeInsets::Symmetric(7.0F, 2.0F)),
+                             Background{WithAlpha(theme.colors.primary, dark ? 0.16F : 0.10F)},
+                             Border(WithAlpha(theme.colors.primary, dark ? 0.32F : 0.22F), 1.0F),
+                             CornerRadius(5.0F)))
+            : View{},
         Row {
           Column {}.With(
               Frame{.width = 7.0F, .height = 7.0F},
@@ -1329,16 +1330,18 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
                   }
               ).Key("ext-detail-reload")
             : View{},
-        ExtActionButton(
-            UseIdeString(s::common_remove, "Remove"),
-            "trash",
-            ExtButtonTone::Danger,
-            !snap.busy,
-            {},
-            [dialog, runtime, tasks, plugin] {
-              PromptUninstallPlugin(dialog, runtime, tasks, plugin);
-            }
-        ).Key("ext-detail-uninstall"),
+        !plugin.bundled
+            ? ExtActionButton(
+                  UseIdeString(s::common_remove, "Remove"),
+                  "trash",
+                  ExtButtonTone::Danger,
+                  !snap.busy,
+                  {},
+                  [dialog, runtime, tasks, plugin] {
+                    PromptUninstallPlugin(dialog, runtime, tasks, plugin);
+                  }
+              ).Key("ext-detail-uninstall")
+            : View{},
       }.With(Padding(EdgeInsets{.top = 8.0F}), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Spacing(4.0F), Grow(), CrossAlign(CrossAxisAlignment::Start)),
   }.With(Spacing(16.0F), CrossAlign(CrossAxisAlignment::Start));

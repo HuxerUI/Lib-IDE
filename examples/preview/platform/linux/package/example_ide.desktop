@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=IDE Preview
-Exec=example_ide
-Icon=example_ide
-Categories=Utility;
-Terminal=false

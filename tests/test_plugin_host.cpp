@@ -143,6 +143,7 @@ int main() {
       std::filesystem::temp_directory_path() / ("huxerui_ide_plugin_test_" + unique_suffix);
   const std::filesystem::path storage_dir = temp_root / "storage";
   const std::filesystem::path plugin_profile_dir = temp_root / "plugins";
+  const std::filesystem::path empty_bundled_dir = temp_root / "no_bundled_plugins";
   std::filesystem::create_directories(storage_dir);
   std::filesystem::create_directories(plugin_profile_dir);
 
@@ -170,6 +171,7 @@ int main() {
                   .storage_directory_override = File(storage_dir.string()),
                   .plugin_directory_override = File(plugin_profile_dir.string()),
                   .plugin_worker_executable_override = worker_override,
+                  .bundled_plugins_directory_override = File(empty_bundled_dir.string()),
                   .modules = {[&](IdeRuntime& rt) {
                     runtime = rt.shared_from_this();
                     rt.Projects()->RegisterSystem(
@@ -400,6 +402,253 @@ int main() {
     shutdown_done = true;
   });
   EXPECT(WaitForCondition(ui, [&] { return shutdown_done.load(); }));
+
+#if defined(HUXERUI_IDE_TEST_BUNDLED_PLUGINS_DIR)
+  // Verify host-bundled plugins via Lib-PluginKit's native `SyncBundledPackages()` and `PluginOrigin::Bundled`
+  // using the self-contained `test.bundled.mock` fixture:
+  // 1) WorkerProcess session: auto-install, live project detection + streaming task, uninstall protection,
+  //    disable, and same-version digest-change refresh preserving `enabled == false`.
+  // 2) Default InProcess session: live activation, project detection, and task execution inside `UiTest`.
+  {
+    const std::filesystem::path bundled_src(HUXERUI_IDE_TEST_BUNDLED_PLUGINS_DIR);
+    EXPECT(std::filesystem::is_directory(bundled_src));
+    const std::filesystem::path bundled_copy = temp_root / "bundled_copy";
+    std::filesystem::copy(bundled_src, bundled_copy, std::filesystem::copy_options::recursive);
+
+    const std::filesystem::path b_storage = temp_root / "bundled_storage";
+    const std::filesystem::path b_profile = temp_root / "bundled_profile";
+    const std::filesystem::path b_ws = temp_root / "bundled_workspace";
+    std::filesystem::create_directories(b_storage);
+    std::filesystem::create_directories(b_profile);
+    WriteTextFile(b_ws / "mock.proj", "name=Synthetic\n");
+
+    const PluginExecutionMode exec_mode =
+        worker_override ? PluginExecutionMode::WorkerProcess : PluginExecutionMode::InProcess;
+    std::string initial_digest;
+
+    // Session 1: auto-install bundled mock plugin, detect & run task, verify uninstall rejection, disable.
+    {
+      std::shared_ptr<IdeRuntime> rt1;
+      std::optional<TaskScope> scope1;
+      const Application app1{
+          []() -> View { return IdeWorkbench(); },
+          AppOptions{
+              .window = {.title = "BundledSession1", .initial_size = {1280.0F, 820.0F}},
+              .show_debug_overlay = false,
+              .application_hooks = {
+                  Install(IdeOptions{
+                      .app_name = "TestIDE",
+                      .storage_directory_override = File(b_storage.string()),
+                      .plugin_directory_override = File(b_profile.string()),
+                      .plugin_worker_executable_override = worker_override,
+                      .bundled_plugins_directory_override = File(bundled_copy.string()),
+                      .bundled_plugin_execution_mode = exec_mode,
+                      .modules = {[&](IdeRuntime& rt) { rt1 = rt.shared_from_this(); }},
+                  }),
+                  [&](ApplicationContext&) { scope1 = UseApplicationTaskScope(); },
+              },
+              .window_hooks = {InstallWindow()},
+          },
+      };
+      testing::UiTestOptions opts1{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+      opts1.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+      testing::UiTest ui1(app1, std::move(opts1));
+      ui1.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+      ui1.PumpAndSettle();
+
+      EXPECT(WaitForCondition(ui1, [&] {
+        const auto s = rt1->Plugins()->Snapshot();
+        return s.ready && s.plugins.size() == 1U;
+      }));
+
+      const auto snap1 = rt1->Plugins()->Snapshot();
+      EXPECT(snap1.plugins.size() == 1U);
+      if (!snap1.plugins.empty()) {
+        EXPECT(snap1.plugins[0].id == "test.bundled.mock");
+        EXPECT(snap1.plugins[0].bundled);
+        EXPECT(snap1.plugins[0].enabled);
+        EXPECT(snap1.plugins[0].mode == exec_mode);
+        initial_digest = snap1.plugins[0].digest;
+      }
+
+      // Verify Extensions panel + Built-in detail tab render cleanly without crash.
+      rt1->Workbench()->ShowPanel("ide.extensions", false);
+      rt1->OpenExtensionTab("test.bundled.mock");
+      ui1.PumpAndSettle();
+      EXPECT(rt1->Documents()->ActiveUri() == "extension://test.bundled.mock");
+
+      // Verify manifest setting bridged cleanly.
+      EXPECT(rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label").has_value());
+
+      std::atomic<bool> s1_done{false};
+      scope1->Launch([&]() -> Task<void> {
+        auto opened = co_await rt1->OpenLocalDirectoryAsync(b_ws.string());
+        EXPECT(opened.Succeeded());
+
+        const auto proj_snap = rt1->Projects()->Snapshot();
+        EXPECT(proj_snap.projects.size() == 1U);
+        if (!proj_snap.projects.empty()) {
+          EXPECT(proj_snap.projects[0].system_id == "mock-bundled");
+          EXPECT(proj_snap.projects[0].name == "MockProject");
+          auto rc = co_await rt1->Projects()->RunTaskAsync(proj_snap.project_keys[0], "mock:build");
+          EXPECT(rc.Succeeded() && rc.Value() == 0);
+        }
+
+        // Bundled extensions must reject direct uninstall.
+        auto blocked = co_await rt1->Plugins()->UninstallPackageAsync("test.bundled.mock", false);
+        EXPECT(!blocked.Succeeded());
+        if (!blocked.Succeeded()) {
+          EXPECT(blocked.Error().code == IoErrorCode::Unsupported);
+        }
+
+        // Disable bundled plugin and verify persistence across restart + digest change.
+        auto dis = co_await rt1->Plugins()->SetPluginEnabledAsync("test.bundled.mock", false);
+        EXPECT(dis.Succeeded());
+        EXPECT(rt1->Projects()->Snapshot().projects.empty());
+
+        co_await rt1->ShutdownAsync();
+        s1_done = true;
+      });
+      EXPECT(WaitForCondition(ui1, [&] { return s1_done.load(); }, 1000));
+    }
+
+    // Mutate the staged manifest whitespace so its digest changes (simulating a host rebuild/upgrade),
+    // then open Session 2 on the same profile.
+    {
+      const std::filesystem::path mf = bundled_copy / "test.bundled.mock" / "plugin.json";
+      std::ifstream in(mf, std::ios::binary);
+      std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      in.close();
+      content.push_back('\n');
+      WriteTextFile(mf, content);
+    }
+
+    // Session 2: digest change updates the bundled snapshot cleanly while keeping it disabled!
+    {
+      std::shared_ptr<IdeRuntime> rt2;
+      std::optional<TaskScope> scope2;
+      const Application app2{
+          []() -> View { return IdeWorkbench(); },
+          AppOptions{
+              .window = {.title = "BundledSession2", .initial_size = {1280.0F, 820.0F}},
+              .show_debug_overlay = false,
+              .application_hooks = {
+                  Install(IdeOptions{
+                      .app_name = "TestIDE",
+                      .storage_directory_override = File(b_storage.string()),
+                      .plugin_directory_override = File(b_profile.string()),
+                      .plugin_worker_executable_override = worker_override,
+                      .bundled_plugins_directory_override = File(bundled_copy.string()),
+                      .bundled_plugin_execution_mode = exec_mode,
+                      .modules = {[&](IdeRuntime& rt) { rt2 = rt.shared_from_this(); }},
+                  }),
+                  [&](ApplicationContext&) { scope2 = UseApplicationTaskScope(); },
+              },
+              .window_hooks = {InstallWindow()},
+          },
+      };
+      testing::UiTestOptions opts2{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+      opts2.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+      testing::UiTest ui2(app2, std::move(opts2));
+      ui2.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+      ui2.PumpAndSettle();
+
+      EXPECT(WaitForCondition(ui2, [&] {
+        const auto s = rt2->Plugins()->Snapshot();
+        return s.ready && s.plugins.size() == 1U;
+      }));
+
+      const auto snap2 = rt2->Plugins()->Snapshot();
+      EXPECT(snap2.plugins.size() == 1U);
+      if (!snap2.plugins.empty()) {
+        EXPECT(snap2.plugins[0].id == "test.bundled.mock");
+        EXPECT(snap2.plugins[0].bundled);
+        EXPECT(!snap2.plugins[0].enabled);
+        EXPECT(snap2.plugins[0].digest != initial_digest);
+      }
+
+      std::atomic<bool> s2_done{false};
+      scope2->Launch([&]() -> Task<void> {
+        co_await rt2->ShutdownAsync();
+        s2_done = true;
+      });
+      EXPECT(WaitForCondition(ui2, [&] { return s2_done.load(); }));
+    }
+
+    // Session 3: verify default `bundled_plugin_execution_mode` (`InProcess`) activates, detects,
+    // and executes tasks live directly inside `UiTest`!
+    {
+      const std::filesystem::path ip_storage = temp_root / "bundled_inproc_storage";
+      const std::filesystem::path ip_profile = temp_root / "bundled_inproc_profile";
+      std::filesystem::create_directories(ip_storage);
+      std::filesystem::create_directories(ip_profile);
+      std::shared_ptr<IdeRuntime> rt3;
+      std::optional<TaskScope> scope3;
+      const Application app3{
+          []() -> View { return IdeWorkbench(); },
+          AppOptions{
+              .window = {.title = "BundledInProcessLive", .initial_size = {1280.0F, 820.0F}},
+              .show_debug_overlay = false,
+              .application_hooks = {
+                  Install(IdeOptions{
+                      .app_name = "TestIDE",
+                      .storage_directory_override = File(ip_storage.string()),
+                      .plugin_directory_override = File(ip_profile.string()),
+                      .plugin_worker_executable_override = worker_override,
+                      .bundled_plugins_directory_override = File(bundled_copy.string()),
+                      .modules = {[&](IdeRuntime& rt) { rt3 = rt.shared_from_this(); }},
+                  }),
+                  [&](ApplicationContext&) { scope3 = UseApplicationTaskScope(); },
+              },
+              .window_hooks = {InstallWindow()},
+          },
+      };
+      testing::UiTestOptions opts3{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+      opts3.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+      testing::UiTest ui3(app3, std::move(opts3));
+      ui3.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+      ui3.PumpAndSettle();
+
+      EXPECT(WaitForCondition(ui3, [&] {
+        const auto s = rt3->Plugins()->Snapshot();
+        return s.ready && s.plugins.size() == 1U;
+      }));
+      const auto snap3 = rt3->Plugins()->Snapshot();
+      EXPECT(snap3.plugins.size() == 1U);
+      if (!snap3.plugins.empty()) {
+        const auto& rec = snap3.plugins[0];
+        EXPECT(rec.id == "test.bundled.mock");
+        EXPECT(rec.bundled);
+        EXPECT(rec.enabled);
+        EXPECT(rec.mode == PluginExecutionMode::InProcess);
+      }
+
+      std::atomic<bool> s3_done{false};
+      scope3->Launch([&]() -> Task<void> {
+        auto opened = co_await rt3->OpenLocalDirectoryAsync(b_ws.string());
+        EXPECT(opened.Succeeded());
+
+        const auto proj_snap = rt3->Projects()->Snapshot();
+        EXPECT(proj_snap.projects.size() == 1U);
+        if (!proj_snap.projects.empty()) {
+          EXPECT(proj_snap.projects[0].system_id == "mock-bundled");
+          auto rc = co_await rt3->Projects()->RunTaskAsync(proj_snap.project_keys[0], "mock:build");
+          EXPECT(rc.Succeeded() && rc.Value() == 0);
+        }
+
+        co_await rt3->ShutdownAsync();
+        s3_done = true;
+      });
+      EXPECT(WaitForCondition(ui3, [&] { return s3_done.load(); }, 1000));
+    }
+  }
+#endif
 #endif
 
   std::error_code ec;

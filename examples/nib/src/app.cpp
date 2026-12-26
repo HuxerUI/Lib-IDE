@@ -2,11 +2,9 @@
 #include <huxerui/ide.h>
 
 #include <app_resources.h>
-#include "debug/lldb_dap_provider.h"
 #include "nib_themes.h"
-#include "projects/cmake_project_system.h"
-#include "projects/huxerui_project_system.h"
-#include "projects/makefile_project_system.h"
+
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <functional>
@@ -111,17 +109,7 @@ std::string BuildClangdInitOptionsJson(const ide::sdk::LanguageWorkspaceEnv& env
     return {};
   }
 
-  std::string json = "{\"fallbackFlags\":[";
-  for (std::size_t i = 0; i < flags.size(); ++i) {
-    if (i > 0) {
-      json.push_back(',');
-    }
-    json.push_back('"');
-    json.append(nib::projects::EscapeJsonString(flags[i]));
-    json.push_back('"');
-  }
-  json.append("]}");
-  return json;
+  return nlohmann::json{{"fallbackFlags", std::move(flags)}}.dump();
 }
 
 void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
@@ -178,21 +166,6 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
         .default_value = std::string{},
         .order = 30,
     });
-    if (settings->FindDescriptor("debug.lldbDapPath").has_value()) {
-      settings->Register(ide::SettingDescriptor{
-          .id = "debug.lldbDapPath",
-          .category = "Debug",
-          .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
-          .title = ResolveNibString(sptr, app::strings::debug_lldb_dap_title, "lldb-dap Executable Path"),
-          .description = ResolveNibString(
-              sptr, app::strings::debug_lldb_dap_desc,
-              "Optional custom path to lldb-dap (auto-detects PATH, Xcode, and LLVM when empty)."),
-          .keywords = {"lldb", "lldb-dap", "dap", "debugger", "path", "cpp"},
-          .kind = ide::SettingKind::String,
-          .default_value = std::string{},
-          .order = 10,
-      });
-    }
     (void)cmds->UnregisterCommand("nib.about");
     cmds->RegisterCommand(
         ide::CommandDescriptor{
@@ -410,45 +383,13 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
   reg("gitignore", app::raw::syntaxes_gitignore_json);
 }
 
-/// Nib registers its domain modules strictly through Lib-IDE's public API (<huxerui/ide.h>).
+/// Nib registers its core host modules strictly through Lib-IDE's public API (<huxerui/ide.h>).
+/// Desktop project systems and debug providers (`nib.huxerui`, `nib.cpp`) are built and
+/// packaged as Nib's bundled PluginKit extensions from `examples/plugins/`.
 void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
-  nib::debug::RegisterNibDebugProviders(runtime);
   RegisterNibLanguageServers(runtime);
-
-  // Register Nib's built-in ProjectSystems strictly through Lib-IDE's public ProjectManager API.
-  const std::weak_ptr<ide::ProjectManager> projects = runtime.Projects();
-  runtime.Projects()->RegisterSystem(
-      ide::ProjectSystemDescriptor{
-          .system_id = "huxerui",
-          .display_name = "HuxerUI",
-          .icon_id = "layers",
-          .priority = 95,
-          .manifest_patterns = {"HuxerUIProject.cmake"},
-      },
-      std::make_shared<nib::projects::HuxerUIProjectSystem>(projects)
-  );
-  runtime.Projects()->RegisterSystem(
-      ide::ProjectSystemDescriptor{
-          .system_id = "cmake",
-          .display_name = "CMake",
-          .icon_id = "build",
-          .priority = 85,
-          .manifest_patterns = {"CMakeLists.txt", "CMakePresets.json", "CMakeUserPresets.json", "*.cmake"},
-      },
-      std::make_shared<nib::projects::CMakeProjectSystem>(projects)
-  );
-  runtime.Projects()->RegisterSystem(
-      ide::ProjectSystemDescriptor{
-          .system_id = "makefile",
-          .display_name = "Makefile",
-          .icon_id = "wrench",
-          .priority = 50,
-          .manifest_patterns = {"Makefile", "GNUmakefile", "makefile", "*.mk"},
-      },
-      std::make_shared<nib::projects::MakefileProjectSystem>(projects)
-  );
 }
 
 } // namespace

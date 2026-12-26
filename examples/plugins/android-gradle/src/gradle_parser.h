@@ -4,6 +4,7 @@
 /// @brief Pure C++20 parsers for Android Gradle project files, manifests, ADB devices, and compiler diagnostics.
 
 #include <huxerui/ide/types.h>
+#include <huxerui/ide/uri.h>
 
 #include <algorithm>
 #include <cctype>
@@ -50,17 +51,9 @@ inline std::string LocalPathToFileUri(const std::filesystem::path& path) {
   std::error_code ec;
   std::filesystem::path norm = std::filesystem::weakly_canonical(path, ec);
   if (ec) norm = path.lexically_normal();
-  std::string generic = norm.generic_string();
+  const std::string generic = norm.generic_string();
   if (generic.empty()) return {};
-#if defined(_WIN32)
-  if (generic.size() >= 2 && generic[1] == ':') {
-    return "file:///" + generic;
-  }
-#endif
-  if (generic[0] == '/') {
-    return "file://" + generic;
-  }
-  return "file:///" + generic;
+  return huxerui::ide::LocalPathToUri(generic);
 }
 
 inline std::optional<std::filesystem::path> FileUriToLocalPath(std::string_view uri) {
@@ -68,35 +61,28 @@ inline std::optional<std::filesystem::path> FileUriToLocalPath(std::string_view 
   if (!uri.starts_with("file://")) {
     return std::filesystem::path(uri);
   }
-  std::string_view rest = uri.substr(7);
-  // Percent-decode basic %XX escapes.
   std::string decoded;
-  decoded.reserve(rest.size());
+  decoded.reserve(uri.size());
   auto hex = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
     if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
     return -1;
   };
-  for (std::size_t i = 0; i < rest.size(); ++i) {
-    if (rest[i] == '%' && i + 2 < rest.size()) {
-      const int hi = hex(rest[i + 1]);
-      const int lo = hex(rest[i + 2]);
+  for (std::size_t i = 0; i < uri.size(); ++i) {
+    if (uri[i] == '%' && i + 2 < uri.size()) {
+      const int hi = hex(uri[i + 1]);
+      const int lo = hex(uri[i + 2]);
       if (hi >= 0 && lo >= 0) {
         decoded.push_back(static_cast<char>((hi << 4) | lo));
         i += 2;
         continue;
       }
     }
-    decoded.push_back(rest[i]);
+    decoded.push_back(uri[i]);
   }
-#if defined(_WIN32)
-  if (decoded.size() >= 3 && decoded[0] == '/' && std::isalpha(static_cast<unsigned char>(decoded[1])) &&
-      decoded[2] == ':') {
-    decoded.erase(decoded.begin());
-  }
-#endif
-  return std::filesystem::path(decoded);
+  const auto local = huxerui::ide::UriToLocalPath(decoded);
+  return local ? std::optional<std::filesystem::path>(std::filesystem::path(*local)) : std::nullopt;
 }
 
 inline std::vector<std::string> SplitWhitespaceArgs(std::string_view input) {

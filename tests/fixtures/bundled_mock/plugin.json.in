@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "test.bundled.mock",
+  "version": "0.1.0",
+  "target": "@package_target@",
+  "execution_modes": ["in_process", "worker_process"],
+  "cpp_abi": "@cpp_abi@",
+  "extensions": [
+    {
+      "point": "huxerui.ide.project-systems",
+      "metadata": {
+        "plugin_name": "Bundled Mock",
+        "system_id": "mock-bundled",
+        "display_name": "Bundled Mock",
+        "description": "Synthetic bundled project system fixture for Lib-IDE plugin host tests.",
+        "icon_id": "layers",
+        "priority": 90,
+        "manifest_patterns": ["mock.proj"]
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "label",
+      "type": "string",
+      "title": "Project Label",
+      "description": "Synthetic display name returned by the mock bundled project system.",
+      "default": "MockProject"
+    }
+  ]
+}

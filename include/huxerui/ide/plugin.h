@@ -125,6 +125,9 @@ struct IdePluginRecord {
   std::string description;
   /// Logical IDE icon identifier derived from extension metadata (or contributed extension points).
   std::string icon_id;
+  /// `true` when this extension is shipped in the host's bundled plugins directory (cannot be uninstalled;
+  /// automatically updated alongside the host while preserving user enable/disable and settings).
+  bool bundled = false;
   /// Persisted enablement toggle.
   bool enabled = true;
   /// Execution mode approved when installed.
@@ -201,10 +204,18 @@ public:
   /// @return `true` when built with `HUXERUI_IDE_ENABLE_PLUGINKIT=ON`, `false` otherwise.
   static bool IsSupported() noexcept;
 
-  /// @brief Configures the profile directory and optional explicit worker executable path.
+  /// @brief Configures the profile directory, optional explicit worker path, and bundled plugins directory.
   /// @param profile_directory Writable directory storing installed plugins and catalog state.
   /// @param worker_executable Optional explicit path to `hpk-worker` (auto-discovered beside host executable when absent).
-  void Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable = std::nullopt);
+  /// @param bundled_plugins_directory Optional explicit directory of host-bundled plugins (auto-discovered beside
+  ///        the host executable when absent).
+  /// @param bundled_default_mode Preferred execution mode when synchronizing bundled plugins (`InProcess` by default).
+  void Initialize(
+      std::optional<File> profile_directory,
+      std::optional<File> worker_executable = std::nullopt,
+      std::optional<File> bundled_plugins_directory = std::nullopt,
+      PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess
+  );
 
   /// @brief Binds the owning application `TaskScope` required by `Lib-PluginKit` callbacks and IPC.
   /// @param scope Active UI-thread `TaskScope`.

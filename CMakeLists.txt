@@ -191,6 +191,7 @@ if (HUXERUI_IDE_ENABLE_PLUGINKIT)
             HEADERS
                 include/huxerui/ide/detail/contract_macros.h
                 include/huxerui/ide/types.h
+                include/huxerui/ide/uri.h
                 include/huxerui/ide/receivers.h
                 include/huxerui/ide/contracts.h
                 include/huxerui/ide/ui_contracts.h

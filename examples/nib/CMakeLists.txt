@@ -68,8 +68,19 @@ huxerui_use_library(nib
         PATH "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 
+if (NOT HUXERUI_LIBRARY_GRAPH_ONLY AND TARGET nlohmann_json::nlohmann_json)
+    target_link_libraries(nib PRIVATE nlohmann_json::nlohmann_json)
+endif ()
+
 if (HUXERUI_IDE_ENABLE_PLUGINKIT)
     hpk_use_worker(nib)
+    if (NOT HUXERUI_LIBRARY_GRAPH_ONLY AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
+        set(LIB_IDE_PLUGIN_SDK_TARGET huxerui_ide)
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../plugins/huxerui" "${CMAKE_CURRENT_BINARY_DIR}/nib-plugins/huxerui")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../plugins/cpp" "${CMAKE_CURRENT_BINARY_DIR}/nib-plugins/cpp")
+        hpk_bundle_plugin(nib TARGET nib_plugin_huxerui)
+        hpk_bundle_plugin(nib TARGET nib_plugin_cpp)
+    endif ()
 endif ()
 
 huxerui_configure_project_app(nib)

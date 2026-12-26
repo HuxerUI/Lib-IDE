@@ -163,7 +163,7 @@ PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
       out.description = JsonString(meta, "description");
     }
     if (out.icon_id.empty()) {
-      out.icon_id = JsonString(meta, "icon_id");
+      out.icon_id = JsonString(meta, "plugin_icon_id", JsonString(meta, "icon_id"));
     }
     if (!out.display_name.empty() && !out.description.empty() && !out.icon_id.empty()) {
       break;
@@ -238,6 +238,41 @@ std::optional<pk::RuntimeDesc> ResolveDefaultRuntimeDesc(const std::optional<Fil
 #endif
 }
 
+std::optional<std::filesystem::path> ResolveBundledPluginsDirectory(const std::optional<File>& explicit_dir) {
+#if HPK_PLATFORM_IOS
+  (void)explicit_dir;
+  return std::nullopt;
+#else
+  std::error_code ec;
+  if (explicit_dir) {
+    const std::filesystem::path p(explicit_dir->Path());
+    if (!p.empty() && std::filesystem::is_directory(p, ec)) {
+      return p;
+    }
+    return std::nullopt;
+  }
+
+  try {
+    const auto dirs = UseApplication().Directories();
+    if (dirs.executable_directory) {
+      const std::filesystem::path exe_dir(dirs.executable_directory->Path());
+#if defined(__APPLE__)
+      const std::filesystem::path bundle_plugins = (exe_dir / ".." / "PlugIns").lexically_normal();
+      if (std::filesystem::is_directory(bundle_plugins, ec)) {
+        return bundle_plugins;
+      }
+#endif
+      const std::filesystem::path sibling_plugins = exe_dir / "plugins";
+      if (std::filesystem::is_directory(sibling_plugins, ec)) {
+        return sibling_plugins;
+      }
+    }
+  } catch (...) {
+  }
+  return std::nullopt;
+#endif
+}
+
 /// Lazily creates and owns one `pk::ExtensionHandle<Interface>` that can be explicitly released
 /// before disabling, upgrading, uninstalling, or shutting down a plugin.
 template <class Interface>
@@ -282,10 +317,11 @@ private:
   bool closed_ = false;
 };
 
-Task<std::int32_t> RunCancellablePluginTask(
+template <class T>
+Task<T> RunCancellablePluginTask(
     std::optional<TaskScope> scope,
     std::shared_ptr<IdeProcessCancelToken> cancel,
-    Task<std::int32_t> inner
+    Task<T> inner
 ) {
   if (!cancel || !scope) {
     co_return co_await std::move(inner);
@@ -293,22 +329,22 @@ Task<std::int32_t> RunCancellablePluginTask(
   if (cancel->IsCancelled()) {
     throw pk::Error(pk::ErrorCode::Cancelled, "The task was cancelled");
   }
-  auto task_box = std::make_shared<Task<std::int32_t>>(std::move(inner));
-  co_return co_await AwaitCallback<std::int32_t>([scope = *scope, cancel = std::move(cancel),
-                                                  task_box = std::move(task_box)](
-                                                     CallbackCompletion<std::int32_t> complete) mutable {
+  auto task_box = std::make_shared<Task<T>>(std::move(inner));
+  co_return co_await AwaitCallback<T>([scope = *scope, cancel = std::move(cancel),
+                                       task_box = std::move(task_box)](
+                                          CallbackCompletion<T> complete) mutable {
     auto task_handle = std::make_shared<TaskHandle>();
     auto token_id = std::make_shared<std::uint64_t>(0);
     auto done = std::make_shared<std::atomic<bool>>(false);
 
     *task_handle = scope.Launch([complete, cancel, token_id, done, task_box]() mutable -> Task<void> {
       try {
-        const std::int32_t exit_code = co_await std::move(*task_box);
+        T value = co_await std::move(*task_box);
         if (const std::uint64_t id = *token_id; id != 0) {
           cancel->RemoveCallback(id);
         }
         if (!done->exchange(true)) {
-          complete.Complete(exit_code);
+          complete.Complete(std::move(value));
         }
       } catch (...) {
         if (const std::uint64_t id = *token_id; id != 0) {
@@ -359,8 +395,17 @@ public:
       std::optional<std::string> requested_variant_id,
       std::shared_ptr<sdk::OutputSink> output
   ) override {
-    co_return co_await box_->Acquire().SyncAsync(
+    const bool interactive = output != nullptr;
+    auto task = box_->Acquire().SyncAsync(
         std::move(directory_uri), std::move(requested_variant_id), std::move(output));
+    if (!interactive) {
+      co_return co_await std::move(task);
+    }
+    std::shared_ptr<IdeProcessCancelToken> cancel;
+    if (auto pm = projects_.lock()) {
+      cancel = pm->ActiveCancelToken();
+    }
+    co_return co_await RunCancellablePluginTask<sdk::ProjectSnapshot>(scope_, std::move(cancel), std::move(task));
   }
 
   Task<sdk::Subscription<>> SubscribeEventsAsync(
@@ -666,6 +711,8 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   PluginHostServices services;
   std::optional<File> profile_dir;
   std::optional<File> explicit_worker_exe;
+  std::optional<File> explicit_bundled_dir;
+  PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess;
   std::optional<TaskScope> task_scope;
 
   mutable std::mutex mutex;
@@ -722,6 +769,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           rec.display_name = std::move(meta.display_name);
           rec.description = std::move(meta.description);
           rec.icon_id = std::move(meta.icon_id);
+          rec.bundled = (info.origin == pk::PluginOrigin::Bundled);
           rec.enabled = info.enabled;
           rec.mode = ToIdeMode(info.mode);
           rec.worker_pid = info.worker_pid;
@@ -1143,6 +1191,59 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
     return has_project_system;
   }
 
+  Task<void> SyncBundledPluginsAsync(const std::shared_ptr<pk::PluginManager>& mgr) {
+#if HPK_PLATFORM_IOS
+    (void)mgr;
+    co_return;
+#else
+    std::optional<File> explicit_dir;
+    PluginExecutionMode preferred_mode = PluginExecutionMode::InProcess;
+    bool has_worker = false;
+    {
+      std::lock_guard lock(mutex);
+      explicit_dir = explicit_bundled_dir;
+      preferred_mode = bundled_default_mode;
+      has_worker = worker_available;
+    }
+
+    const auto bundled_dir = ResolveBundledPluginsDirectory(explicit_dir);
+    if (!bundled_dir) {
+      co_return;
+    }
+
+    pk::BundledOptions opts;
+    opts.modes.clear();
+    if (preferred_mode == PluginExecutionMode::InProcess) {
+      opts.modes.push_back(pk::ExecutionMode::InProcess);
+      if (has_worker) {
+        opts.modes.push_back(pk::ExecutionMode::WorkerProcess);
+      }
+    } else {
+      if (has_worker) {
+        opts.modes.push_back(pk::ExecutionMode::WorkerProcess);
+      }
+      opts.modes.push_back(pk::ExecutionMode::InProcess);
+    }
+
+    try {
+      const auto results = co_await mgr->SyncBundledPackages(File(bundled_dir->string()), std::move(opts));
+      if (auto wb = services.workbench.lock()) {
+        for (const auto& r : results) {
+          if (r.status == pk::BundledStatus::Failed) {
+            wb->AppendOutput("Plugins", "Bundled plugin sync failed (" + r.plugin_id + "): " + r.message, true);
+          } else if (r.status == pk::BundledStatus::RestartRequired) {
+            wb->AppendOutput("Plugins", "Bundled plugin update deferred until restart (" + r.plugin_id + ")", false);
+          }
+        }
+      }
+    } catch (const std::exception& ex) {
+      if (auto wb = services.workbench.lock()) {
+        wb->AppendOutput("Plugins", "Bundled plugin sync warning: " + std::string(ex.what()), true);
+      }
+    }
+#endif
+  }
+
   void TriggerProjectResyncIfOpen() {
     auto ws = services.workspace.lock();
     auto pm = services.projects.lock();
@@ -1206,11 +1307,18 @@ IdePluginManager::~IdePluginManager() {
   }
 }
 
-void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable) {
+void IdePluginManager::Initialize(
+    std::optional<File> profile_directory,
+    std::optional<File> worker_executable,
+    std::optional<File> bundled_plugins_directory,
+    PluginExecutionMode bundled_default_mode
+) {
   {
     std::lock_guard lock(impl_->mutex);
     impl_->profile_dir = std::move(profile_directory);
     impl_->explicit_worker_exe = std::move(worker_executable);
+    impl_->explicit_bundled_dir = std::move(bundled_plugins_directory);
+    impl_->bundled_default_mode = bundled_default_mode;
   }
   impl_->PublishSnapshot();
 }
@@ -1283,6 +1391,10 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
       impl_->shutting_down = false;
       impl_->status_message.clear();
     }
+
+    // Synchronize host-bundled packages first (before applying pending user upgrades or creating extensions),
+    // matching Lib-PluginKit's documented startup sequence.
+    co_await impl_->SyncBundledPluginsAsync(mgr);
 
     // Apply any in-process upgrades staged in a previous host session before mounting contributions.
     try {
@@ -1630,14 +1742,20 @@ Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string plugin_
   }
 
   std::string digest;
+  bool is_bundled = false;
   for (const auto& info : mgr->ListPlugins()) {
     if (info.package.id == plugin_id) {
       digest = info.package.digest;
+      is_bundled = (info.origin == pk::PluginOrigin::Bundled);
       break;
     }
   }
   if (digest.empty()) {
     co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Plugin is not installed: " + plugin_id});
+  }
+  if (is_bundled) {
+    co_return IoResult<void>::Failure(
+        {IoErrorCode::Unsupported, "Built-in extensions cannot be removed; disable them instead"});
   }
 
   impl_->SetBusy(true, "Uninstalling " + plugin_id + "...");
@@ -1648,6 +1766,10 @@ Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string plugin_
     (void)co_await mgr->UninstallPackage(plugin_id, digest, policy);
     impl_->SetBusy(false, "Uninstalled " + plugin_id);
     co_return IoResult<void>::Success();
+  } catch (const pk::Error& ex) {
+    impl_->SetBusy(false, ex.what());
+    const IoErrorCode code = ex.Code() == pk::ErrorCode::BundledPlugin ? IoErrorCode::Unsupported : IoErrorCode::Io;
+    co_return IoResult<void>::Failure({code, ex.what()});
   } catch (const std::exception& ex) {
     impl_->SetBusy(false, ex.what());
     co_return IoResult<void>::Failure({IoErrorCode::Io, ex.what()});
@@ -1689,7 +1811,12 @@ IdePluginManager::IdePluginManager(PluginHostServices services)
 
 IdePluginManager::~IdePluginManager() = default;
 
-void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File>) {
+void IdePluginManager::Initialize(
+    std::optional<File> profile_directory,
+    std::optional<File>,
+    std::optional<File>,
+    PluginExecutionMode
+) {
   impl_->profile_dir = std::move(profile_directory);
 }
 

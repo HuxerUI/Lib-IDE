@@ -73,3 +73,23 @@ huxerui_ide_add_test(ide_test_project_system test_project_system.cpp)
 huxerui_ide_add_test(ide_test_language_service test_language_service.cpp)
 huxerui_ide_add_test(ide_test_debug_service test_debug_service.cpp)
 huxerui_ide_add_test(ide_test_plugin_host test_plugin_host.cpp)
+
+if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
+    set(_ide_test_bundled_root "${CMAKE_CURRENT_BINARY_DIR}/bundled-plugins/$<CONFIG>")
+    set(_mock_plugin_dir "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bundled_mock")
+    add_library(ide_test_bundled_mock SHARED "${_mock_plugin_dir}/bundled_mock_plugin.cpp")
+    hpk_add_plugin(ide_test_bundled_mock
+            SDK_TARGET huxerui_ide
+            MANIFEST "${_mock_plugin_dir}/plugin.json.in"
+    )
+    if (MSVC)
+        target_compile_options(ide_test_bundled_mock PRIVATE /W4 /permissive- /bigobj)
+    endif ()
+    hpk_bundle_plugin(ide_test_plugin_host
+            TARGET ide_test_bundled_mock
+            OUTPUT_DIRECTORY "${_ide_test_bundled_root}"
+    )
+    target_compile_definitions(ide_test_plugin_host PRIVATE
+            HUXERUI_IDE_TEST_BUNDLED_PLUGINS_DIR="${_ide_test_bundled_root}"
+    )
+endif ()

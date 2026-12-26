@@ -493,7 +493,12 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
             co_return false;
           },
   });
-  impl_->plugins->Initialize(std::move(plugin_dir), impl_->options.plugin_worker_executable_override);
+  impl_->plugins->Initialize(
+      std::move(plugin_dir),
+      impl_->options.plugin_worker_executable_override,
+      impl_->options.bundled_plugins_directory_override,
+      impl_->options.bundled_plugin_execution_mode
+  );
 
   impl_->commands->SetContext("isWeb", impl_->capabilities.is_web);
   impl_->commands->SetContext("isMobile", impl_->capabilities.is_mobile);

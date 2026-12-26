@@ -1,4 +1,5 @@
 #include <huxerui/ide/vfs.h>
+#include <huxerui/ide/uri.h>
 
 #include <algorithm>
 #include <atomic>
@@ -857,104 +858,23 @@ VfsRegistry::VfsRegistry() : impl_(std::make_shared<Impl>()) {
 VfsRegistry::~VfsRegistry() = default;
 
 std::string VfsRegistry::ExtractScheme(std::string_view uri) {
-  const std::size_t pos = uri.find("://");
-  if (pos == std::string_view::npos || pos == 0) {
-    return {};
-  }
-  return ToLowerAscii(uri.substr(0, pos));
+  return huxerui::ide::ExtractScheme(uri);
 }
 
 std::string VfsRegistry::ExtractExtension(std::string_view name_or_uri) {
-  const std::string base = BasenameOf(name_or_uri);
-  const std::size_t dot = base.rfind('.');
-  if (dot == std::string::npos || dot == 0 || dot + 1 >= base.size()) {
-    return {};
-  }
-  return ToLowerAscii(std::string_view(base).substr(dot + 1));
+  return huxerui::ide::ExtractExtension(name_or_uri);
 }
 
 std::string VfsRegistry::NormalizeUri(std::string_view uri) {
-  const std::size_t pos = uri.find("://");
-  if (pos == std::string_view::npos) {
-    return LocalPathToUri(uri);
-  }
-  const std::string scheme = ToLowerAscii(uri.substr(0, pos));
-  std::string rest(uri.substr(pos + 3));
-  std::replace(rest.begin(), rest.end(), '\\', '/');
-
-  // Split query/fragment so path normalization does not touch them.
-  std::string suffix;
-  const std::size_t q = rest.find_first_of("?#");
-  if (q != std::string::npos) {
-    suffix = rest.substr(q);
-    rest.resize(q);
-  }
-
-  // Collapse repeated slashes in path part (keeping leading slash for file:/// and memory:///).
-  std::string norm_rest;
-  norm_rest.reserve(rest.size());
-  bool prev_slash = false;
-  for (const char ch : rest) {
-    if (ch == '/') {
-      if (!prev_slash) {
-        norm_rest.push_back(ch);
-      }
-      prev_slash = true;
-    } else {
-      norm_rest.push_back(ch);
-      prev_slash = false;
-    }
-  }
-
-  // Canonicalize Windows drive letters `/c:/...` -> `/C:/...` inside file:// URIs.
-  if (scheme == "file" && norm_rest.size() >= 3 && norm_rest[0] == '/' &&
-      std::isalpha(static_cast<unsigned char>(norm_rest[1])) != 0 && norm_rest[2] == ':') {
-    norm_rest[1] = static_cast<char>(std::toupper(static_cast<unsigned char>(norm_rest[1])));
-  }
-
-  while (norm_rest.size() > 1 && norm_rest.back() == '/') {
-    // Keep root slash `/` or `/C:/`.
-    if (norm_rest.size() == 4 && norm_rest[0] == '/' && norm_rest[2] == ':') {
-      break;
-    }
-    norm_rest.pop_back();
-  }
-
-  return scheme + "://" + norm_rest + suffix;
+  return huxerui::ide::NormalizeUri(uri);
 }
 
 std::string VfsRegistry::LocalPathToUri(std::string_view local_path) {
-  std::string p(local_path);
-  std::replace(p.begin(), p.end(), '\\', '/');
-  if (p.empty()) {
-    return "file:///";
-  }
-  if (p.size() >= 2 && std::isalpha(static_cast<unsigned char>(p[0])) != 0 && p[1] == ':') {
-    p[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(p[0])));
-    return NormalizeUri("file:///" + p);
-  }
-  if (p.front() == '/') {
-    return NormalizeUri("file://" + p);
-  }
-  return NormalizeUri("file:///" + p);
+  return huxerui::ide::LocalPathToUri(local_path);
 }
 
 std::optional<std::string> VfsRegistry::UriToLocalPath(std::string_view uri) {
-  const std::string norm = NormalizeUri(uri);
-  constexpr std::string_view kPrefix = "file://";
-  if (!norm.starts_with(kPrefix)) {
-    return std::nullopt;
-  }
-  std::string path = norm.substr(kPrefix.size());
-  const std::size_t q = path.find_first_of("?#");
-  if (q != std::string::npos) {
-    path.resize(q);
-  }
-  if (path.size() >= 3 && path[0] == '/' && std::isalpha(static_cast<unsigned char>(path[1])) != 0 &&
-      path[2] == ':') {
-    path.erase(path.begin());
-  }
-  return path;
+  return huxerui::ide::UriToLocalPath(uri);
 }
 
 void VfsRegistry::RegisterScheme(std::shared_ptr<VirtualFileSystem> file_system) {
