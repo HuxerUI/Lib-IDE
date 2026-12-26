@@ -2,6 +2,9 @@
   "schema_version": 1,
   "id": "org.huxerui.ide.android-gradle",
   "version": "0.1.0",
+  "name": {"resource": "android_gradle_res:strings/plugin_name"},
+  "description": {"resource": "android_gradle_res:strings/plugin_description"},
+  "icon": {"resource": "android_gradle_res:images/icon"},
   "target": "@package_target@",
   "execution_modes": ["worker_process", "in_process"],
   "cpp_abi": "@cpp_abi@",
@@ -9,10 +12,8 @@
     {
       "point": "huxerui.ide.project-systems",
       "metadata": {
-        "plugin_name": "Android Gradle",
         "system_id": "android-gradle",
         "display_name": "Android Gradle",
-        "description": "Gradle project discovery, variant sync, streaming builds with clickable diagnostics, ADB device monitoring, and APK install/launch.",
         "icon_id": "smartphone",
         "priority": 80,
         "manifest_patterns": [
@@ -34,29 +35,29 @@
     {
       "key": "android_sdk_path",
       "type": "string",
-      "title": "Android SDK Path",
-      "description": "Optional override for ANDROID_HOME / ANDROID_SDK_ROOT (auto-detected from environment or local.properties when empty).",
+      "title": {"resource": "android_gradle_res:strings/setting_android_sdk_title"},
+      "description": {"resource": "android_gradle_res:strings/setting_android_sdk_desc"},
       "default": ""
     },
     {
       "key": "java_home",
       "type": "string",
-      "title": "JAVA_HOME",
-      "description": "Optional JDK home directory used when invoking Gradle.",
+      "title": {"resource": "android_gradle_res:strings/setting_java_home_title"},
+      "description": {"resource": "android_gradle_res:strings/setting_java_home_desc"},
       "default": ""
     },
     {
       "key": "gradle_args",
       "type": "string",
-      "title": "Extra Gradle Arguments",
-      "description": "Space-separated flags appended to Gradle invocations (for example --stacktrace or --offline).",
+      "title": {"resource": "android_gradle_res:strings/setting_gradle_args_title"},
+      "description": {"resource": "android_gradle_res:strings/setting_gradle_args_desc"},
       "default": ""
     },
     {
       "key": "auto_poll_adb",
       "type": "boolean",
-      "title": "Monitor ADB Devices",
-      "description": "Periodically poll connected Android devices and emulators via adb while an Android project is open.",
+      "title": {"resource": "android_gradle_res:strings/setting_auto_poll_adb_title"},
+      "description": {"resource": "android_gradle_res:strings/setting_auto_poll_adb_desc"},
       "default": true
     }
   ]

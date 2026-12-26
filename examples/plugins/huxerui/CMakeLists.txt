@@ -16,6 +16,8 @@ target_link_libraries(nib_plugin_huxerui PRIVATE HuxerUI::Process nlohmann_json:
 hpk_add_plugin(nib_plugin_huxerui
         SDK_TARGET "${_sdk_target}"
         MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json.in"
+        RESOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        RESOURCE_NAMESPACE nib_huxerui_res
 )
 if (MSVC)
     target_compile_options(nib_plugin_huxerui PRIVATE /W4 /permissive- /bigobj)

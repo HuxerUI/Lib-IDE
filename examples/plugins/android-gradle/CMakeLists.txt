@@ -29,6 +29,8 @@ target_include_directories(ide-android-gradle PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 hpk_add_plugin(ide-android-gradle
         SDK "${LIB_IDE_PLUGIN_SDK}"
         MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json.in"
+        RESOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        RESOURCE_NAMESPACE android_gradle_res
 )
 
 if (MSVC)

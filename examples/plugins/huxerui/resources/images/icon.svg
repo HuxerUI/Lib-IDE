@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 240 240">
+  <defs>
+    <linearGradient id="hui-blue-left" gradientUnits="userSpaceOnUse" x1="28" y1="21" x2="88" y2="141">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="hui-blue-right" gradientUnits="userSpaceOnUse" x1="152" y1="219" x2="212" y2="99">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="hui-aqua-left" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="0.52" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="hui-aqua-right" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="0.52" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="hui-sky-left" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#7dd3fc"/>
+    </linearGradient>
+    <linearGradient id="hui-sky-right" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#7dd3fc"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#hui-blue-left)" d="M28 81 L88 21 V81 L28 141 Z"/>
+  <path fill="url(#hui-blue-right)" d="M212 159 L152 219 V159 L212 99 Z"/>
+  <path fill="#1d4ed8" fill-opacity="0.22" d="M28 81 L58 111 L28 141 Z M212 159 L182 129 L212 99 Z"/>
+  <path fill="url(#hui-aqua-left)" d="M28 155 L88 95 H138 L28 205 Z"/>
+  <path fill="url(#hui-aqua-right)" d="M212 85 L152 145 H102 L212 35 Z"/>
+  <path fill="#ffffff" fill-opacity="0.26" d="M28 155 L53 180 L28 205 Z M212 85 L187 60 L212 35 Z"/>
+  <path fill="#ffffff" fill-opacity="0.22" d="M88 95 H138 L88 145 Z"/>
+  <path fill="#0369a1" fill-opacity="0.14" d="M152 145 H102 L152 95 Z"/>
+  <path fill="url(#hui-sky-left)" d="M28 219 L88 159 V219 Z"/>
+  <path fill="url(#hui-sky-right)" d="M212 21 L152 81 V21 Z"/>
+  <path fill="#0284c7" fill-opacity="0.16" d="M88 159 V219 L58 189 Z M152 81 V21 L182 51 Z"/>
+</svg>

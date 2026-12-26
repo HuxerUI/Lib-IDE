@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="cpp-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6ca4e8"/>
+      <stop offset="1" stop-color="#2e74c7"/>
+    </linearGradient>
+    <linearGradient id="cpp-mid" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b6ac6"/>
+      <stop offset="1" stop-color="#0b4a96"/>
+    </linearGradient>
+    <linearGradient id="cpp-bot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a4c9a"/>
+      <stop offset="1" stop-color="#06346d"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#cpp-top)" d="M64 8 L112 36 V92 L64 120 L16 92 V36 Z"/>
+  <path fill="url(#cpp-mid)" d="M112 36 V92 L64 120 L64 64 Z"/>
+  <path fill="url(#cpp-bot)" d="M16 92 L64 120 L112 92 L64 64 Z"/>
+  <path fill="#ffffff" d="M64 31 A33 33 0 1 0 92.6 80.5 L78.8 72.5 A17 17 0 1 1 78.8 55.5 L92.6 47.5 A33 33 0 0 0 64 31 Z"/>
+  <path fill="#ffffff" d="M84 55 H90 V61 H96 V67 H90 V73 H84 V67 H78 V61 H84 Z"/>
+  <path fill="#ffffff" d="M102 55 H108 V61 H114 V67 H108 V73 H102 V67 H96 V61 H102 Z"/>
+</svg>

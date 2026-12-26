@@ -2,6 +2,9 @@
   "schema_version": 1,
   "id": "nib.cpp",
   "version": "0.1.0",
+  "name": {"resource": "nib_cpp_res:strings/plugin_name"},
+  "description": {"resource": "nib_cpp_res:strings/plugin_description"},
+  "icon": {"resource": "nib_cpp_res:images/icon"},
   "target": "@package_target@",
   "execution_modes": ["in_process", "worker_process"],
   "cpp_abi": "@cpp_abi@",
@@ -9,11 +12,8 @@
     {
       "point": "huxerui.ide.project-systems",
       "metadata": {
-        "plugin_name": "C/C++ Toolchain",
-        "plugin_icon_id": "build",
         "system_id": "cmake",
         "display_name": "CMake",
-        "description": "CMake File API & CTest discovery, Makefile project builds, and lldb-dap native debugging.",
         "icon_id": "build",
         "priority": 85,
         "manifest_patterns": [
@@ -53,22 +53,22 @@
     {
       "key": "cmake_path",
       "type": "string",
-      "title": "CMake Executable Path",
-      "description": "Optional custom path to the cmake executable (searches PATH when empty).",
+      "title": {"resource": "nib_cpp_res:strings/setting_cmake_path_title"},
+      "description": {"resource": "nib_cpp_res:strings/setting_cmake_path_desc"},
       "default": ""
     },
     {
       "key": "make_path",
       "type": "string",
-      "title": "Make Executable Path",
-      "description": "Optional custom path to the make executable (searches PATH when empty).",
+      "title": {"resource": "nib_cpp_res:strings/setting_make_path_title"},
+      "description": {"resource": "nib_cpp_res:strings/setting_make_path_desc"},
       "default": ""
     },
     {
       "key": "lldb_dap_path",
       "type": "string",
-      "title": "lldb-dap Executable Path",
-      "description": "Optional custom path to lldb-dap (auto-detects PATH, Xcode, and LLVM when empty).",
+      "title": {"resource": "nib_cpp_res:strings/setting_lldb_dap_path_title"},
+      "description": {"resource": "nib_cpp_res:strings/setting_lldb_dap_path_desc"},
       "default": ""
     }
   ]
