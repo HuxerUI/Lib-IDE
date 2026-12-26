@@ -51,28 +51,6 @@ std::string LowerAscii(std::string_view input) {
   return out;
 }
 
-bool HasIgnoredSegment(std::string_view rel_path) {
-  static constexpr std::string_view kIgnored[] = {
-      ".git", "build", "cmake-build-debug", "cmake-build-release", "node_modules", "target", ".gradle", ".huxerui",
-  };
-  std::size_t pos = 0;
-  while (pos < rel_path.size()) {
-    const std::size_t slash = rel_path.find('/', pos);
-    const std::string_view seg =
-        slash == std::string_view::npos ? rel_path.substr(pos) : rel_path.substr(pos, slash - pos);
-    for (const std::string_view ignored : kIgnored) {
-      if (seg == ignored) {
-        return true;
-      }
-    }
-    if (slash == std::string_view::npos) {
-      break;
-    }
-    pos = slash + 1;
-  }
-  return false;
-}
-
 std::string ExtractRelativePath(std::string_view root_uri, std::string_view child_uri) {
   if (!child_uri.starts_with(root_uri) || child_uri.size() <= root_uri.size()) {
     return {};
@@ -232,7 +210,7 @@ Task<void> ApplyFileChangesToPathIndexAsync(
   }
   if (needs_rescan) {
     if (root_file) {
-      (void)co_await runtime->Paths()->IndexDirectoryAsync(root_file);
+      (void)co_await runtime->Paths()->IndexDirectoryAsync(root_file, runtime->Workspace()->IgnoredDirectories());
     }
     co_return;
   }
@@ -242,7 +220,7 @@ Task<void> ApplyFileChangesToPathIndexAsync(
       runtime->Paths()->RemoveByUri(norm);
     } else if (ch.kind == "created" || ch.kind == "renamed") {
       const std::string rel = ExtractRelativePath(root_uri, norm);
-      if (rel.empty() || HasIgnoredSegment(rel)) {
+      if (rel.empty() || runtime->Workspace()->IsPathIgnored(rel)) {
         continue;
       }
       auto resolved = co_await runtime->Vfs()->ResolveAsync(norm);
@@ -588,7 +566,7 @@ View ExplorerTreeBody(
                                               runtime->OpenDiffView(DiffSessionRequest{
                                                   .uri = "diff://git/" + node->rel_path,
                                                   .title = node->name + " (HEAD ↔ Working Tree)",
-                                                  .language_id = DocumentManager::DetectLanguageId(node->name),
+                                                  .language_id = runtime->Documents()->DetectLanguageForPath(node->name),
                                                   .original_text = head.Succeeded() ? head.Value() : std::string{},
                                                   .modified_text = curr.Succeeded() ? curr.Value() : std::string{},
                                                   .modified_target_uri = node->uri,

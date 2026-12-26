@@ -1,4 +1,6 @@
 #pragma once
+#ifndef HUXERUI_IDE_UI_CONTRACTS_H
+#define HUXERUI_IDE_UI_CONTRACTS_H
 
 /// @file
 /// @brief `View`-returning UI plugin extension contracts (`DocumentViewProvider`, `ToolPanelProvider`).
@@ -59,3 +61,5 @@ inline constexpr ExtensionPoint<DocumentViewProvider> DocumentViewProviders{"hux
 inline constexpr ExtensionPoint<ToolPanelProvider> ToolPanelProviders{"huxerui.ide.tool-panel-providers"};
 
 } // namespace huxerui::ide::sdk
+
+#endif // HUXERUI_IDE_UI_CONTRACTS_H

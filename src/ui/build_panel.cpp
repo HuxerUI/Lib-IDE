@@ -1,7 +1,9 @@
 #include "ui/internal_ui.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -205,7 +207,10 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
-  const auto tasks = UseTaskScope();
+  const auto app_tasks = UseApplicationTaskScope();
+  const auto tasks_menu = UseMenu();
+  const auto tasks_anchor = UseViewHandle();
+  const auto tasks_hovered = UseState(false);
 
   const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
   const std::uint64_t log_rev = runtime->Projects()->ObservableLogRevision();
@@ -221,9 +226,29 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const bool has_projects = !snap.projects.empty();
   const bool can_spawn = runtime->Capabilities().local_process;
 
+  const ProjectSnapshot* active_proj = nullptr;
+  std::string active_project_key = snap.active_project_key;
+  for (std::size_t i = 0; i < snap.projects.size() && i < snap.project_keys.size(); ++i) {
+    if (snap.project_keys[i] == snap.active_project_key) {
+      active_proj = &snap.projects[i];
+      break;
+    }
+  }
+  if (!active_proj && !snap.projects.empty()) {
+    active_proj = &snap.projects.front();
+    if (!snap.project_keys.empty()) {
+      active_project_key = snap.project_keys.front();
+    }
+  }
+  const std::vector<sdk::ProjectTask> active_project_tasks =
+      active_proj ? active_proj->tasks : std::vector<sdk::ProjectTask>{};
+  const bool has_tasks = !active_project_tasks.empty();
+
   const auto play_icon = ResolveIdeIcon("play", 13.0F);
   const auto stop_icon = ResolveIdeIcon("stop", 12.5F);
   const auto build_icon = ResolveIdeIcon("build", 13.0F);
+  const auto wrench_icon = ResolveIdeIcon("wrench", 12.0F);
+  const auto chevron_down_icon = ResolveIdeIcon("chevron_down", 11.0F);
   const auto refresh_icon = ResolveIdeIcon("refresh", 13.0F);
   const auto clear_icon = ResolveIdeIcon("eraser", 13.0F);
   const auto ok_icon = ResolveIdeIcon("circle_check", 13.0F);
@@ -373,6 +398,107 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
           [problems_only] { problems_only = !static_cast<bool>(problems_only); },
           13.0F
       ).Key("build-filter-problems"),
+      has_tasks && can_spawn && !is_busy
+          ? View(Row {
+                wrench_icon
+                    ? View(Image(*wrench_icon)
+                               .Tint(static_cast<bool>(tasks_hovered) ? theme.colors.on_surface : pal.muted_text)
+                               .With(Frame{.width = 12.0F, .height = 12.0F}))
+                    : View{},
+                Text("Tasks")
+                    .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium),
+                                     .foreground = static_cast<bool>(tasks_hovered) ? theme.colors.on_surface
+                                                                                    : theme.colors.on_surface_variant})
+                    .LineLimit(1),
+                chevron_down_icon
+                    ? View(Image(*chevron_down_icon)
+                               .Tint(pal.muted_text)
+                               .With(Frame{.width = 11.0F, .height = 11.0F}))
+                    : View{},
+            }
+                     .With(
+                         tasks_anchor,
+                         Frame{.height = 22.0F},
+                         Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+                         Spacing(4.0F),
+                         CrossAlign(CrossAxisAlignment::Center),
+                         Background{static_cast<bool>(tasks_hovered) ? pal.hover_bg : Color::Transparent()},
+                         Border(pal.hairline, 1.0F),
+                         CornerRadius(5.0F),
+                         PointerCursor(PointerCursorKind::Hand),
+                         Tooltip("Run Project Task")
+                     )
+                     .OnClick([runtime, app_tasks, tasks_menu, tasks_anchor, active_project_key,
+                               active_project_tasks] {
+                       auto cat_order = [](std::string_view cat) -> int {
+                         if (cat == "build") return 0;
+                         if (cat == "test") return 1;
+                         if (cat == "package") return 2;
+                         if (cat == "clean") return 3;
+                         return 4;
+                       };
+                       auto icon_for = [](std::string_view cat) -> std::string_view {
+                         if (cat == "test") return "circle_check";
+                         if (cat == "package") return "package";
+                         if (cat == "clean") return "eraser";
+                         return "build";
+                       };
+                       std::vector<const sdk::ProjectTask*> ordered;
+                       ordered.reserve(active_project_tasks.size());
+                       for (const auto& t : active_project_tasks) {
+                         ordered.push_back(&t);
+                       }
+                       std::stable_sort(ordered.begin(), ordered.end(),
+                                        [&](const sdk::ProjectTask* a, const sdk::ProjectTask* b) {
+                                          return cat_order(a->category) < cat_order(b->category);
+                                        });
+
+                       std::vector<MenuEntry> entries;
+                       int last_cat = -1;
+                       for (const auto* t : ordered) {
+                         const int c = cat_order(t->category);
+                         if (last_cat >= 0 && c != last_cat) {
+                           entries.push_back(MenuSection{});
+                         }
+                         last_cat = c;
+                         const std::string tid = t->id;
+                         const std::string tname = t->name.empty() ? t->id : t->name;
+                         entries.push_back(MakeIdeMenuItem(
+                             icon_for(t->category),
+                             tname,
+                             [runtime, app_tasks, active_project_key, tid, tname] {
+                               app_tasks.Launch([runtime, active_project_key, tid, tname]() -> Task<void> {
+                                 auto res = co_await runtime->Projects()->RunTaskAsync(active_project_key, tid);
+                                 if (!res.Succeeded()) {
+                                   runtime->Workbench()->SetStatusMessage(
+                                       tname + " failed: " + res.Error().message, true);
+                                 } else if (res.Value() == 0) {
+                                   runtime->Workbench()->SetStatusMessage(tname + " succeeded", false);
+                                 } else {
+                                   runtime->Workbench()->SetStatusMessage(
+                                       tname + " failed (exit " + std::to_string(res.Value()) + ")", true);
+                                 }
+                               });
+                             }
+                         ));
+                       }
+                       if (!entries.empty()) {
+                         tasks_menu.Show(
+                             tasks_anchor,
+                             std::move(entries),
+                             MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}}
+                         );
+                       }
+                     })
+                     .On<ViewEvents::Hover>([tasks_hovered](const HoverEvent& ev) {
+                       if (ev.type == HoverEventType::Enter) {
+                         tasks_hovered = true;
+                       } else if (ev.type == HoverEventType::Leave) {
+                         tasks_hovered = false;
+                       }
+                     })
+                     .Key("build-panel-tasks"))
+          : View{},
       has_projects && can_spawn && !is_busy && build_icon
           ? View(IconButton(*build_icon, "Build Active Target")
                      .With(Tooltip("Build Active Target"))

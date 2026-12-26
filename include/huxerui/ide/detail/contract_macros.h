@@ -1,4 +1,6 @@
 #pragma once
+#ifndef HUXERUI_IDE_DETAIL_CONTRACT_MACROS_H
+#define HUXERUI_IDE_DETAIL_CONTRACT_MACROS_H
 
 /// @file
 /// @brief Dual-mode remote contract annotations, `ExtensionPoint`, and `Subscription` aliases.
@@ -20,8 +22,11 @@
 
 #include <huxerui/task.h>
 
-#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT) || defined(HPK_GENERATOR) || defined(HPK_SDK_ABI)
 #include <huxerui/pluginkit/contract.h>
+#if !defined(HPK_GENERATOR)
+#include <huxerui/pluginkit/detail/subscription.h>
+#endif
 /// @brief Marks an interface for `Lib-PluginKit` remote binding generation.
 #define IDE_REMOTE HPK_REMOTE
 /// @brief Marks an interface with a stable contract identifier and positive schema version.
@@ -43,7 +48,7 @@
 
 namespace huxerui::ide::sdk {
 
-#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT) || defined(HPK_GENERATOR) || defined(HPK_SDK_ABI)
 
 /// @brief Typed identifier binding an extension contract interface to its PluginKit extension point.
 /// @tparam Interface Contract interface class annotated with `IDE_REMOTE_CONTRACT`.
@@ -233,3 +238,5 @@ private:
 #endif
 
 } // namespace huxerui::ide::sdk
+
+#endif // HUXERUI_IDE_DETAIL_CONTRACT_MACROS_H

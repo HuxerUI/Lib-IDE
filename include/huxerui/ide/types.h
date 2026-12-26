@@ -1,4 +1,6 @@
 #pragma once
+#ifndef HUXERUI_IDE_TYPES_H
+#define HUXERUI_IDE_TYPES_H
 
 /// @file
 /// @brief Wire-safe C++20 data transfer objects shared across `Lib-IDE` and external plugins.
@@ -213,7 +215,7 @@ enum class ProviderRole : std::uint8_t {
 
 /// @brief Static manifest metadata describing a registered `LanguageProvider`.
 struct LanguageDescriptor {
-  /// Stable unique provider identifier (for example `"nib.lsp.clangd"` or `"clice.cpp"`).
+  /// Stable unique provider identifier (for example `"lsp.clangd"` or `"clice.cpp"`).
   std::string provider_id;
   /// User-facing provider display name shown in status and settings UI.
   std::string display_name;
@@ -237,11 +239,9 @@ struct LanguageWorkspaceEnv {
   std::string workspace_root_uri;
   /// Target canonical lowercase language identifier.
   std::string language_id;
-  /// Optional directory path or URI containing `compile_commands.json`.
-  std::optional<std::string> compile_commands_dir;
   /// Optional SDK, sysroot, or compiler toolchain root path.
   std::optional<std::string> toolchain_root;
-  /// Extra provider-specific key/value properties (for example JDK home, classpath, target triple).
+  /// Extra provider-specific key/value properties (for example `cpp.compile_commands_dir`, `java.home`, `android.sdk`, target triple).
   std::map<std::string, std::string> properties;
 
   bool operator==(const LanguageWorkspaceEnv&) const = default;
@@ -737,6 +737,14 @@ enum class PanelZone : std::uint8_t {
   Float = 3,
 };
 
+/// @brief Logical grouping section within a vertical desktop Activity Rail.
+enum class PanelRailSection : std::uint8_t {
+  /// High-frequency workspace panels pinned at the top of the Activity Rail (Explorer, Search, Git, Outline).
+  Primary = 0,
+  /// Secondary utility or host management panels pinned to the bottom of the Left Activity Rail (e.g. Extensions).
+  Utility = 1,
+};
+
 /// @brief Static metadata describing a dockable tool panel registered in `PanelRegistry`.
 struct PanelDescriptor {
   /// Stable unique panel identifier (for example `"ide.explorer"`, `"ide.terminal"`, `"ide.git"`).
@@ -755,6 +763,8 @@ struct PanelDescriptor {
   std::int32_t preferred_extent_dp = 260;
   /// Display ordering key within a zone (lower values appear earlier; ties break by `id`).
   std::int32_t order = 100;
+  /// Vertical Activity Rail placement section when docked in `PanelZone::Left`.
+  PanelRailSection rail_section = PanelRailSection::Primary;
 
   bool operator==(const PanelDescriptor&) const = default;
 };
@@ -789,6 +799,8 @@ using sdk::DocumentChange;
 using sdk::DocumentViewDescriptor;
 /// @brief Re-exported host alias for `sdk::PanelDescriptor`.
 using sdk::PanelDescriptor;
+/// @brief Re-exported host alias for `sdk::PanelRailSection`.
+using sdk::PanelRailSection;
 /// @brief Re-exported host alias for `sdk::PanelZone`.
 using sdk::PanelZone;
 /// @brief Re-exported host alias for `sdk::ProjectSnapshot`.
@@ -801,3 +813,5 @@ using sdk::TextPosition;
 using sdk::TextRange;
 
 } // namespace huxerui::ide
+
+#endif // HUXERUI_IDE_TYPES_H

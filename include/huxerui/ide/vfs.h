@@ -275,7 +275,7 @@ private:
 ///
 /// @code{.cpp}
 /// auto vfs = std::make_shared<huxerui::ide::VfsRegistry>();
-/// auto draft = vfs->Memory()->PutFile("untitled-1.md", "# Hello Nib\n");
+/// auto draft = vfs->Memory()->PutFile("untitled-1.md", "# Hello IDE\n");
 /// auto text = co_await draft->ReadTextAsync();
 /// @endcode
 class VfsRegistry final {

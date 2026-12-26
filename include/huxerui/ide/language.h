@@ -25,6 +25,7 @@
 
 #include <huxerui/ide/contracts.h>
 #include <huxerui/ide/document.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/ide/workspace.h>
@@ -54,7 +55,7 @@ std::optional<std::string> FindExecutableOnPath(std::string_view executable_or_p
 /// `jdtls`, `rust-analyzer`, `pyright`, `typescript-language-server`, etc.) with zero hardcoded
 /// server logic inside `Lib-IDE`.
 struct LspServerConfig {
-  /// Stable unique provider identifier (for example `"nib.lsp.clice"`, `"nib.lsp.clangd"`).
+  /// Stable unique provider identifier (for example `"lsp.clice"`, `"lsp.clangd"`).
   std::string provider_id;
   /// User-facing server display name shown in status and diagnostics UI.
   std::string display_name;
@@ -306,8 +307,8 @@ public:
 
   /// @brief Subscribes to changes made via `SetPrimaryOverride()` (for example from the status bar menu).
   /// @param listener Callback invoked with `(language_id, override_value)`.
-  /// @return Unsubscribe closure.
-  std::function<void()> SubscribePrimaryOverrideChanged(
+  /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
+  IdeSubscription SubscribePrimaryOverrideChanged(
       std::function<void(std::string_view language_id, std::string_view override_value)> listener
   );
 
@@ -499,8 +500,8 @@ public:
 
   /// @brief Subscribes to per-URI diagnostic updates (used by mounted editor decoration providers).
   /// @param listener Callback invoked with the affected canonical URI (or empty string on global clear).
-  /// @return Unsubscribe closure.
-  std::function<void()> SubscribeDiagnosticsChanged(std::function<void(std::string_view uri)> listener);
+  /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
+  IdeSubscription SubscribeDiagnosticsChanged(std::function<void(std::string_view uri)> listener);
 
 private:
   friend struct detail::LanguageInternal;

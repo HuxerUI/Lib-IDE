@@ -27,12 +27,23 @@ std::string EventKindName(fswatch::WatchEventKind kind) {
   return "modified";
 }
 
+bool MatchesIgnorePattern(std::string_view segment, std::string_view pattern) noexcept {
+  if (pattern.empty() || segment.empty()) {
+    return false;
+  }
+  if (pattern.back() == '*') {
+    return segment.starts_with(pattern.substr(0, pattern.size() - 1));
+  }
+  return segment == pattern;
+}
+
 } // namespace
 
 struct WorkspaceService::Impl final {
   std::shared_ptr<VfsRegistry> vfs;
   mutable std::mutex mutex;
   detail::ReactiveCell<WorkspaceSnapshot> snapshot{};
+  std::vector<std::string> ignored_directories = WorkspaceService::DefaultIgnoredDirectories();
   std::map<std::string, std::shared_ptr<VirtualFile>, std::less<>> folder_roots;
   std::optional<fswatch::FileWatcher> watcher;
   std::optional<TaskScope> task_scope;
@@ -81,31 +92,6 @@ struct WorkspaceService::Impl final {
     }
   }
 };
-
-WorkspaceService::WatchSubscription::WatchSubscription(std::function<void()> unsubscribe)
-    : unsubscribe_(std::move(unsubscribe)) {}
-
-WorkspaceService::WatchSubscription::WatchSubscription(WatchSubscription&& other) noexcept
-    : unsubscribe_(std::exchange(other.unsubscribe_, {})) {}
-
-WorkspaceService::WatchSubscription& WorkspaceService::WatchSubscription::operator=(WatchSubscription&& other) noexcept {
-  if (this != &other) {
-    Reset();
-    unsubscribe_ = std::exchange(other.unsubscribe_, {});
-  }
-  return *this;
-}
-
-WorkspaceService::WatchSubscription::~WatchSubscription() {
-  Reset();
-}
-
-void WorkspaceService::WatchSubscription::Reset() noexcept {
-  if (unsubscribe_) {
-    auto fn = std::exchange(unsubscribe_, {});
-    fn();
-  }
-}
 
 WorkspaceService::WorkspaceService(std::shared_ptr<VfsRegistry> vfs) : impl_(std::make_shared<Impl>()) {
   impl_->vfs = std::move(vfs);
@@ -253,6 +239,61 @@ void WorkspaceService::BindTaskScope(TaskScope scope) {
 bool WorkspaceService::IsWatching() const noexcept {
   std::lock_guard lock(impl_->mutex);
   return impl_->watcher && impl_->watcher->IsRunning();
+}
+
+std::vector<std::string> WorkspaceService::DefaultIgnoredDirectories() {
+  return {
+      ".git",
+      "build",
+      "build-tests",
+      "cmake-build-*",
+      "node_modules",
+      "target",
+      ".gradle",
+      ".cxx",
+      ".huxerui",
+      ".cache",
+  };
+}
+
+void WorkspaceService::SetIgnoredDirectories(std::vector<std::string> patterns) {
+  std::lock_guard lock(impl_->mutex);
+  impl_->ignored_directories = std::move(patterns);
+}
+
+std::vector<std::string> WorkspaceService::IgnoredDirectories() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->ignored_directories;
+}
+
+bool WorkspaceService::IsDirectoryNameIgnored(std::string_view directory_name) const {
+  std::lock_guard lock(impl_->mutex);
+  for (const auto& pattern : impl_->ignored_directories) {
+    if (MatchesIgnorePattern(directory_name, pattern)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool WorkspaceService::IsPathIgnored(std::string_view relative_path) const {
+  std::lock_guard lock(impl_->mutex);
+  std::size_t pos = 0;
+  while (pos < relative_path.size()) {
+    const std::size_t slash = relative_path.find_first_of("/\\", pos);
+    const std::string_view seg =
+        slash == std::string_view::npos ? relative_path.substr(pos) : relative_path.substr(pos, slash - pos);
+    for (const auto& pattern : impl_->ignored_directories) {
+      if (MatchesIgnorePattern(seg, pattern)) {
+        return true;
+      }
+    }
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    pos = slash + 1;
+  }
+  return false;
 }
 
 } // namespace huxerui::ide

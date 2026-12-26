@@ -163,99 +163,50 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
 
 [[huxerui::composable]]
 View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
+  const std::uint64_t menu_rev = runtime->Menus()->ObservableRevision();
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)menu_rev;
+  (void)cmd_rev;
+
   std::vector<KeyChord> bound_chords;
-  auto cmd_item = [runtime, &bound_chords](std::string label, std::string id) {
-    MenuItem item(std::move(label), [runtime, id] { (void)runtime->Commands()->Execute(id); });
-    if (const auto desc = runtime->Commands()->Find(id); desc && desc->default_shortcut) {
-      const KeyChord chord = *desc->default_shortcut;
-      if (std::find(bound_chords.begin(), bound_chords.end(), chord) == bound_chords.end()) {
-        bound_chords.push_back(chord);
-        item = std::move(item).Shortcut(chord.key, chord.modifiers);
+  auto build_entry = [runtime, &bound_chords](const MenuItemContribution& contrib) -> MenuEntry {
+    if (!contrib.command_id.empty()) {
+      const std::string cmd_id = contrib.command_id;
+      MenuItem item(contrib.label, [runtime, cmd_id] { (void)runtime->Commands()->Execute(cmd_id); });
+      if (const auto desc = runtime->Commands()->Find(cmd_id); desc && desc->default_shortcut) {
+        const KeyChord chord = *desc->default_shortcut;
+        if (std::find(bound_chords.begin(), bound_chords.end(), chord) == bound_chords.end()) {
+          bound_chords.push_back(chord);
+          item = std::move(item).Shortcut(chord.key, chord.modifiers);
+        }
       }
+      return item;
     }
-    return item;
+    return MenuItem(contrib.label, contrib.action);
   };
 
+  const auto cmd_ctx = runtime->Commands()->ContextSnapshot();
   std::vector<MenuItem> menus;
-  menus.push_back(MenuItem(
-      "File",
-      std::vector<MenuEntry>{
-          cmd_item("New Untitled File", "ide.file.newDraft"),
-          cmd_item("Save", "ide.file.save"),
-          cmd_item("Save All", "ide.file.saveAll"),
-          MenuSection{},
-          cmd_item("Close Tab", "ide.file.close"),
-          cmd_item("Reopen Closed Tab", "ide.file.reopenClosed"),
-          cmd_item("Close Other Tabs", "ide.file.closeOthers"),
-          cmd_item("Close Saved Tabs", "ide.file.closeSaved"),
-          cmd_item("Close All Tabs", "ide.file.closeAll"),
-          MenuSection{},
-          cmd_item("Quick Open...", "ide.quickOpen"),
-          cmd_item("Settings...", "ide.view.settings"),
+  for (const auto& menu_desc : runtime->Menus()->AllMenus()) {
+    const auto items = runtime->Menus()->ItemsInMenu(menu_desc.id);
+    std::vector<MenuEntry> entries;
+    std::string last_group;
+    bool has_any = false;
+    for (const auto& contrib : items) {
+      if (!contrib.when.empty() && !cmd_ctx.EvaluateWhen(contrib.when)) {
+        continue;
       }
-  ));
-  menus.push_back(MenuItem(
-      "Edit",
-      std::vector<MenuEntry>{
-          MenuItem("Undo", [runtime] { (void)runtime->UndoActiveEditor(); }),
-          MenuItem("Redo", [runtime] { (void)runtime->RedoActiveEditor(); }),
-          MenuSection{},
-          cmd_item("Find in File...", "ide.edit.find"),
-          cmd_item("Find and Replace...", "ide.edit.replace"),
-          cmd_item("Find in Files", "ide.search.findInFiles"),
-          MenuSection{},
-          cmd_item("Go to Line...", "ide.edit.gotoLine"),
+      if (has_any && contrib.group != last_group) {
+        entries.push_back(MenuSection{});
       }
-  ));
-  menus.push_back(MenuItem(
-      "View",
-      std::vector<MenuEntry>{
-          cmd_item("Command Palette...", "ide.commandPalette"),
-          MenuSection{},
-          cmd_item("Explorer", "ide.explorer.focus"),
-          cmd_item("Search", "ide.search.findInFiles"),
-          cmd_item("Source Control", "ide.git.focus"),
-          cmd_item("Terminal", "ide.terminal.toggle"),
-          cmd_item("Debug", "ide.panel.debug"),
-          cmd_item("Build & Run", "ide.build.toggle"),
-          cmd_item("Output", "ide.output.toggle"),
-          MenuSection{},
-          cmd_item("Zoom In", "ide.view.zoomIn"),
-          cmd_item("Zoom Out", "ide.view.zoomOut"),
-          cmd_item("Reset Font Size", "ide.view.zoomReset"),
-          MenuSection{},
-          cmd_item("Toggle Word Wrap", "ide.view.toggleWordWrap"),
-          cmd_item("Toggle Whitespace", "ide.view.toggleWhitespace"),
-          cmd_item("Toggle Line Numbers", "ide.view.toggleLineNumbers"),
-          MenuSection{},
-          cmd_item("Toggle Left Sidebar", "ide.view.toggleLeftZone"),
-          cmd_item("Toggle Right Sidebar", "ide.view.toggleRightZone"),
-          cmd_item("Toggle Bottom Panel", "ide.view.toggleBottomZone"),
-          MenuSection{},
-          cmd_item("Toggle Light / Dark Theme", "ide.view.toggleTheme"),
-      }
-  ));
-  menus.push_back(MenuItem(
-      "Run",
-      std::vector<MenuEntry>{
-          cmd_item("Build Active Target", "ide.project.build"),
-          cmd_item("Run Active Configuration", "ide.project.run"),
-          cmd_item("Stop Running Task", "ide.project.stop"),
-          MenuSection{},
-          cmd_item("Start / Continue Debugging", "ide.debug.start"),
-          cmd_item("Stop Debugging", "ide.debug.stop"),
-          cmd_item("Pause Debugging", "ide.debug.pause"),
-          cmd_item("Step Over", "ide.debug.stepOver"),
-          cmd_item("Step Into", "ide.debug.stepInto"),
-          cmd_item("Step Out", "ide.debug.stepOut"),
-          MenuSection{},
-          cmd_item("Toggle Breakpoint", "ide.debug.toggleBreakpoint"),
-          cmd_item("Remove All Breakpoints", "ide.debug.clearBreakpoints"),
-          MenuSection{},
-          cmd_item("Sync Projects", "ide.project.sync"),
-          cmd_item("Refresh Target Devices", "ide.project.refreshDevices"),
-      }
-  ));
+      entries.push_back(build_entry(contrib));
+      last_group = contrib.group;
+      has_any = true;
+    }
+    if (!entries.empty()) {
+      menus.push_back(MenuItem(menu_desc.title, std::move(entries)));
+    }
+  }
 
   return MenuBar(std::move(menus));
 }
@@ -512,182 +463,10 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
 }
 
-void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
+void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& features) {
   std::weak_ptr<IdeRuntime> weak_rt = runtime.weak_from_this();
 
-  // Explorer panel (Left, default hidden -> 0px empty/collapsed footprint until opened).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.explorer",
-          .title = "Explorer",
-          .icon_id = "explorer",
-          .preferred_zone = PanelZone::Left,
-          .allowed_zones = {PanelZone::Left, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 260,
-          .order = 10,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return ExplorerPanelView(rt); }
-  );
-
-  // Global Workspace Search panel.
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.search",
-          .title = "Search",
-          .icon_id = "search",
-          .preferred_zone = PanelZone::Left,
-          .allowed_zones = {PanelZone::Left, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 280,
-          .order = 20,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return SearchPanelView(rt); }
-  );
-
-#if defined(HUXERUI_IDE_HAS_GIT)
-  // Git Source Control panel (native platforms with libgit2).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.git",
-          .title = "Source Control",
-          .icon_id = "git",
-          .preferred_zone = PanelZone::Left,
-          .allowed_zones = {PanelZone::Left, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 280,
-          .order = 30,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return GitPanelView(rt); }
-  );
-#endif
-
-  // Document Outline symbol hierarchy panel (Left/Right sidebar).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.outline",
-          .title = "Outline",
-          .icon_id = "tree_view",
-          .preferred_zone = PanelZone::Left,
-          .allowed_zones = {PanelZone::Left, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 260,
-          .order = 40,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return OutlinePanelView(rt); }
-  );
-
-#if defined(HUXERUI_IDE_HAS_TERMINAL)
-  // Embedded Terminal panel (Bottom, lazy-mounted only when opened).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.terminal",
-          .title = "Terminal",
-          .icon_id = "terminal",
-          .preferred_zone = PanelZone::Bottom,
-          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 240,
-          .order = 10,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return TerminalPanelView(rt); }
-  );
-#endif
-
-  // Workspace Problems diagnostic list panel (Bottom, alongside Terminal and Build).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.problems",
-          .title = "Problems",
-          .icon_id = "warning",
-          .preferred_zone = PanelZone::Bottom,
-          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 240,
-          .order = 12,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return ProblemsPanelView(rt); }
-  );
-
-  // DAP Debug workbench panel (Bottom by default; zero footprint until debugging starts).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.debug",
-          .title = "Debug",
-          .icon_id = "bug",
-          .preferred_zone = PanelZone::Bottom,
-          .allowed_zones = {PanelZone::Bottom, PanelZone::Left, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 270,
-          .order = 25,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return DebugPanelView(rt); }
-  );
-
-  // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.build",
-          .title = "Build",
-          .icon_id = "build",
-          .preferred_zone = PanelZone::Bottom,
-          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 240,
-          .order = 15,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return BuildPanelView(rt); }
-  );
-
-  // Output activity log panel (Bottom, alongside Terminal and Build).
-  runtime.Panels()->RegisterPanel(
-      PanelDescriptor{
-          .id = "ide.output",
-          .title = "Output",
-          .icon_id = "output",
-          .preferred_zone = PanelZone::Bottom,
-          .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
-          .default_visible = false,
-          .preferred_extent_dp = 220,
-          .order = 20,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt) { return OutputPanelView(rt); }
-  );
-
-#if defined(HUXERUI_IDE_HAS_MARKDOWN)
-  // Markdown live split preview document view provider.
-  runtime.DocumentViews()->RegisterView(
-      DocumentViewDescriptor{
-          .id = "ide.markdown.preview",
-          .title = "Markdown Preview",
-          .extensions = {"md", "markdown", "mdown"},
-          .supports_split = true,
-          .priority = 100,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
-        return MarkdownPreviewView(rt, uri);
-      }
-  );
-#endif
-
-#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-  // Side-by-side / Unified Diff document view provider (`diff://` scheme).
-  runtime.DocumentViews()->RegisterView(
-      DocumentViewDescriptor{
-          .id = "ide.diff.viewer",
-          .title = "Diff Viewer",
-          .icon_id = "diff",
-          .schemes = {"diff"},
-          .supports_split = false,
-          .priority = 200,
-      },
-      [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
-        return DiffDocumentView(rt, uri);
-      }
-  );
-#endif
-
-  // Categorized, searchable Settings editor tab (`settings://` scheme).
+  // Categorized, searchable Settings editor tab (`settings://` scheme) is always registered.
   runtime.DocumentViews()->RegisterView(
       DocumentViewDescriptor{
           .id = "ide.settings.editor",
@@ -702,88 +481,354 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime) {
       }
   );
 
-  // Built-in navigation & panel focus commands.
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.explorer.focus",
-          .title = "Focus Explorer",
-          .category = "View",
-          .default_shortcut = KeyChord{Key::E, CommandRegistry::PrimaryModifier(true)},
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.explorer", true);
+  // Explorer panel (Left, default hidden -> 0px empty/collapsed footprint until opened).
+  if (features.explorer) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.explorer",
+            .title = "Explorer",
+            .icon_id = "explorer",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 260,
+            .order = 10,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return ExplorerPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.explorer.focus",
+            .title = "Focus Explorer",
+            .category = "View",
+            .default_shortcut = KeyChord{Key::E, CommandRegistry::PrimaryModifier(true)},
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.explorer", true);
+          }
         }
-      }
-  );
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Explorer", .command_id = "ide.explorer.focus", .group = "2_panels", .order = 10});
+  }
 
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.search.findInFiles",
-          .title = "Find in Files",
-          .category = "Search",
-          .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier(true)},
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.search", false);
+  // Global Workspace Search panel.
+  if (features.search) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.search",
+            .title = "Search",
+            .icon_id = "search",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 280,
+            .order = 20,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return SearchPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.search.findInFiles",
+            .title = "Find in Files",
+            .category = "Search",
+            .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier(true)},
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.search", false);
+          }
         }
-      }
-  );
+    );
+    runtime.Menus()->RegisterItem("edit", {.label = "Find in Files", .command_id = "ide.search.findInFiles", .group = "2_find", .order = 30});
+    runtime.Menus()->RegisterItem("view", {.label = "Search", .command_id = "ide.search.findInFiles", .group = "2_panels", .order = 20});
+  }
 
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.git.focus",
-          .title = "Focus Source Control",
-          .category = "Git",
-          .default_shortcut = KeyChord{Key::G, CommandRegistry::PrimaryModifier(true)},
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.git", true);
+#if defined(HUXERUI_IDE_HAS_GIT)
+  // Git Source Control panel (native platforms with libgit2).
+  if (features.git) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.git",
+            .title = "Source Control",
+            .icon_id = "git",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 280,
+            .order = 30,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return GitPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.git.focus",
+            .title = "Focus Source Control",
+            .category = "Git",
+            .default_shortcut = KeyChord{Key::G, CommandRegistry::PrimaryModifier(true)},
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.git", true);
+          }
         }
-      }
-  );
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Source Control", .command_id = "ide.git.focus", .group = "2_panels", .order = 30});
+  }
+#endif
 
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.terminal.toggle",
-          .title = "Toggle Terminal",
-          .category = "Terminal",
-          .default_shortcut = KeyChord{Key::Backquote, KeyModifiers{.control = true}},
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.terminal", true);
-        }
-      }
-  );
+  // Document Outline symbol hierarchy panel (Left/Right sidebar).
+  if (features.outline) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.outline",
+            .title = "Outline",
+            .icon_id = "tree_view",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 260,
+            .order = 40,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return OutlinePanelView(rt); }
+    );
+  }
 
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.build.toggle",
-          .title = "Toggle Build & Run Panel",
-          .category = "View",
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.build", false);
+  // External Extensions management panel & detail view (`extension://`).
+  if (features.extensions) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.extensions",
+            .title = "Extensions",
+            .icon_id = "extensions",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 280,
+            .order = 50,
+            .rail_section = PanelRailSection::Utility,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return ExtensionsPanelView(rt); }
+    );
+    runtime.DocumentViews()->RegisterView(
+        DocumentViewDescriptor{
+            .id = "ide.extension.detail",
+            .title = "Extension",
+            .icon_id = "extensions",
+            .schemes = {"extension"},
+            .supports_split = false,
+            .priority = 300,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+          return ExtensionDetailDocumentView(rt, uri);
         }
-      }
-  );
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.panel.extensions",
+            .title = "Toggle Extensions Panel",
+            .category = "View",
+            .default_shortcut = KeyChord{Key::X, CommandRegistry::PrimaryModifier(true)},
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.extensions", true);
+          }
+        }
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Extensions", .command_id = "ide.panel.extensions", .group = "2_panels", .order = 40});
+  }
 
-  runtime.Commands()->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.output.toggle",
-          .title = "Toggle Output Panel",
-          .category = "View",
-      },
-      [weak_rt](std::string_view) {
-        if (auto rt = weak_rt.lock()) {
-          rt->Workbench()->ShowPanel("ide.output", true);
+#if defined(HUXERUI_IDE_HAS_TERMINAL)
+  // Embedded Terminal panel (Bottom, lazy-mounted only when opened).
+  if (features.terminal) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.terminal",
+            .title = "Terminal",
+            .icon_id = "terminal",
+            .preferred_zone = PanelZone::Bottom,
+            .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 240,
+            .order = 10,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return TerminalPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.terminal.toggle",
+            .title = "Toggle Terminal",
+            .category = "Terminal",
+            .default_shortcut = KeyChord{Key::Backquote, KeyModifiers{.control = true}},
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.terminal", true);
+          }
         }
-      }
-  );
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Terminal", .command_id = "ide.terminal.toggle", .group = "2_panels", .order = 50});
+  }
+#endif
+
+  // Workspace Problems diagnostic list panel (Bottom, alongside Terminal and Build).
+  if (features.problems) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.problems",
+            .title = "Problems",
+            .icon_id = "warning",
+            .preferred_zone = PanelZone::Bottom,
+            .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 240,
+            .order = 12,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return ProblemsPanelView(rt); }
+    );
+  }
+
+  // DAP Debug workbench panel (Bottom by default; zero footprint until debugging starts).
+  if (features.debug) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.debug",
+            .title = "Debug",
+            .icon_id = "bug",
+            .preferred_zone = PanelZone::Bottom,
+            .allowed_zones = {PanelZone::Bottom, PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 270,
+            .order = 25,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return DebugPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.panel.debug",
+            .title = "Toggle Debug Panel",
+            .category = "View",
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.debug", true);
+          }
+        }
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Debug", .command_id = "ide.panel.debug", .group = "2_panels", .order = 60});
+    runtime.Menus()->RegisterItem("run", {.label = "Start / Continue Debugging", .command_id = "ide.debug.start", .group = "2_debug", .order = 10});
+    runtime.Menus()->RegisterItem("run", {.label = "Stop Debugging", .command_id = "ide.debug.stop", .group = "2_debug", .order = 20});
+    runtime.Menus()->RegisterItem("run", {.label = "Pause Debugging", .command_id = "ide.debug.pause", .group = "2_debug", .order = 30});
+    runtime.Menus()->RegisterItem("run", {.label = "Step Over", .command_id = "ide.debug.stepOver", .group = "2_debug", .order = 40});
+    runtime.Menus()->RegisterItem("run", {.label = "Step Into", .command_id = "ide.debug.stepInto", .group = "2_debug", .order = 50});
+    runtime.Menus()->RegisterItem("run", {.label = "Step Out", .command_id = "ide.debug.stepOut", .group = "2_debug", .order = 60});
+    runtime.Menus()->RegisterItem("run", {.label = "Toggle Breakpoint", .command_id = "ide.debug.toggleBreakpoint", .group = "3_breakpoints", .order = 10});
+    runtime.Menus()->RegisterItem("run", {.label = "Remove All Breakpoints", .command_id = "ide.debug.clearBreakpoints", .group = "3_breakpoints", .order = 20});
+  }
+
+  // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).
+  if (features.build) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.build",
+            .title = "Build",
+            .icon_id = "build",
+            .preferred_zone = PanelZone::Bottom,
+            .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 240,
+            .order = 15,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return BuildPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.build.toggle",
+            .title = "Toggle Build & Run Panel",
+            .category = "View",
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.build", false);
+          }
+        }
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Build & Run", .command_id = "ide.build.toggle", .group = "2_panels", .order = 70});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.active", .label = "Build Active Target", .command_id = "ide.project.build", .group = "1_build", .order = 10, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.clean", .label = "Clean Project", .command_id = "ide.project.clean", .group = "1_build", .order = 20, .when = "hasProjectCleanTask"});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.sync", .label = "Sync Projects", .command_id = "ide.project.sync", .group = "1_build", .order = 30, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.active", .label = "Run Active Configuration", .command_id = "ide.project.run", .group = "1_run", .order = 10, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.stop", .label = "Stop Running Task", .command_id = "ide.project.stop", .group = "1_run", .order = 20, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.devices", .label = "Refresh Target Devices", .command_id = "ide.project.refreshDevices", .group = "4_devices", .order = 10, .when = "hasProjects"});
+  }
+
+  // Output activity log panel (Bottom, alongside Terminal and Build).
+  if (features.output) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.output",
+            .title = "Output",
+            .icon_id = "output",
+            .preferred_zone = PanelZone::Bottom,
+            .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 220,
+            .order = 20,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return OutputPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.output.toggle",
+            .title = "Toggle Output Panel",
+            .category = "View",
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.output", true);
+          }
+        }
+    );
+    runtime.Menus()->RegisterItem("view", {.label = "Output", .command_id = "ide.output.toggle", .group = "2_panels", .order = 80});
+  }
+
+#if defined(HUXERUI_IDE_HAS_MARKDOWN)
+  // Markdown live split preview document view provider.
+  if (features.markdown_preview) {
+    runtime.DocumentViews()->RegisterView(
+        DocumentViewDescriptor{
+            .id = "ide.markdown.preview",
+            .title = "Markdown Preview",
+            .extensions = {"md", "markdown", "mdown"},
+            .supports_split = true,
+            .priority = 100,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+          return MarkdownPreviewView(rt, uri);
+        }
+    );
+  }
+#endif
+
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+  // Side-by-side / Unified Diff document view provider (`diff://` scheme).
+  if (features.diff_viewer) {
+    runtime.DocumentViews()->RegisterView(
+        DocumentViewDescriptor{
+            .id = "ide.diff.viewer",
+            .title = "Diff Viewer",
+            .icon_id = "diff",
+            .schemes = {"diff"},
+            .supports_split = false,
+            .priority = 200,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt, const std::string& uri) {
+          return DiffDocumentView(rt, uri);
+        }
+    );
+  }
+#endif
 }
 
 } // namespace huxerui::ide::ui

@@ -10,6 +10,16 @@ endif ()
 
 project(nib VERSION 0.1.0 LANGUAGES NONE)
 
+# Enable Lib-PluginKit external plugin host by default on desktop platforms.
+set(_nib_pluginkit_default OFF)
+if (NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
+    set(_nib_pluginkit_default ON)
+endif ()
+option(HUXERUI_IDE_ENABLE_PLUGINKIT "Enable HuxerUI::PluginKit external plugin host" ${_nib_pluginkit_default})
+if (HUXERUI_IDE_ENABLE_PLUGINKIT)
+    set(HUXERUI_IDE_PLUGIN_SDK_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/plugin-sdk/$<CONFIG>" CACHE STRING "" FORCE)
+endif ()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
 
 file(GLOB_RECURSE APP_SOURCE_FILES CONFIGURE_DEPENDS
@@ -53,9 +63,13 @@ huxerui_add_resources(nib
         NAMESPACE app
 )
 
-huxerui_configure_project_app(nib)
-
 huxerui_use_library(nib
         TARGET HuxerUI::IDE
         PATH "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
+
+if (HUXERUI_IDE_ENABLE_PLUGINKIT)
+    hpk_use_worker(nib)
+endif ()
+
+huxerui_configure_project_app(nib)

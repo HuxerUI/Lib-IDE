@@ -194,6 +194,159 @@ std::vector<DocumentViewRegistration> DocumentViewRegistry::AllViews() const {
 }
 
 // ---------------------------------------------------------------------------
+// MenuRegistry
+// ---------------------------------------------------------------------------
+
+struct MenuRegistry::Impl final {
+  mutable std::mutex mutex;
+  std::vector<MenuDescriptor> menus;
+  std::map<std::string, std::vector<MenuItemContribution>, std::less<>> items_by_menu;
+  std::uint64_t next_anon_id = 1;
+  detail::ReactiveCell<std::uint64_t> revision{1};
+
+  void BumpRevision() {
+    revision.Set(revision.Get() + 1);
+  }
+};
+
+MenuRegistry::MenuRegistry() : impl_(std::make_shared<Impl>()) {}
+MenuRegistry::~MenuRegistry() = default;
+
+void MenuRegistry::RegisterMenu(MenuDescriptor menu) {
+  if (menu.id.empty() || menu.title.empty()) {
+    return;
+  }
+  {
+    std::lock_guard lock(impl_->mutex);
+    bool updated = false;
+    for (auto& existing : impl_->menus) {
+      if (existing.id == menu.id) {
+        existing = std::move(menu);
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      impl_->menus.push_back(std::move(menu));
+    }
+    std::sort(impl_->menus.begin(), impl_->menus.end(),
+              [](const MenuDescriptor& a, const MenuDescriptor& b) {
+                if (a.order != b.order) {
+                  return a.order < b.order;
+                }
+                return a.id < b.id;
+              });
+  }
+  impl_->BumpRevision();
+}
+
+bool MenuRegistry::UnregisterMenu(std::string_view menu_id) {
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const auto before = impl_->menus.size();
+    std::erase_if(impl_->menus, [&](const MenuDescriptor& m) { return m.id == menu_id; });
+    if (const auto it = impl_->items_by_menu.find(menu_id); it != impl_->items_by_menu.end()) {
+      impl_->items_by_menu.erase(it);
+    }
+    removed = impl_->menus.size() != before;
+  }
+  if (removed) {
+    impl_->BumpRevision();
+  }
+  return removed;
+}
+
+void MenuRegistry::RegisterItem(std::string menu_id, MenuItemContribution item) {
+  if (menu_id.empty() || item.label.empty() || (item.command_id.empty() && !item.action)) {
+    return;
+  }
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (item.id.empty()) {
+      item.id = !item.command_id.empty()
+                    ? item.command_id
+                    : ("item." + std::to_string(impl_->next_anon_id++));
+    }
+    auto& list = impl_->items_by_menu[menu_id];
+    bool updated = false;
+    for (auto& existing : list) {
+      if (existing.id == item.id) {
+        existing = std::move(item);
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      list.push_back(std::move(item));
+    }
+    std::sort(list.begin(), list.end(),
+              [](const MenuItemContribution& a, const MenuItemContribution& b) {
+                if (a.group != b.group) {
+                  return a.group < b.group;
+                }
+                if (a.order != b.order) {
+                  return a.order < b.order;
+                }
+                return a.id < b.id;
+              });
+  }
+  impl_->BumpRevision();
+}
+
+bool MenuRegistry::UnregisterItem(std::string_view menu_id, std::string_view item_id) {
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (const auto it = impl_->items_by_menu.find(menu_id); it != impl_->items_by_menu.end()) {
+      const auto before = it->second.size();
+      std::erase_if(it->second, [&](const MenuItemContribution& item) { return item.id == item_id; });
+      removed = it->second.size() != before;
+    }
+  }
+  if (removed) {
+    impl_->BumpRevision();
+  }
+  return removed;
+}
+
+std::size_t MenuRegistry::UnregisterPlugin(std::string_view plugin_id) {
+  if (plugin_id.empty()) {
+    return 0;
+  }
+  std::size_t removed = 0;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& [_, list] : impl_->items_by_menu) {
+      const auto before = list.size();
+      std::erase_if(list, [&](const MenuItemContribution& item) { return item.plugin_id == plugin_id; });
+      removed += before - list.size();
+    }
+  }
+  if (removed > 0) {
+    impl_->BumpRevision();
+  }
+  return removed;
+}
+
+std::vector<MenuDescriptor> MenuRegistry::AllMenus() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->menus;
+}
+
+std::vector<MenuItemContribution> MenuRegistry::ItemsInMenu(std::string_view menu_id) const {
+  std::lock_guard lock(impl_->mutex);
+  if (const auto it = impl_->items_by_menu.find(menu_id); it != impl_->items_by_menu.end()) {
+    return it->second;
+  }
+  return {};
+}
+
+State<std::uint64_t> MenuRegistry::ObservableRevision() const {
+  return impl_->revision.Observable();
+}
+
+// ---------------------------------------------------------------------------
 // WorkbenchController
 // ---------------------------------------------------------------------------
 
@@ -224,18 +377,10 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<std::uint64_t> view_mode_revision{1};
   detail::ReactiveCell<std::uint64_t> layout_revision{1};
 
-  detail::ReactiveCell<bool> word_wrap{false};
-  detail::ReactiveCell<std::uint32_t> tab_size{2};
-  detail::ReactiveCell<bool> insert_spaces{true};
   detail::ReactiveCell<bool> find_bar_visible{false};
   detail::ReactiveCell<bool> find_bar_replace_mode{false};
   detail::ReactiveCell<bool> goto_line_visible{false};
   detail::ReactiveCell<std::string> reveal_explorer_uri{};
-  detail::ReactiveCell<float> editor_font_size{13.5F};
-  detail::ReactiveCell<bool> show_whitespace{false};
-  detail::ReactiveCell<bool> show_line_numbers{true};
-  detail::ReactiveCell<bool> diff_aligned_default{true};
-  detail::ReactiveCell<bool> settings_visible{false};
   detail::ReactiveCell<std::vector<OutputLogEntry>> output_logs{};
   std::atomic<std::uint64_t> next_log_id{1};
 
@@ -439,7 +584,6 @@ void WorkbenchController::SetQuickOpenVisible(bool visible) {
   if (visible) {
     impl_->command_palette_visible.Set(false);
     impl_->goto_line_visible.Set(false);
-    impl_->settings_visible.Set(false);
   }
   impl_->quick_open_visible.Set(visible);
 }
@@ -449,7 +593,6 @@ void WorkbenchController::SetCommandPaletteVisible(bool visible) {
   if (visible) {
     impl_->quick_open_visible.Set(false);
     impl_->goto_line_visible.Set(false);
-    impl_->settings_visible.Set(false);
   }
   impl_->command_palette_visible.Set(visible);
 }
@@ -471,17 +614,6 @@ void WorkbenchController::SetStatusMessage(std::string message, bool is_error) {
   impl_->status_message.Set(std::move(message));
 }
 
-bool WorkbenchController::IsWordWrapEnabled() const { return impl_->word_wrap.Get(); }
-void WorkbenchController::SetWordWrapEnabled(bool enabled) { impl_->word_wrap.Set(enabled); }
-
-std::uint32_t WorkbenchController::TabSize() const { return impl_->tab_size.Get(); }
-void WorkbenchController::SetTabSize(std::uint32_t spaces) {
-  impl_->tab_size.Set(std::clamp<std::uint32_t>(spaces, 1U, 16U));
-}
-
-bool WorkbenchController::InsertSpaces() const { return impl_->insert_spaces.Get(); }
-void WorkbenchController::SetInsertSpaces(bool insert_spaces) { impl_->insert_spaces.Set(insert_spaces); }
-
 bool WorkbenchController::IsFindBarVisible() const { return impl_->find_bar_visible.Get(); }
 bool WorkbenchController::IsFindBarReplaceMode() const { return impl_->find_bar_replace_mode.Get(); }
 void WorkbenchController::SetFindBarVisible(bool visible, bool replace_mode) {
@@ -494,7 +626,6 @@ void WorkbenchController::SetGotoLineVisible(bool visible) {
   if (visible) {
     impl_->quick_open_visible.Set(false);
     impl_->command_palette_visible.Set(false);
-    impl_->settings_visible.Set(false);
   }
   impl_->goto_line_visible.Set(visible);
 }
@@ -505,30 +636,6 @@ void WorkbenchController::RevealInExplorer(std::string uri) {
   }
   impl_->reveal_explorer_uri.Set(VfsRegistry::NormalizeUri(uri));
   ShowPanel("ide.explorer", false);
-}
-
-float WorkbenchController::EditorFontSize() const { return impl_->editor_font_size.Get(); }
-void WorkbenchController::SetEditorFontSize(float size_dp) {
-  impl_->editor_font_size.Set(std::clamp(size_dp, 9.0F, 28.0F));
-}
-
-bool WorkbenchController::ShowWhitespace() const { return impl_->show_whitespace.Get(); }
-void WorkbenchController::SetShowWhitespace(bool show) { impl_->show_whitespace.Set(show); }
-
-bool WorkbenchController::ShowLineNumbers() const { return impl_->show_line_numbers.Get(); }
-void WorkbenchController::SetShowLineNumbers(bool show) { impl_->show_line_numbers.Set(show); }
-
-bool WorkbenchController::IsDiffAlignedByDefault() const { return impl_->diff_aligned_default.Get(); }
-void WorkbenchController::SetDiffAlignedByDefault(bool aligned) { impl_->diff_aligned_default.Set(aligned); }
-
-bool WorkbenchController::IsSettingsVisible() const { return impl_->settings_visible.Get(); }
-void WorkbenchController::SetSettingsVisible(bool visible) {
-  if (visible) {
-    impl_->quick_open_visible.Set(false);
-    impl_->command_palette_visible.Set(false);
-    impl_->goto_line_visible.Set(false);
-  }
-  impl_->settings_visible.Set(visible);
 }
 
 void WorkbenchController::AppendOutput(std::string source, std::string message, bool is_error) {
@@ -595,9 +702,6 @@ State<bool> WorkbenchController::ObservableStatusIsError() const { return impl_-
 State<std::uint64_t> WorkbenchController::ObservableViewModeRevision() const {
   return impl_->view_mode_revision.Observable();
 }
-State<bool> WorkbenchController::ObservableWordWrap() const { return impl_->word_wrap.Observable(); }
-State<std::uint32_t> WorkbenchController::ObservableTabSize() const { return impl_->tab_size.Observable(); }
-State<bool> WorkbenchController::ObservableInsertSpaces() const { return impl_->insert_spaces.Observable(); }
 State<bool> WorkbenchController::ObservableFindBarVisible() const { return impl_->find_bar_visible.Observable(); }
 State<bool> WorkbenchController::ObservableFindBarReplaceMode() const {
   return impl_->find_bar_replace_mode.Observable();
@@ -606,13 +710,6 @@ State<bool> WorkbenchController::ObservableGotoLineVisible() const { return impl
 State<std::string> WorkbenchController::ObservableRevealExplorerUri() const {
   return impl_->reveal_explorer_uri.Observable();
 }
-State<float> WorkbenchController::ObservableEditorFontSize() const { return impl_->editor_font_size.Observable(); }
-State<bool> WorkbenchController::ObservableShowWhitespace() const { return impl_->show_whitespace.Observable(); }
-State<bool> WorkbenchController::ObservableShowLineNumbers() const { return impl_->show_line_numbers.Observable(); }
-State<bool> WorkbenchController::ObservableDiffAlignedByDefault() const {
-  return impl_->diff_aligned_default.Observable();
-}
-State<bool> WorkbenchController::ObservableSettingsVisible() const { return impl_->settings_visible.Observable(); }
 State<std::vector<OutputLogEntry>> WorkbenchController::ObservableOutputLogs() const {
   return impl_->output_logs.Observable();
 }

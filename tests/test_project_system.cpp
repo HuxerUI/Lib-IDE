@@ -176,6 +176,18 @@ public:
             .module_id = sys_id_ + ":app",
             .category = "test",
         },
+        sdk::ProjectTask{
+            .id = sys_id_ + ":package",
+            .name = "Package " + proj_name_,
+            .module_id = sys_id_ + ":app",
+            .category = "package",
+        },
+        sdk::ProjectTask{
+            .id = sys_id_ + ":clean",
+            .name = "Clean " + proj_name_,
+            .module_id = sys_id_ + ":app",
+            .category = "clean",
+        },
     };
     snap.run_configs = {
         sdk::RunConfig{
@@ -220,7 +232,7 @@ public:
         sdk::LanguageWorkspaceEnv{
             .workspace_root_uri = snap.root_uri,
             .language_id = "cpp",
-            .compile_commands_dir = compile_dir_,
+            .properties = {{"cpp.compile_commands_dir", compile_dir_}},
         },
     };
     co_return snap;
@@ -247,6 +259,12 @@ public:
       std::shared_ptr<sdk::OutputSink> output
   ) override {
     last_task_id = task_id;
+    if (task_id.ends_with(":clean")) {
+      if (output) {
+        co_await output->OnOutputAsync("$ mock-clean " + task_id + "\n", false);
+      }
+      co_return 0;
+    }
     if (output) {
       co_await output->OnOutputAsync("$ mock-build " + task_id + "\n", false);
       co_await output->OnOutputAsync("\x1b[33msrc/demo.cpp:1:1: warning: unused value\x1b[0m\n", true);
@@ -391,6 +409,9 @@ int main() {
       }
   );
   std::atomic<int> env_callback_count{0};
+  std::atomic<int> snap_callback_count{0};
+  IdeSubscription env_sub;
+  IdeSubscription snap_sub;
 
   const Application app{
       ProjectTestHostApp,
@@ -420,8 +441,11 @@ int main() {
                         },
                         beta
                     );
-                    (void)rt.Projects()->SubscribeLanguageEnvsChanged(
+                    env_sub = rt.Projects()->SubscribeLanguageEnvsChanged(
                         [&](std::vector<sdk::LanguageWorkspaceEnv>) { ++env_callback_count; }
+                    );
+                    snap_sub = rt.Projects()->SubscribeSnapshotChanged(
+                        [&](const ProjectServiceSnapshot&) { ++snap_callback_count; }
                     );
                   }},
               }),
@@ -497,6 +521,20 @@ int main() {
   EXPECT(runtime->Workspace()->Mode() == WorkspaceMode::L1_Directory);
   EXPECT(!ui.Find(testing::UiSelector::Key("titlebar-project-cluster")).Exists());
   EXPECT(!ui.Find(testing::UiSelector::Key("status-project-badge")).Exists());
+  // Without projects, Build menu has no visible items and no dynamic project task commands exist.
+  {
+    const auto ctx = runtime->Commands()->ContextSnapshot();
+    EXPECT(!ctx.IsTruthy("hasProjects"));
+    EXPECT(!ctx.IsTruthy("hasProjectCleanTask"));
+    bool any_visible_build_item = false;
+    for (const auto& item : runtime->Menus()->ItemsInMenu("build")) {
+      if (item.when.empty() || ctx.EvaluateWhen(item.when)) {
+        any_visible_build_item = true;
+      }
+    }
+    EXPECT(!any_visible_build_item);
+    EXPECT(!runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
+  }
 
   // Opening a directory with 2 coexisting project markers promotes the workspace to project mode.
   std::atomic<bool> l2_opened{false};
@@ -517,6 +555,33 @@ int main() {
   EXPECT(snap.devices.size() == 2U);
   EXPECT(runtime->Projects()->AllLanguageEnvs().size() == 2U);
   EXPECT(env_callback_count.load() >= 1);
+  EXPECT(snap_callback_count.load() >= 1);
+
+  // Verify dynamic Build menu & Command Palette project task mirroring for active project `alpha`.
+  {
+    const auto ctx = runtime->Commands()->ContextSnapshot();
+    EXPECT(ctx.IsTruthy("hasProjects"));
+    EXPECT(ctx.IsTruthy("hasProjectCleanTask"));
+    EXPECT(runtime->Commands()->Find("ide.project.task.alpha:build").has_value());
+    EXPECT(runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
+    EXPECT(runtime->Commands()->Find("ide.project.task.alpha:package").has_value());
+    EXPECT(runtime->Commands()->Find("ide.project.task.alpha:clean").has_value());
+
+    const auto build_menu = runtime->Menus()->ItemsInMenu("build");
+    auto has_menu_cmd = [&](std::string_view cmd) {
+      return std::any_of(build_menu.begin(), build_menu.end(), [&](const MenuItemContribution& m) {
+        return m.command_id == cmd && (m.when.empty() || ctx.EvaluateWhen(m.when));
+      });
+    };
+    EXPECT(has_menu_cmd("ide.project.build"));
+    EXPECT(has_menu_cmd("ide.project.clean"));
+    EXPECT(has_menu_cmd("ide.project.sync"));
+    EXPECT(has_menu_cmd("ide.project.task.alpha:test"));
+    EXPECT(has_menu_cmd("ide.project.task.alpha:package"));
+    // Primary build & clean tasks are not duplicated alongside Build Active Target / Clean Project.
+    EXPECT(!has_menu_cmd("ide.project.task.alpha:build"));
+    EXPECT(!has_menu_cmd("ide.project.task.alpha:clean"));
+  }
 
   EXPECT(ui.Find(testing::UiSelector::Key("titlebar-project-cluster")).Exists());
   EXPECT(ui.Find(testing::UiSelector::Key("titlebar-project-config")).Exists());
@@ -532,6 +597,7 @@ int main() {
   ui.PumpAndSettle();
   EXPECT(alpha->last_task_id == "alpha:build");
   EXPECT(ui.Find(testing::UiSelector::Key("ide-build-panel")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("build-panel-tasks")).Exists());
   EXPECT(runtime->Projects()->Snapshot().execution.error_count == 2U);
   EXPECT(runtime->Projects()->Snapshot().execution.warning_count == 1U);
   EXPECT(ui.Find(testing::UiSelector::Text("2 err")).Exists());
@@ -566,6 +632,35 @@ int main() {
   EXPECT(alpha->last_device_id == "android:dev1");
   EXPECT(ui.Find(testing::UiSelector::Key("build-auto-follow")).Exists());
   EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("run-output-line-39")).Exists(); }));
+
+  // Custom BuildLogParser registered via RAII IdeSubscription parses custom tool lines into clickable links.
+  {
+    auto custom_parser = runtime->Projects()->RegisterLogParser(
+        [&](std::string_view clean_line, bool, std::string_view) -> std::optional<BuildDiagnosticLink> {
+          if (clean_line == "run-output-line-0") {
+            return BuildDiagnosticLink{
+                .uri = VfsRegistry::LocalPathToUri((l2_dir / "src" / "demo.cpp").string()),
+                .line = 0,
+                .column = 1,
+                .severity = BuildLogSeverity::Warning,
+                .display_location = "custom:demo.cpp:1:2",
+            };
+          }
+          return std::nullopt;
+        }
+    );
+    ui.Find(testing::UiSelector::Key("titlebar-project-run")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      const auto lines = runtime->Projects()->LogLines();
+      for (const auto& ln : lines) {
+        if (ln.link && ln.link->display_location == "custom:demo.cpp:1:2") {
+          return true;
+        }
+      }
+      return false;
+    }));
+    custom_parser.Reset();
+  }
 
   // Run Configuration Popover: height-capped scrollable list, auto-search (>8 targets),
   //     inline 2-variant segmented toggle, drill-down Device & multi-variant sub-views, and Targets/Tasks tabs.
@@ -615,6 +710,10 @@ int main() {
   ui.Pump();
   EXPECT(runtime->Projects()->Snapshot().active_run_config_id == "beta:target_19");
   EXPECT(!ui.Find(testing::UiSelector::Key("run-config-popover")).Exists());
+  // Switching active project to `beta` swaps dynamic task commands and Build menu items cleanly.
+  EXPECT(!runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
+  EXPECT(runtime->Commands()->Find("ide.project.task.beta:test").has_value());
+  EXPECT(runtime->Commands()->Find("ide.project.task.beta:package").has_value());
 
   // Switching from `alpha` to `beta` automatically refreshed devices to `beta`'s device list (`host:beta_jvm`).
   EXPECT(WaitForCondition(ui, [&] {
@@ -718,6 +817,24 @@ int main() {
   ui.Pump(std::chrono::milliseconds{350});
   ui.Pump();
   EXPECT(!ui.Find(testing::UiSelector::Key("run-config-popover")).Exists());
+
+  // Execute generic `ide.project.clean` command -> runs active project's clean task cleanly.
+  EXPECT(runtime->Commands()->Execute("ide.project.clean"));
+  EXPECT(WaitForCondition(ui, [&] {
+    const auto s = runtime->Projects()->Snapshot();
+    return s.activity == ProjectActivity::Idle && s.execution.status == ProjectExecutionStatus::Succeeded &&
+           alpha->last_task_id == "alpha:clean";
+  }));
+
+  // Resetting workspace clears dynamic task commands, resets contexts, and hides Build menu items.
+  runtime->Projects()->ResetForWorkspaceChange();
+  EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasProjects"));
+  EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasProjectCleanTask"));
+  EXPECT(!runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
+  snap_sub.Reset();
+  const int snap_count_after_reset = snap_callback_count.load();
+  runtime->Projects()->ResetForWorkspaceChange();
+  EXPECT(snap_callback_count.load() == snap_count_after_reset);
 
   std::filesystem::remove_all(temp_dir, ec);
 

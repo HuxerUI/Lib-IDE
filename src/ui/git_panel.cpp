@@ -652,7 +652,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       runtime->OpenDiffView(DiffSessionRequest{
           .uri = "diff://git/" + rel_path,
           .title = fname + " (HEAD ↔ Working Tree)",
-          .language_id = DocumentManager::DetectLanguageId(rel_path),
+          .language_id = runtime->Documents()->DetectLanguageForPath(rel_path),
           .original_text = original,
           .modified_text = std::move(modified),
           .modified_target_uri = work_file_uri,
@@ -788,7 +788,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       runtime->OpenDiffView(DiffSessionRequest{
           .uri = "diff://commit/" + short_id + "/" + path,
           .title = fname + " (" + short_id + ")",
-          .language_id = DocumentManager::DetectLanguageId(path),
+          .language_id = runtime->Documents()->DetectLanguageForPath(path),
           .original_text = before.Succeeded() ? before.Value() : std::string{},
           .modified_text = after.Succeeded() ? after.Value() : std::string{},
           .modified_read_only = true,

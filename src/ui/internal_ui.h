@@ -75,8 +75,8 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime);
 /// Renders the Compact mobile keyboard symbol accessory bar (`AvoidKeyboard` + `PreventFocusChange`).
 View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime);
 
-/// Registers built-in M1 panels (Explorer, Search, Git, Terminal) and document views (Markdown, Diff).
-void RegisterBuiltinM1Modules(IdeRuntime& runtime);
+/// Registers built-in panels, document views, and feature menus according to `features`.
+void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& features);
 
 /// Built-in panel and document view factories invoked by RegisterBuiltinM1Modules().
 View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime);
@@ -87,10 +87,17 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime);
 View DebugPanelView(std::shared_ptr<IdeRuntime> runtime);
 View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime);
+View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);
 View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+
+/// Reusable setting-row control shared between `SettingsDocumentView` and `ExtensionDetailDocumentView`.
+View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry,
+                              SettingDescriptor desc,
+                              bool show_plugin_badge = true);
 
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
 /// Builds a theme-harmonized MarkdownStyle layered on MarkdownStyle::FromTheme / CompactFromTheme.

@@ -80,6 +80,8 @@ std::vector<std::string> SplitPathSegments(std::string_view path) {
 struct IdeGitService::Impl final {
   std::shared_ptr<VfsRegistry> vfs;
   mutable std::mutex mutex;
+  std::string fallback_author_name = "IDE User";
+  std::string fallback_author_email = "ide@local";
   detail::ReactiveCell<GitRepositorySummary> status{};
   detail::ReactiveCell<std::string> branch{};
   detail::ReactiveCell<bool> busy{false};
@@ -323,6 +325,16 @@ bool IdeGitService::IsSupported() noexcept {
 #else
   return false;
 #endif
+}
+
+void IdeGitService::SetFallbackIdentity(std::string name, std::string email) {
+  std::lock_guard lock(impl_->mutex);
+  if (!name.empty()) {
+    impl_->fallback_author_name = std::move(name);
+  }
+  if (!email.empty()) {
+    impl_->fallback_author_email = std::move(email);
+  }
 }
 
 Task<IoResult<GitRepositorySummary>> IdeGitService::AttachWorkspaceAsync(std::shared_ptr<VirtualFile> root) {
@@ -673,7 +685,8 @@ Task<IoResult<std::string>> IdeGitService::CommitAsync(std::string message, bool
   std::optional<git::Signature> fallback_author;
   auto id_res = co_await repo->ReadIdentityAsync();
   if (!id_res.Succeeded() || !id_res->has_value()) {
-    fallback_author = git::Signature{.name = "Nib User", .email = "nib@huxerui.local"};
+    std::lock_guard lock(impl_->mutex);
+    fallback_author = git::Signature{.name = impl_->fallback_author_name, .email = impl_->fallback_author_email};
   }
 
   git::CommitRequest req;

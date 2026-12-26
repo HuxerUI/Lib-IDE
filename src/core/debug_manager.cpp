@@ -2125,11 +2125,11 @@ State<DebugServiceSnapshot> DebugManager::ObservableSnapshot() const {
   return impl_->snapshot_cell.Observable();
 }
 
-std::function<void()> DebugManager::SubscribeBreakpointsChanged(
+IdeSubscription DebugManager::SubscribeBreakpointsChanged(
     std::function<void(std::string_view uri)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -2138,19 +2138,19 @@ std::function<void()> DebugManager::SubscribeBreakpointsChanged(
     impl_->bp_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<Impl> weak = impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->bp_listeners.erase(id);
     }
-  };
+  });
 }
 
-std::function<void()> DebugManager::SubscribeStoppedFrameChanged(
+IdeSubscription DebugManager::SubscribeStoppedFrameChanged(
     std::function<void(const std::optional<DebugStackFrame>&)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -2159,12 +2159,12 @@ std::function<void()> DebugManager::SubscribeStoppedFrameChanged(
     impl_->frame_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<Impl> weak = impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->frame_listeners.erase(id);
     }
-  };
+  });
 }
 
 } // namespace huxerui::ide

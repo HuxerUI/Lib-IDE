@@ -1,4 +1,6 @@
 #pragma once
+#ifndef HUXERUI_IDE_CONTRACTS_H
+#define HUXERUI_IDE_CONTRACTS_H
 
 /// @file
 /// @brief Headless plugin extension contracts (`LanguageProvider`, `ProjectSystem`, `DebugProvider`).
@@ -162,11 +164,7 @@ public:
   IDE_CONCURRENT virtual Task<std::vector<SemanticToken>> SemanticTokensAsync(
       std::string uri,
       std::optional<TextRange> range
-  ) {
-    (void)uri;
-    (void)range;
-    co_return std::vector<SemanticToken>{};
-  }
+  ) = 0;
 
   /// @brief Resolves all read/write occurrences of the symbol at `position` within `uri`.
   /// @param uri Canonical document URI.
@@ -175,11 +173,7 @@ public:
   IDE_CONCURRENT virtual Task<std::vector<DocumentHighlight>> DocumentHighlightsAsync(
       std::string uri,
       TextPosition position
-  ) {
-    (void)uri;
-    (void)position;
-    co_return std::vector<DocumentHighlight>{};
-  }
+  ) = 0;
 
   /// @brief Computes call signature help overloads and active parameter info at `position`.
   /// @param uri Canonical document URI.
@@ -190,12 +184,7 @@ public:
       std::string uri,
       TextPosition position,
       std::optional<std::string> trigger_character
-  ) {
-    (void)uri;
-    (void)position;
-    (void)trigger_character;
-    co_return std::nullopt;
-  }
+  ) = 0;
 
   /// @brief Computes formatting edits for an entire document or a selected source range.
   /// @param uri Canonical document URI.
@@ -206,12 +195,7 @@ public:
       std::string uri,
       std::optional<TextRange> range,
       FormattingOptions options
-  ) {
-    (void)uri;
-    (void)range;
-    (void)options;
-    co_return std::vector<TextEdit>{};
-  }
+  ) = 0;
 };
 
 /// @brief Extension point identifier for registering `LanguageProvider` contributions.
@@ -329,3 +313,5 @@ public:
 inline constexpr ExtensionPoint<DebugProvider> DebugProviders{"huxerui.ide.debug-providers"};
 
 } // namespace huxerui::ide::sdk
+
+#endif // HUXERUI_IDE_CONTRACTS_H

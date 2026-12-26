@@ -240,12 +240,44 @@ inline VectorAsset MakeDebugStepOutIcon(float size_dp) {
   });
 }
 
+/// Precision upright 24x24 Extensions puzzle piece icon (matching Lucide optical stroke weight).
+inline VectorAsset MakeExtensionsPuzzleIcon(float size_dp) {
+  const float optical_stroke = size_dp <= 12.5F ? 1.15F : (size_dp <= 16.0F ? 1.25F : 1.38F);
+  const float stroke_24 = optical_stroke * (24.0F / std::max(size_dp, 1.0F));
+  return VectorAsset::Create({0.0F, 0.0F, 24.0F, 24.0F}, {size_dp, size_dp}, [stroke_24](VectorBuilder& b) {
+    // Upright square body (3.0..16.5, 7.5..21.0) with outward top & right puzzle tabs
+    // and clean semicircular inward bottom & left sockets, optically centered at (12, 12).
+    Path p;
+    p.MoveTo({5.0F, 7.5F})
+        .LineTo({8.1F, 7.5F})
+        .ArcTo({2.5F, 2.5F}, 0.0F, ArcSize::Large, ArcDirection::Clockwise, {11.4F, 7.5F})
+        .LineTo({14.5F, 7.5F})
+        .ArcTo({2.0F, 2.0F}, 0.0F, ArcSize::Small, ArcDirection::Clockwise, {16.5F, 9.5F})
+        .LineTo({16.5F, 12.6F})
+        .ArcTo({2.5F, 2.5F}, 0.0F, ArcSize::Large, ArcDirection::Clockwise, {16.5F, 15.9F})
+        .LineTo({16.5F, 19.0F})
+        .ArcTo({2.0F, 2.0F}, 0.0F, ArcSize::Small, ArcDirection::Clockwise, {14.5F, 21.0F})
+        .LineTo({12.0F, 21.0F})
+        .ArcTo({2.25F, 2.25F}, 0.0F, ArcSize::Small, ArcDirection::CounterClockwise, {9.75F, 18.75F})
+        .ArcTo({2.25F, 2.25F}, 0.0F, ArcSize::Small, ArcDirection::CounterClockwise, {7.5F, 21.0F})
+        .LineTo({5.0F, 21.0F})
+        .ArcTo({2.0F, 2.0F}, 0.0F, ArcSize::Small, ArcDirection::Clockwise, {3.0F, 19.0F})
+        .LineTo({3.0F, 16.5F})
+        .ArcTo({2.25F, 2.25F}, 0.0F, ArcSize::Small, ArcDirection::CounterClockwise, {5.25F, 14.25F})
+        .ArcTo({2.25F, 2.25F}, 0.0F, ArcSize::Small, ArcDirection::CounterClockwise, {3.0F, 12.0F})
+        .LineTo({3.0F, 9.5F})
+        .ArcTo({2.0F, 2.0F}, 0.0F, ArcSize::Small, ArcDirection::Clockwise, {5.0F, 7.5F})
+        .Close();
+    b.StrokePath(p, Color::Black(), IdeStroke(stroke_24));
+  });
+}
+
 } // namespace icon_geom
 
 /// Resolves a crisp, optically fine-weighted vector icon by logical IDE icon identifier.
 inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float size_dp = 15.0F) {
   // Bespoke precision-drafted geometric icons for core IDE identity & layout chrome.
-  if (icon_id == "ide_default" || icon_id == "nib") return icon_geom::MakeDefaultIdeEmblem(size_dp);
+  if (icon_id == "ide_default") return icon_geom::MakeDefaultIdeEmblem(size_dp);
   if (icon_id == "panel_left") return icon_geom::MakePanelDockIcon(size_dp, 0, false);
   if (icon_id == "panel_left_active") return icon_geom::MakePanelDockIcon(size_dp, 0, true);
   if (icon_id == "panel_right") return icon_geom::MakePanelDockIcon(size_dp, 1, false);
@@ -259,6 +291,7 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "debug_step_over") return icon_geom::MakeDebugStepOverIcon(size_dp);
   if (icon_id == "debug_step_into") return icon_geom::MakeDebugStepIntoIcon(size_dp);
   if (icon_id == "debug_step_out") return icon_geom::MakeDebugStepOutIcon(size_dp);
+  if (icon_id == "extensions" || icon_id == "puzzle") return icon_geom::MakeExtensionsPuzzleIcon(size_dp);
 
 #if defined(HUXERUI_IDE_HAS_ICONS)
   namespace ic = huxerui::icons;
@@ -356,6 +389,8 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "wrench") return ic::ToVectorAsset(ic::wrench, opts);
   if (icon_id == "layers" || icon_id == "project") return ic::ToVectorAsset(ic::layers, opts);
   if (icon_id == "package") return ic::ToVectorAsset(ic::package, opts);
+  if (icon_id == "blocks") return ic::ToVectorAsset(ic::blocks, opts);
+  if (icon_id == "plug") return ic::ToVectorAsset(ic::plug, opts);
   if (icon_id == "cpu") return ic::ToVectorAsset(ic::cpu, opts);
   if (icon_id == "smartphone") return ic::ToVectorAsset(ic::smartphone, opts);
   if (icon_id == "monitor") return ic::ToVectorAsset(ic::monitor, opts);

@@ -3,7 +3,7 @@
 /// @file
 /// @brief Umbrella public header for the `HuxerUI::IDE` (`Lib-IDE`) framework.
 ///
-/// External host applications (such as `Nib` or domain-specific IDEs) include only
+/// External host applications (such as general-purpose or domain-specific IDEs) include only
 /// `<huxerui/ide.h>` and link `HuxerUI::IDE`. Pulls in the full core runtime, virtual
 /// file system, progressive L0/L1/L2 workspace, document/syntax management, command and
 /// shortcut registry, Git facade, persistent state storage, adaptive six-platform
@@ -20,9 +20,9 @@
 /// const huxerui::Application application{
 ///     App,
 ///     huxerui::AppOptions{
-///         .window = {.title = "Nib", .initial_size = {1280.0F, 820.0F}},
+///         .window = {.title = "MyIDE", .initial_size = {1280.0F, 820.0F}},
 ///         .single_instance = true,
-///         .application_hooks = {huxerui::ide::Install({.app_name = "Nib", .url_scheme = "nib"})},
+///         .application_hooks = {huxerui::ide::Install({.app_name = "MyIDE", .url_scheme = "myide"})},
 ///         .window_hooks = {huxerui::ide::InstallWindow()},
 ///     },
 /// };
@@ -35,10 +35,13 @@
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/language.h>
+#include <huxerui/ide/plugin.h>
+#include <huxerui/ide/process.h>
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/ide/theme.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/ui_contracts.h>

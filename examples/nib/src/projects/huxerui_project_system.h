@@ -159,6 +159,12 @@ public:
             .module_id = "example:" + ex.dir_name,
             .category = "build",
         });
+        snap.tasks.push_back(sdk::ProjectTask{
+            .id = "huxerui:package:example:" + ex.dir_name,
+            .name = "Package " + ex.display_name,
+            .module_id = "example:" + ex.dir_name,
+            .category = "package",
+        });
         snap.run_configs.push_back(sdk::RunConfig{
             .id = "huxerui:run:example:" + ex.dir_name,
             .name = ex.display_name,
@@ -191,7 +197,9 @@ public:
       sdk::LanguageWorkspaceEnv env;
       env.workspace_root_uri = snap.root_uri;
       env.language_id = "cpp";
-      env.compile_commands_dir = cc_dir;
+      if (cc_dir && !cc_dir->empty()) {
+        env.properties["cpp.compile_commands_dir"] = *cc_dir;
+      }
       env.toolchain_root = sdk_home;
 
       std::error_code ec;
@@ -286,6 +294,9 @@ public:
       spec.arguments = {"build", "web", "--config", variant};
     } else if (task_id == "huxerui:package:selected") {
       spec.arguments = {"package", platform, "--config", "release"};
+    } else if (task_id.starts_with("huxerui:package:example:")) {
+      const std::string ex = task_id.substr(std::string_view("huxerui:package:example:").size());
+      spec.arguments = {"package", platform, "--config", "release", "-e", ex};
     } else if (task_id.starts_with("huxerui:build:web:example:")) {
       const std::string ex = task_id.substr(std::string_view("huxerui:build:web:example:").size());
       spec.arguments = {"build", "web", "--config", variant, "-e", ex};

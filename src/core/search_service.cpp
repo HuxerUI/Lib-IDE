@@ -290,7 +290,29 @@ Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(
   if (!root) {
     co_return IoResult<std::size_t>::Failure({IoErrorCode::NotFound, "Workspace root is null"});
   }
-  std::unordered_set<std::string> ignored(ignored_directories.begin(), ignored_directories.end());
+  std::unordered_set<std::string> exact_ignored;
+  std::vector<std::string> prefix_ignored;
+  for (const auto& pat : ignored_directories) {
+    if (pat.empty()) {
+      continue;
+    }
+    if (pat.back() == '*') {
+      prefix_ignored.push_back(pat.substr(0, pat.size() - 1));
+    } else {
+      exact_ignored.insert(pat);
+    }
+  }
+  auto is_dir_ignored = [&](std::string_view dir_name) -> bool {
+    if (exact_ignored.find(std::string(dir_name)) != exact_ignored.end()) {
+      return true;
+    }
+    for (const auto& prefix : prefix_ignored) {
+      if (dir_name.starts_with(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  };
   std::vector<IndexedFileEntry> collected;
   std::deque<std::pair<std::shared_ptr<VirtualFile>, std::string>> queue;
   queue.emplace_back(std::move(root), std::string{});
@@ -306,7 +328,7 @@ Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(
     for (const auto& child : listed.Value()) {
       const std::string name(child->Name());
       if (child->Kind() == VirtualFileKind::Directory) {
-        if (ignored.find(name) != ignored.end()) {
+        if (is_dir_ignored(name)) {
           continue;
         }
         const std::string next_rel = rel_prefix.empty() ? name : rel_prefix + "/" + name;

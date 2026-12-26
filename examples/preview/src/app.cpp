@@ -58,7 +58,7 @@ const Application application{
         .application_hooks = {ide::Install({
             .app_name = "Lib-IDE Preview",
             .default_theme_id = "huxer.light",
-            .enable_builtin_panels = false,
+            .builtin_features = ide::IdeBuiltinFeatures::None(),
             .modules = {RegisterPreviewThemes},
         })},
         .window_hooks = {ide::InstallWindow()},

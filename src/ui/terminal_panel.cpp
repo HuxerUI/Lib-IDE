@@ -3,6 +3,7 @@
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -74,7 +75,15 @@ std::optional<std::filesystem::path> ResolveWorkspaceDirectory(const std::shared
 
 terminal::TerminalCommandOptions BuildMobileWebCommands(std::shared_ptr<IdeRuntime> runtime) {
   terminal::TerminalCommandOptions opts;
-  opts.prompt = "nib> ";
+  std::string prompt_prefix;
+  if (runtime && !runtime->Options().app_name.empty()) {
+    for (const char ch : runtime->Options().app_name) {
+      if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_') {
+        prompt_prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+      }
+    }
+  }
+  opts.prompt = (prompt_prefix.empty() ? std::string("ide") : prompt_prefix) + "> ";
   opts.commands.push_back(terminal::TerminalCommand{
       .name = "pwd",
       .help = "Print active workspace URI",

@@ -144,34 +144,6 @@ std::optional<SettingValue> NormalizeValue(const SettingDescriptor& desc, Settin
 } // namespace
 
 // ---------------------------------------------------------------------------
-// SettingsRegistry::Subscription
-// ---------------------------------------------------------------------------
-
-SettingsRegistry::Subscription::Subscription(std::function<void()> unsubscribe)
-    : unsubscribe_(std::move(unsubscribe)) {}
-
-SettingsRegistry::Subscription::Subscription(Subscription&& other) noexcept
-    : unsubscribe_(std::exchange(other.unsubscribe_, {})) {}
-
-SettingsRegistry::Subscription& SettingsRegistry::Subscription::operator=(Subscription&& other) noexcept {
-  if (this != &other) {
-    Reset();
-    unsubscribe_ = std::exchange(other.unsubscribe_, {});
-  }
-  return *this;
-}
-
-SettingsRegistry::Subscription::~Subscription() {
-  Reset();
-}
-
-void SettingsRegistry::Subscription::Reset() noexcept {
-  if (auto fn = std::exchange(unsubscribe_, {})) {
-    fn();
-  }
-}
-
-// ---------------------------------------------------------------------------
 // SettingsRegistry::Impl
 // ---------------------------------------------------------------------------
 

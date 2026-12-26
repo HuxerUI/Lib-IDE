@@ -75,20 +75,14 @@ std::optional<std::string_view> RelativeUriPath(std::string_view root_uri, std::
   return rest;
 }
 
-bool IsIgnoredBuildArtifactPath(std::string_view rel_path) {
-  std::size_t pos = 0;
-  while (pos < rel_path.size()) {
-    const std::size_t slash = rel_path.find('/', pos);
-    if (slash == std::string_view::npos) {
-      break;
-    }
-    const std::string_view seg = rel_path.substr(pos, slash - pos);
-    if (seg == ".git" || seg == ".huxerui" || seg == "build" || seg == "build-tests" ||
-        seg == ".gradle" || seg == "node_modules" || seg == "target" || seg == ".cxx" ||
-        seg.starts_with("cmake-build-")) {
-      return true;
-    }
-    pos = slash + 1;
+bool HasIgnoredParentDir(std::string_view rel_path, const WorkspaceService* workspace) {
+  const std::size_t last_slash = rel_path.find_last_of('/');
+  if (last_slash == std::string_view::npos) {
+    return false;
+  }
+  const std::string_view parent_rel = rel_path.substr(0, last_slash);
+  if (workspace) {
+    return workspace->IsPathIgnored(parent_rel);
   }
   return false;
 }
@@ -139,7 +133,8 @@ struct DetectedProjectEntry final {
 bool MatchesProjectManifest(
     const DetectedProjectEntry& entry,
     const std::vector<std::string>& manifest_patterns,
-    std::string_view norm_uri
+    std::string_view norm_uri,
+    const WorkspaceService* workspace
 ) {
   for (const auto& marker : entry.marker_uris) {
     if (marker == norm_uri) {
@@ -147,7 +142,7 @@ bool MatchesProjectManifest(
     }
   }
   const auto rel_path = RelativeUriPath(entry.root_uri, norm_uri);
-  if (!rel_path || IsIgnoredBuildArtifactPath(*rel_path)) {
+  if (!rel_path || HasIgnoredParentDir(*rel_path, workspace)) {
     return false;
   }
   for (const auto& pattern : manifest_patterns) {
@@ -188,8 +183,14 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   detail::ReactiveCell<ProjectServiceSnapshot> snapshot_cell{};
   detail::ReactiveCell<std::uint64_t> log_revision_cell{0};
 
+  std::uint64_t next_snapshot_listener_id = 1;
+  std::map<std::uint64_t, std::function<void(const ProjectServiceSnapshot&)>> snapshot_listeners;
+
   std::uint64_t next_env_listener_id = 1;
   std::map<std::uint64_t, std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)>> env_listeners;
+
+  std::uint64_t next_log_parser_id = 1;
+  std::vector<std::pair<std::uint64_t, BuildLogParser>> log_parsers;
 
   explicit Impl(std::shared_ptr<WorkspaceService> ws) : workspace(std::move(ws)) {}
 
@@ -292,6 +293,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   void PublishSnapshot(bool sync_workspace_projects = false) {
     ProjectServiceSnapshot next;
     std::vector<ProjectSnapshot> ws_projects;
+    std::vector<std::function<void(const ProjectServiceSnapshot&)>> listeners;
     {
       std::lock_guard lock(mutex);
       EnsureValidSelectionsLocked();
@@ -299,10 +301,19 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
       if (sync_workspace_projects) {
         ws_projects = next.projects;
       }
+      listeners.reserve(snapshot_listeners.size());
+      for (const auto& [_, fn] : snapshot_listeners) {
+        if (fn) {
+          listeners.push_back(fn);
+        }
+      }
     }
-    snapshot_cell.Set(std::move(next));
+    snapshot_cell.Set(next);
     if (sync_workspace_projects && workspace) {
       workspace->SetProjects(std::move(ws_projects));
+    }
+    for (auto& fn : listeners) {
+      fn(next);
     }
   }
 
@@ -408,21 +419,49 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
-  void AppendParsedLineLocked(std::string_view raw_line, bool is_stderr, std::string_view base_dir) {
-    BuildLogLine parsed = ParseBuildLogLine(raw_line, is_stderr, base_dir);
-    if (parsed.severity == BuildLogSeverity::Error) {
-      ++execution.error_count;
-    } else if (parsed.severity == BuildLogSeverity::Warning) {
-      ++execution.warning_count;
+  BuildLogLine ParseLineWithCustomParsers(
+      std::string_view raw_line,
+      bool is_stderr,
+      std::string_view base_dir,
+      const std::vector<BuildLogParser>& custom_parsers
+  ) const {
+    if (!custom_parsers.empty()) {
+      const std::string clean = StripAnsiSequences(raw_line);
+      for (const auto& parser : custom_parsers) {
+        if (!parser) {
+          continue;
+        }
+        if (auto link = parser(clean, is_stderr, base_dir)) {
+          const BuildLogSeverity sev = link->severity;
+          return BuildLogLine{
+              .text = clean,
+              .is_stderr = is_stderr,
+              .severity = sev,
+              .link = std::move(link),
+          };
+        }
+      }
     }
-    if (log_lines.size() >= kMaxBufferedLogLines) {
-      log_lines.erase(log_lines.begin(), log_lines.begin() + 500);
+    return ParseBuildLogLine(raw_line, is_stderr, base_dir);
+  }
+
+  void AppendParsedLinesLocked(std::vector<BuildLogLine> parsed_lines) {
+    for (auto& parsed : parsed_lines) {
+      if (parsed.severity == BuildLogSeverity::Error) {
+        ++execution.error_count;
+      } else if (parsed.severity == BuildLogSeverity::Warning) {
+        ++execution.warning_count;
+      }
+      if (log_lines.size() >= kMaxBufferedLogLines) {
+        log_lines.erase(log_lines.begin(), log_lines.begin() + 500);
+      }
+      log_lines.push_back(std::move(parsed));
     }
-    log_lines.push_back(std::move(parsed));
   }
 
   void AppendOutputChunk(std::string_view chunk, bool is_stderr, std::string_view base_dir) {
-    bool emitted = false;
+    std::vector<std::string> completed_lines;
+    std::vector<BuildLogParser> custom_parsers;
     {
       std::lock_guard lock(mutex);
       std::string& partial = is_stderr ? partial_stderr : partial_stdout;
@@ -437,37 +476,66 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
         if (!partial.empty() && partial.back() == '\r') {
           partial.pop_back();
         }
-        AppendParsedLineLocked(partial, is_stderr, base_dir);
+        completed_lines.push_back(std::move(partial));
         partial.clear();
-        emitted = true;
         pos = nl + 1;
       }
+      if (!completed_lines.empty() && !log_parsers.empty()) {
+        custom_parsers.reserve(log_parsers.size());
+        for (const auto& [_, fn] : log_parsers) {
+          custom_parsers.push_back(fn);
+        }
+      }
     }
-    if (emitted) {
-      log_revision_cell.Set(log_revision_cell.Get() + 1);
-      PublishSnapshot(false);
+    if (completed_lines.empty()) {
+      return;
     }
+    std::vector<BuildLogLine> parsed;
+    parsed.reserve(completed_lines.size());
+    for (const auto& line : completed_lines) {
+      parsed.push_back(ParseLineWithCustomParsers(line, is_stderr, base_dir, custom_parsers));
+    }
+    {
+      std::lock_guard lock(mutex);
+      AppendParsedLinesLocked(std::move(parsed));
+    }
+    log_revision_cell.Set(log_revision_cell.Get() + 1);
+    PublishSnapshot(false);
   }
 
   void FlushPartialOutput(std::string_view base_dir) {
-    bool emitted = false;
+    std::string out_line;
+    std::string err_line;
+    std::vector<BuildLogParser> custom_parsers;
     {
       std::lock_guard lock(mutex);
-      if (!partial_stdout.empty()) {
-        AppendParsedLineLocked(partial_stdout, false, base_dir);
-        partial_stdout.clear();
-        emitted = true;
-      }
-      if (!partial_stderr.empty()) {
-        AppendParsedLineLocked(partial_stderr, true, base_dir);
-        partial_stderr.clear();
-        emitted = true;
+      out_line = std::move(partial_stdout);
+      partial_stdout.clear();
+      err_line = std::move(partial_stderr);
+      partial_stderr.clear();
+      if ((!out_line.empty() || !err_line.empty()) && !log_parsers.empty()) {
+        custom_parsers.reserve(log_parsers.size());
+        for (const auto& [_, fn] : log_parsers) {
+          custom_parsers.push_back(fn);
+        }
       }
     }
-    if (emitted) {
-      log_revision_cell.Set(log_revision_cell.Get() + 1);
-      PublishSnapshot(false);
+    if (out_line.empty() && err_line.empty()) {
+      return;
     }
+    std::vector<BuildLogLine> parsed;
+    if (!out_line.empty()) {
+      parsed.push_back(ParseLineWithCustomParsers(out_line, false, base_dir, custom_parsers));
+    }
+    if (!err_line.empty()) {
+      parsed.push_back(ParseLineWithCustomParsers(err_line, true, base_dir, custom_parsers));
+    }
+    {
+      std::lock_guard lock(mutex);
+      AppendParsedLinesLocked(std::move(parsed));
+    }
+    log_revision_cell.Set(log_revision_cell.Get() + 1);
+    PublishSnapshot(false);
   }
 
   void AppendInfoLine(std::string text, BuildLogSeverity severity = BuildLogSeverity::Info) {
@@ -790,7 +858,11 @@ bool ProjectManager::UnregisterSystem(std::string_view system_id) {
     impl_->NotifyLanguageEnvsChanged();
     if (active_removed && scope) {
       std::weak_ptr<Impl> weak_impl = impl_;
-      scope->Launch([weak_impl]() -> Task<void> { (void)co_await Impl::RefreshDevicesForActiveImpl(weak_impl); });
+      try {
+        scope->Launch([weak_impl]() -> Task<void> { (void)co_await Impl::RefreshDevicesForActiveImpl(weak_impl); });
+      } catch (const std::logic_error&) {
+        // Application TaskScope is already closed during shutdown.
+      }
     }
   }
   return removed;
@@ -1270,6 +1342,35 @@ Task<IoResult<std::int32_t>> ProjectManager::BuildActiveAsync() {
   co_return co_await RunTaskAsync(std::move(project_key), std::move(task_id), std::move(device_id));
 }
 
+Task<IoResult<std::int32_t>> ProjectManager::CleanActiveAsync() {
+  std::string project_key;
+  std::string task_id;
+  std::optional<std::string> device_id;
+  {
+    std::lock_guard lock(impl_->mutex);
+    project_key = impl_->active_project_key;
+    if (!impl_->active_device_id.empty()) {
+      device_id = impl_->active_device_id;
+    }
+    for (const auto& entry : impl_->detected) {
+      if (entry.project_key != project_key) {
+        continue;
+      }
+      for (const auto& t : entry.snapshot.tasks) {
+        if (t.category == "clean") {
+          task_id = t.id;
+          break;
+        }
+      }
+      break;
+    }
+  }
+  if (project_key.empty() || task_id.empty()) {
+    co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "No clean task available for active project"});
+  }
+  co_return co_await RunTaskAsync(std::move(project_key), std::move(task_id), std::move(device_id));
+}
+
 Task<IoResult<std::int32_t>> ProjectManager::RunActiveAsync() {
   std::string project_key;
   std::string run_config_id;
@@ -1589,7 +1690,7 @@ void ProjectManager::HandleWorkspaceFileChange(std::string_view changed_uri) {
       static const std::vector<std::string> kEmptyPatterns;
       const auto& patterns = (sys_it != impl_->systems.end()) ? sys_it->second.descriptor.manifest_patterns
                                                               : kEmptyPatterns;
-      if (MatchesProjectManifest(entry, patterns, norm)) {
+      if (MatchesProjectManifest(entry, patterns, norm, impl_->workspace.get())) {
         if (impl_->stale_keys.insert(entry.project_key).second) {
           marked = true;
         }
@@ -1651,11 +1752,32 @@ std::vector<sdk::LanguageWorkspaceEnv> ProjectManager::AllLanguageEnvs() const {
   return impl_->CollectLanguageEnvsLocked();
 }
 
-std::function<void()> ProjectManager::SubscribeLanguageEnvsChanged(
+IdeSubscription ProjectManager::SubscribeSnapshotChanged(
+    std::function<void(const ProjectServiceSnapshot&)> listener
+) {
+  if (!listener) {
+    return {};
+  }
+  std::uint64_t id = 0;
+  {
+    std::lock_guard lock(impl_->mutex);
+    id = impl_->next_snapshot_listener_id++;
+    impl_->snapshot_listeners.emplace(id, std::move(listener));
+  }
+  std::weak_ptr<Impl> weak = impl_;
+  return IdeSubscription([weak, id] {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      self->snapshot_listeners.erase(id);
+    }
+  });
+}
+
+IdeSubscription ProjectManager::SubscribeLanguageEnvsChanged(
     std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -1664,12 +1786,31 @@ std::function<void()> ProjectManager::SubscribeLanguageEnvsChanged(
     impl_->env_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<Impl> weak = impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->env_listeners.erase(id);
     }
-  };
+  });
+}
+
+IdeSubscription ProjectManager::RegisterLogParser(BuildLogParser parser) {
+  if (!parser) {
+    return {};
+  }
+  std::uint64_t id = 0;
+  {
+    std::lock_guard lock(impl_->mutex);
+    id = impl_->next_log_parser_id++;
+    impl_->log_parsers.emplace_back(id, std::move(parser));
+  }
+  std::weak_ptr<Impl> weak = impl_;
+  return IdeSubscription([weak, id] {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      std::erase_if(self->log_parsers, [id](const auto& pair) { return pair.first == id; });
+    }
+  });
 }
 
 } // namespace huxerui::ide

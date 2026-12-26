@@ -27,22 +27,35 @@ if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
 endif ()
 
 if (NOT TARGET HuxerUI::huxerui AND NOT TARGET HuxerUI::huxerui_static)
+    set(_nib_huxerui_components)
+    if (HUXERUI_IDE_ENABLE_PLUGINKIT)
+        if (ANDROID OR IOS OR EMSCRIPTEN)
+            set(_nib_huxerui_components COMPONENTS static)
+        else ()
+            set(_nib_huxerui_components COMPONENTS shared)
+        endif ()
+    endif ()
     set(HUXERUI_HOME "$ENV{HUXERUI_HOME}" CACHE PATH "HuxerUI framework directory")
     if (HUXERUI_HOME AND EXISTS "${HUXERUI_HOME}/CMakeLists.txt"
             AND EXISTS "${HUXERUI_HOME}/include/huxerui/huxerui.h")
         set(HUXERUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(HUXERUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(HUXERUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-        set(HUXERUI_BUILD_STATIC ON CACHE BOOL "" FORCE)
+        if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN)
+            set(HUXERUI_BUILD_SHARED ON CACHE BOOL "" FORCE)
+            set(HUXERUI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
+        else ()
+            set(HUXERUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+            set(HUXERUI_BUILD_STATIC ON CACHE BOOL "" FORCE)
+        endif ()
         add_subdirectory("${HUXERUI_HOME}" "${CMAKE_BINARY_DIR}/huxerui-sdk" EXCLUDE_FROM_ALL)
     elseif (HUXERUI_HOME)
-        find_package(HuxerUI CONFIG REQUIRED
+        find_package(HuxerUI CONFIG REQUIRED ${_nib_huxerui_components}
                 PATHS "${HUXERUI_HOME}"
                 NO_DEFAULT_PATH
                 NO_CMAKE_FIND_ROOT_PATH
         )
     else ()
-        find_package(HuxerUI CONFIG REQUIRED)
+        find_package(HuxerUI CONFIG REQUIRED ${_nib_huxerui_components})
     endif ()
 endif ()
 

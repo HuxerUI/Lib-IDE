@@ -2,7 +2,6 @@
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
-#include "ui/ide_ui_helpers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -87,18 +86,19 @@ View BuildInsetAccentRailTile(View icon_view,
 }
 
 [[huxerui::composable]]
-View ActivityRailItem(std::shared_ptr<WorkbenchController> wb,
+View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
                       PanelRegistration reg,
                       PanelZone zone,
                       bool selected,
                       std::size_t badge_count) {
+  const auto wb = runtime->Workbench();
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
-  const auto icon = ResolveIdeIcon(reg.descriptor.icon_id, 17.0F);
+  const auto icon = runtime->ResolveIcon(reg.descriptor.icon_id, 17.0F);
   const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
   const float rail_w = std::max(38.0F, wb_style.activity_rail_width);
@@ -442,15 +442,24 @@ View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const float rail_w = std::max(36.0F, wb_style.activity_rail_width);
 
   std::vector<View> items;
+  std::vector<View> bottom_utility_items;
   items.reserve(panels.size() + 3);
   for (const auto& reg : panels) {
     const bool selected = visible && active_id == reg.descriptor.id;
     const std::size_t badge = (reg.descriptor.id == "ide.git") ? git_dirty_count : 0U;
-    items.push_back(ActivityRailItem(wb, reg, zone, selected, badge).Key("rail-" + reg.descriptor.id));
+    View item = ActivityRailItem(runtime, reg, zone, selected, badge).Key("rail-" + reg.descriptor.id);
+    if (zone == PanelZone::Left && reg.descriptor.rail_section == PanelRailSection::Utility) {
+      bottom_utility_items.push_back(std::move(item));
+    } else {
+      items.push_back(std::move(item));
+    }
   }
 
   if (zone == PanelZone::Left) {
     items.push_back(Spacer().With(Grow()));
+    for (auto& util_item : bottom_utility_items) {
+      items.push_back(std::move(util_item));
+    }
     const std::string active_doc = runtime->Documents()->ObservableActiveUri();
     const bool settings_active = active_doc.starts_with("settings://");
     items.push_back(ActivityRailSettingsItem(runtime, settings_active).Key("rail-settings"));

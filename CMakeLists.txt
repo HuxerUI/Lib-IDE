@@ -10,6 +10,17 @@ endif ()
 
 project(ide VERSION 0.1.0 LANGUAGES NONE)
 
+# Feature options — declare HUXERUI_IDE_ENABLE_PLUGINKIT before HuxerUIProject.cmake so
+# standalone builds select the matching shared/static HuxerUI SDK component automatically.
+option(HUXERUI_IDE_ENABLE_PLUGINKIT "Enable HuxerUI::PluginKit external plugin host" OFF)
+if (EMSCRIPTEN)
+    set(HUXERUI_IDE_ENABLE_PLUGINKIT OFF CACHE BOOL "Lib-PluginKit is unsupported on Web" FORCE)
+elseif (IOS AND HUXERUI_IDE_ENABLE_PLUGINKIT AND DEFINED CMAKE_OSX_DEPLOYMENT_TARGET
+        AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "26.0")
+    message(STATUS "Lib-IDE: disabling HUXERUI_IDE_ENABLE_PLUGINKIT because iOS deployment target < 26.0")
+    set(HUXERUI_IDE_ENABLE_PLUGINKIT OFF CACHE BOOL "" FORCE)
+endif ()
+
 # Top-level unit & windowless UI tests (never pulled into downstream app builds).
 # Declare before HuxerUIProject.cmake so local HuxerUI source checkouts enable HUXERUI_BUILD_TESTING_LIBRARY.
 set(_huxerui_ide_tests_default OFF)
@@ -29,21 +40,13 @@ option(HUXERUI_IDE_ENABLE_SWEETLINE "Enable SweetLine syntax highlighting" ON)
 option(HUXERUI_IDE_ENABLE_MARKDOWN "Enable HuxerUI::Markdown preview integration" ON)
 option(HUXERUI_IDE_ENABLE_TERMINAL "Enable HuxerUI::Terminal integration" ON)
 option(HUXERUI_IDE_ENABLE_DATATABLE "Enable HuxerUI::DataTable integration" OFF)
-option(HUXERUI_IDE_ENABLE_PLUGINKIT "Enable HuxerUI::PluginKit external plugin host" OFF)
 
 if (EMSCRIPTEN)
     option(HUXERUI_IDE_ENABLE_GIT "Enable HuxerUI::Git integration (OFF by default on Web)" OFF)
     set(HUXERUI_IDE_ENABLE_SQLITE OFF CACHE BOOL "Lib-SQLite is unsupported on Web" FORCE)
-    set(HUXERUI_IDE_ENABLE_PLUGINKIT OFF CACHE BOOL "Lib-PluginKit is unsupported on Web" FORCE)
 else ()
     option(HUXERUI_IDE_ENABLE_GIT "Enable HuxerUI::Git integration" ON)
     option(HUXERUI_IDE_ENABLE_SQLITE "Enable HuxerUI::SQLite persistence" ON)
-endif ()
-
-if (IOS AND HUXERUI_IDE_ENABLE_PLUGINKIT AND DEFINED CMAKE_OSX_DEPLOYMENT_TARGET
-        AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "26.0")
-    message(STATUS "Lib-IDE: disabling HUXERUI_IDE_ENABLE_PLUGINKIT because iOS deployment target < 26.0")
-    set(HUXERUI_IDE_ENABLE_PLUGINKIT OFF CACHE BOOL "" FORCE)
 endif ()
 
 # Upstream SweetLine 2.0.0 ships prebuilt Oniguruma archives for ios/arm64 and ios/simulator-arm64
@@ -138,6 +141,9 @@ target_include_directories(huxerui_ide PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
 if (WIN32)
     target_compile_definitions(huxerui_ide PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif ()
+if (MSVC)
+    target_compile_options(huxerui_ide PRIVATE /bigobj)
+endif ()
 
 # Propagate feature macros to implementation and consumers where needed.
 if (HUXERUI_IDE_ENABLE_ICONS)
@@ -170,6 +176,28 @@ if (HUXERUI_IDE_ENABLE_DATATABLE)
 endif ()
 if (HUXERUI_IDE_ENABLE_PLUGINKIT)
     target_compile_definitions(huxerui_ide PUBLIC HUXERUI_IDE_HAS_PLUGINKIT=1)
+    set(_ide_sdk_clang_options
+            "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "-DHUXERUI_IDE_HAS_PLUGINKIT=1"
+    )
+    if (WIN32)
+        list(APPEND _ide_sdk_clang_options -DWIN32_LEAN_AND_MEAN -DNOMINMAX)
+    endif ()
+    set(_ide_sdk_output_args)
+    if (DEFINED HUXERUI_IDE_PLUGIN_SDK_OUTPUT_DIR AND NOT "${HUXERUI_IDE_PLUGIN_SDK_OUTPUT_DIR}" STREQUAL "")
+        set(_ide_sdk_output_args OUTPUT_DIRECTORY "${HUXERUI_IDE_PLUGIN_SDK_OUTPUT_DIR}")
+    endif ()
+    hpk_add_sdk(huxerui_ide
+            HEADERS
+                include/huxerui/ide/detail/contract_macros.h
+                include/huxerui/ide/types.h
+                include/huxerui/ide/receivers.h
+                include/huxerui/ide/contracts.h
+                include/huxerui/ide/ui_contracts.h
+            BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            ${_ide_sdk_output_args}
+            CLANG_OPTIONS ${_ide_sdk_clang_options}
+    )
 endif ()
 
 # Zero-business-dependency upstream-candidate static sublibraries.

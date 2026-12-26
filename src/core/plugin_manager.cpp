@@ -1,0 +1,1748 @@
+#include <huxerui/ide/plugin.h>
+
+#include <huxerui/ide/command.h>
+#include <huxerui/ide/debug.h>
+#include <huxerui/ide/language.h>
+#include <huxerui/ide/project.h>
+#include <huxerui/ide/settings.h>
+#include <huxerui/ide/workbench.h>
+#include <huxerui/ide/workspace.h>
+
+#include "core/runtime_internal.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+#include <huxerui/huxerui.h>
+#include <huxerui/ide/contracts.host.h>
+#include <huxerui/ide/ui_contracts.host.h>
+#include <huxerui/pluginkit.h>
+#include <nlohmann/json.hpp>
+#endif
+
+namespace huxerui::ide {
+
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+
+namespace pk = huxerui::pluginkit;
+using Json = nlohmann::json;
+
+namespace {
+
+constexpr auto kProjectSystemTimeout = std::chrono::minutes(60);
+constexpr auto kLanguageProviderTimeout = std::chrono::seconds(60);
+constexpr auto kDebugProviderTimeout = std::chrono::seconds(30);
+constexpr auto kUiProviderTimeout = std::chrono::seconds(15);
+
+PluginExecutionMode ToIdeMode(pk::ExecutionMode mode) noexcept {
+  return mode == pk::ExecutionMode::InProcess ? PluginExecutionMode::InProcess : PluginExecutionMode::WorkerProcess;
+}
+
+pk::ExecutionMode ToPkMode(PluginExecutionMode mode) noexcept {
+  return mode == PluginExecutionMode::InProcess ? pk::ExecutionMode::InProcess : pk::ExecutionMode::WorkerProcess;
+}
+
+IdePluginRuntimeState ToIdeState(pk::PluginRuntimeState state) noexcept {
+  switch (state) {
+    case pk::PluginRuntimeState::Inactive: return IdePluginRuntimeState::Inactive;
+    case pk::PluginRuntimeState::Activating: return IdePluginRuntimeState::Activating;
+    case pk::PluginRuntimeState::Active: return IdePluginRuntimeState::Active;
+    case pk::PluginRuntimeState::Stopping: return IdePluginRuntimeState::Stopping;
+    case pk::PluginRuntimeState::Faulted: return IdePluginRuntimeState::Faulted;
+  }
+  return IdePluginRuntimeState::Inactive;
+}
+
+std::string ResolveSettingText(const pk::SettingText& text) {
+  if (const auto* literal = std::get_if<std::string>(&text)) {
+    return *literal;
+  }
+  return {};
+}
+
+std::optional<SettingValue> FromPkSettingValue(const pk::SettingValue& value) {
+  if (const auto* b = std::get_if<bool>(&value)) return SettingValue{*b};
+  if (const auto* i = std::get_if<std::int64_t>(&value)) return SettingValue{*i};
+  if (const auto* s = std::get_if<std::string>(&value)) return SettingValue{*s};
+  return std::nullopt;
+}
+
+std::optional<pk::SettingValue> ToPkSettingValue(const SettingValue& value, pk::SettingType expected) {
+  switch (expected) {
+    case pk::SettingType::Boolean:
+      if (const auto* b = std::get_if<bool>(&value)) return pk::SettingValue{*b};
+      return std::nullopt;
+    case pk::SettingType::Integer:
+      if (const auto* i = std::get_if<std::int64_t>(&value)) return pk::SettingValue{*i};
+      if (const auto* d = std::get_if<double>(&value)) return pk::SettingValue{static_cast<std::int64_t>(*d)};
+      return std::nullopt;
+    case pk::SettingType::String:
+    case pk::SettingType::Enumeration:
+      if (const auto* s = std::get_if<std::string>(&value)) return pk::SettingValue{*s};
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+Json ParseMetadataObject(const std::optional<std::string>& raw) {
+  if (!raw || raw->empty()) {
+    return Json::object();
+  }
+  try {
+    auto parsed = Json::parse(*raw);
+    if (parsed.is_object()) {
+      return parsed;
+    }
+  } catch (...) {
+  }
+  return Json::object();
+}
+
+std::string JsonString(const Json& obj, const char* key, std::string fallback = {}) {
+  if (obj.is_object()) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_string()) {
+      const auto& val = it->get_ref<const std::string&>();
+      if (!val.empty()) {
+        return val;
+      }
+    }
+  }
+  return fallback;
+}
+
+std::vector<std::string> JsonStringArray(const Json& obj, const char* key) {
+  std::vector<std::string> result;
+  if (obj.is_object()) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_array()) {
+      for (const auto& item : *it) {
+        if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+          result.push_back(item.get<std::string>());
+        }
+      }
+    }
+  }
+  return result;
+}
+
+PanelZone ParsePanelZone(std::string_view value, PanelZone fallback = PanelZone::Bottom) noexcept {
+  if (value == "left" || value == "Left") return PanelZone::Left;
+  if (value == "right" || value == "Right") return PanelZone::Right;
+  if (value == "bottom" || value == "Bottom") return PanelZone::Bottom;
+  if (value == "float" || value == "Float") return PanelZone::Float;
+  return fallback;
+}
+
+struct PluginDisplayMeta final {
+  std::string display_name;
+  std::string description;
+  std::string icon_id;
+};
+
+PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
+  PluginDisplayMeta out;
+  for (const auto& ext : pkg.extensions) {
+    const Json meta = ParseMetadataObject(ext.metadata_json);
+    if (out.display_name.empty()) {
+      out.display_name = JsonString(meta, "plugin_name", JsonString(meta, "display_name", JsonString(meta, "title")));
+    }
+    if (out.description.empty()) {
+      out.description = JsonString(meta, "description");
+    }
+    if (out.icon_id.empty()) {
+      out.icon_id = JsonString(meta, "icon_id");
+    }
+    if (!out.display_name.empty() && !out.description.empty() && !out.icon_id.empty()) {
+      break;
+    }
+  }
+  if (out.display_name.empty()) {
+    out.display_name = pkg.id;
+  }
+  if (out.icon_id.empty()) {
+    for (const auto& ext : pkg.extensions) {
+      const std::string point = ext.Point();
+      if (point == "huxerui.ide.project-systems") {
+        out.icon_id = "layers";
+        break;
+      }
+      if (point == "huxerui.ide.language-providers") {
+        out.icon_id = "sparkles";
+        break;
+      }
+      if (point == "huxerui.ide.debug-providers") {
+        out.icon_id = "bug";
+        break;
+      }
+    }
+    if (out.icon_id.empty()) {
+      out.icon_id = "extensions";
+    }
+  }
+  return out;
+}
+
+std::optional<pk::RuntimeDesc> ResolveDefaultRuntimeDesc(const std::optional<File>& explicit_worker) {
+#if HPK_PLATFORM_IOS
+  (void)explicit_worker;
+  return pk::RuntimeDesc::IOS();
+#elif defined(__ANDROID__)
+  (void)explicit_worker;
+  return pk::RuntimeDesc::Android();
+#else
+  auto try_worker_file = [](const File& candidate) -> std::optional<pk::RuntimeDesc> {
+    std::error_code ec;
+    const auto p = std::filesystem::path(candidate.Path());
+    if (std::filesystem::is_regular_file(p, ec)) {
+      return pk::RuntimeDesc::Executable(candidate);
+    }
+    return std::nullopt;
+  };
+
+  if (explicit_worker) {
+    if (auto desc = try_worker_file(*explicit_worker)) {
+      return desc;
+    }
+    // Caller explicitly requested a worker executable path; let PluginKit resolve/report it if needed.
+    return pk::RuntimeDesc::Executable(*explicit_worker);
+  }
+
+  try {
+    const auto dirs = UseApplication().Directories();
+    if (dirs.executable_directory) {
+#if defined(_WIN32)
+      constexpr std::string_view kWorkerName = "hpk-worker.exe";
+#else
+      constexpr std::string_view kWorkerName = "hpk-worker";
+#endif
+      if (auto desc = try_worker_file(dirs.executable_directory->Child(kWorkerName))) {
+        return desc;
+      }
+    }
+  } catch (...) {
+  }
+  return std::nullopt;
+#endif
+}
+
+/// Lazily creates and owns one `pk::ExtensionHandle<Interface>` that can be explicitly released
+/// before disabling, upgrading, uninstalling, or shutting down a plugin.
+template <class Interface>
+class HandleBox final {
+public:
+  HandleBox(std::weak_ptr<pk::PluginManager> manager,
+            pk::ExtensionPoint<Interface> point,
+            pk::ExtensionInfo candidate,
+            std::chrono::milliseconds timeout)
+      : manager_(std::move(manager)),
+        point_(point),
+        candidate_(std::move(candidate)),
+        timeout_(timeout) {}
+
+  Interface& Acquire() {
+    if (closed_) {
+      throw pk::Error(pk::ErrorCode::Closed, "The plugin extension has been closed");
+    }
+    if (!handle_) {
+      auto mgr = manager_.lock();
+      if (!mgr) {
+        throw pk::Error(pk::ErrorCode::Closed, "The plugin manager is no longer active");
+      }
+      handle_.emplace(mgr->CreateExtension(point_, candidate_, timeout_));
+    }
+    return *(*handle_).operator->();
+  }
+
+  void Reset() noexcept {
+    closed_ = true;
+    handle_.reset();
+  }
+
+  bool IsClosed() const noexcept { return closed_; }
+
+private:
+  std::weak_ptr<pk::PluginManager> manager_;
+  pk::ExtensionPoint<Interface> point_;
+  pk::ExtensionInfo candidate_;
+  std::chrono::milliseconds timeout_;
+  std::optional<pk::ExtensionHandle<Interface>> handle_;
+  bool closed_ = false;
+};
+
+Task<std::int32_t> RunCancellablePluginTask(
+    std::optional<TaskScope> scope,
+    std::shared_ptr<IdeProcessCancelToken> cancel,
+    Task<std::int32_t> inner
+) {
+  if (!cancel || !scope) {
+    co_return co_await std::move(inner);
+  }
+  if (cancel->IsCancelled()) {
+    throw pk::Error(pk::ErrorCode::Cancelled, "The task was cancelled");
+  }
+  auto task_box = std::make_shared<Task<std::int32_t>>(std::move(inner));
+  co_return co_await AwaitCallback<std::int32_t>([scope = *scope, cancel = std::move(cancel),
+                                                  task_box = std::move(task_box)](
+                                                     CallbackCompletion<std::int32_t> complete) mutable {
+    auto task_handle = std::make_shared<TaskHandle>();
+    auto token_id = std::make_shared<std::uint64_t>(0);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+
+    *task_handle = scope.Launch([complete, cancel, token_id, done, task_box]() mutable -> Task<void> {
+      try {
+        const std::int32_t exit_code = co_await std::move(*task_box);
+        if (const std::uint64_t id = *token_id; id != 0) {
+          cancel->RemoveCallback(id);
+        }
+        if (!done->exchange(true)) {
+          complete.Complete(exit_code);
+        }
+      } catch (...) {
+        if (const std::uint64_t id = *token_id; id != 0) {
+          cancel->RemoveCallback(id);
+        }
+        if (!done->exchange(true)) {
+          complete.Fail(std::current_exception());
+        }
+      }
+    });
+
+    *token_id = cancel->AddCallback([scope, task_handle, done]() {
+      if (done->load()) {
+        return;
+      }
+      try {
+        scope.Post([task_handle]() { task_handle->Cancel(); });
+      } catch (...) {
+      }
+    });
+
+    return [scope, cancel, token_id, task_handle]() {
+      if (const std::uint64_t id = *token_id; id != 0) {
+        cancel->RemoveCallback(id);
+      }
+      try {
+        scope.Post([task_handle]() { task_handle->Cancel(); });
+      } catch (...) {
+      }
+    };
+  });
+}
+
+/// Bridges an external `Lib-PluginKit` `sdk::ProjectSystem` handle into `ProjectManager`.
+class PluginProjectSystemAdapter final : public sdk::ProjectSystem {
+public:
+  PluginProjectSystemAdapter(std::shared_ptr<HandleBox<sdk::ProjectSystem>> box,
+                             std::weak_ptr<ProjectManager> projects,
+                             std::optional<TaskScope> scope)
+      : box_(std::move(box)), projects_(std::move(projects)), scope_(std::move(scope)) {}
+
+  Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
+    co_return co_await box_->Acquire().ProbeAsync(std::move(directory_uri));
+  }
+
+  Task<sdk::ProjectSnapshot> SyncAsync(
+      std::string directory_uri,
+      std::optional<std::string> requested_variant_id,
+      std::shared_ptr<sdk::OutputSink> output
+  ) override {
+    co_return co_await box_->Acquire().SyncAsync(
+        std::move(directory_uri), std::move(requested_variant_id), std::move(output));
+  }
+
+  Task<sdk::Subscription<>> SubscribeEventsAsync(
+      std::string directory_uri,
+      std::shared_ptr<sdk::ProjectEventSink> sink
+  ) override {
+    co_return co_await box_->Acquire().SubscribeEventsAsync(std::move(directory_uri), std::move(sink));
+  }
+
+  Task<std::int32_t> RunTaskAsync(
+      std::string directory_uri,
+      std::string task_id,
+      std::optional<std::string> device_id,
+      std::shared_ptr<sdk::OutputSink> output
+  ) override {
+    std::shared_ptr<IdeProcessCancelToken> cancel;
+    if (auto pm = projects_.lock()) {
+      cancel = pm->ActiveCancelToken();
+    }
+    auto task = box_->Acquire().RunTaskAsync(
+        std::move(directory_uri), std::move(task_id), std::move(device_id), std::move(output));
+    co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
+  }
+
+  Task<std::int32_t> RunConfigurationAsync(
+      std::string directory_uri,
+      std::string run_config_id,
+      std::optional<std::string> device_id,
+      std::shared_ptr<sdk::OutputSink> output
+  ) override {
+    std::shared_ptr<IdeProcessCancelToken> cancel;
+    if (auto pm = projects_.lock()) {
+      cancel = pm->ActiveCancelToken();
+    }
+    auto task = box_->Acquire().RunConfigurationAsync(
+        std::move(directory_uri), std::move(run_config_id), std::move(device_id), std::move(output));
+    co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
+  }
+
+  Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string directory_uri) override {
+    co_return co_await box_->Acquire().ListDevicesAsync(std::move(directory_uri));
+  }
+
+  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
+      std::string directory_uri,
+      std::string run_config_id,
+      std::optional<std::string> device_id
+  ) override {
+    co_return co_await box_->Acquire().PrepareDebugAsync(
+        std::move(directory_uri), std::move(run_config_id), std::move(device_id));
+  }
+
+private:
+  std::shared_ptr<HandleBox<sdk::ProjectSystem>> box_;
+  std::weak_ptr<ProjectManager> projects_;
+  std::optional<TaskScope> scope_;
+};
+
+/// Bridges an external `Lib-PluginKit` `sdk::LanguageProvider` handle into `LanguageManager`.
+class PluginLanguageProviderAdapter final : public sdk::LanguageProvider {
+public:
+  explicit PluginLanguageProviderAdapter(std::shared_ptr<HandleBox<sdk::LanguageProvider>> box)
+      : box_(std::move(box)) {}
+
+  Task<sdk::Subscription<>> SubscribeEventsAsync(
+      sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink
+  ) override {
+    co_return co_await box_->Acquire().SubscribeEventsAsync(std::move(env), std::move(sink));
+  }
+
+  Task<sdk::DocumentSyncResult> DidOpenAsync(
+      std::string uri,
+      std::string language_id,
+      std::uint64_t version,
+      std::string text
+  ) override {
+    co_return co_await box_->Acquire().DidOpenAsync(
+        std::move(uri), std::move(language_id), version, std::move(text));
+  }
+
+  Task<sdk::DocumentSyncResult> DidChangeAsync(
+      std::string uri,
+      std::uint64_t version,
+      std::vector<sdk::DocumentChange> changes
+  ) override {
+    co_return co_await box_->Acquire().DidChangeAsync(std::move(uri), version, std::move(changes));
+  }
+
+  Task<sdk::DocumentSyncResult> DidSaveAsync(std::string uri, std::uint64_t version) override {
+    co_return co_await box_->Acquire().DidSaveAsync(std::move(uri), version);
+  }
+
+  Task<void> DidCloseAsync(std::string uri) override {
+    co_await box_->Acquire().DidCloseAsync(std::move(uri));
+  }
+
+  Task<sdk::DiagnosticsReport> PullDiagnosticsAsync(sdk::DiagnosticsRequest request) override {
+    co_return co_await box_->Acquire().PullDiagnosticsAsync(std::move(request));
+  }
+
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::optional<std::string> trigger_character
+  ) override {
+    co_return co_await box_->Acquire().CompleteAsync(std::move(uri), position, std::move(trigger_character));
+  }
+
+  Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string uri, sdk::TextPosition position) override {
+    co_return co_await box_->Acquire().HoverAsync(std::move(uri), position);
+  }
+
+  Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, sdk::TextPosition position) override {
+    co_return co_await box_->Acquire().DefinitionAsync(std::move(uri), position);
+  }
+
+  Task<std::vector<sdk::Location>> ReferencesAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      bool include_declaration
+  ) override {
+    co_return co_await box_->Acquire().ReferencesAsync(std::move(uri), position, include_declaration);
+  }
+
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::string new_name
+  ) override {
+    co_return co_await box_->Acquire().RenameAsync(std::move(uri), position, std::move(new_name));
+  }
+
+  Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri) override {
+    co_return co_await box_->Acquire().DocumentSymbolsAsync(std::move(uri));
+  }
+
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
+      std::string uri,
+      sdk::TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics
+  ) override {
+    co_return co_await box_->Acquire().CodeActionsAsync(std::move(uri), range, std::move(context_diagnostics));
+  }
+
+  Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string uri, sdk::TextRange range) override {
+    co_return co_await box_->Acquire().InlayHintsAsync(std::move(uri), range);
+  }
+
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
+      std::string uri,
+      std::optional<sdk::TextRange> range
+  ) override {
+    co_return co_await box_->Acquire().SemanticTokensAsync(std::move(uri), range);
+  }
+
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
+      std::string uri,
+      sdk::TextPosition position
+  ) override {
+    co_return co_await box_->Acquire().DocumentHighlightsAsync(std::move(uri), position);
+  }
+
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
+      std::string uri,
+      sdk::TextPosition position,
+      std::optional<std::string> trigger_character
+  ) override {
+    co_return co_await box_->Acquire().SignatureHelpAsync(std::move(uri), position, std::move(trigger_character));
+  }
+
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
+      std::string uri,
+      std::optional<sdk::TextRange> range,
+      sdk::FormattingOptions options
+  ) override {
+    co_return co_await box_->Acquire().FormatDocumentAsync(std::move(uri), range, options);
+  }
+
+private:
+  std::shared_ptr<HandleBox<sdk::LanguageProvider>> box_;
+};
+
+/// Bridges an external `Lib-PluginKit` `sdk::DebugProvider` handle into `DebugManager`.
+class PluginDebugProviderAdapter final : public sdk::DebugProvider {
+public:
+  explicit PluginDebugProviderAdapter(std::shared_ptr<HandleBox<sdk::DebugProvider>> box)
+      : box_(std::move(box)) {}
+
+  Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(
+      std::string adapter_id,
+      std::string workspace_root_uri,
+      std::optional<std::string> target_binary_or_config
+  ) override {
+    co_return co_await box_->Acquire().ResolveLaunchSpecAsync(
+        std::move(adapter_id), std::move(workspace_root_uri), std::move(target_binary_or_config));
+  }
+
+  Task<std::vector<std::string>> ListAdaptersAsync() override {
+    co_return co_await box_->Acquire().ListAdaptersAsync();
+  }
+
+private:
+  std::shared_ptr<HandleBox<sdk::DebugProvider>> box_;
+};
+
+/// Host-implemented `sdk::WorkbenchBridge` passed to mounted plugin UI views.
+class IdeWorkbenchBridge final : public sdk::WorkbenchBridge {
+public:
+  explicit IdeWorkbenchBridge(PluginHostServices services) : services_(std::move(services)) {}
+
+  Task<void> OpenDocumentAsync(std::string uri, std::optional<sdk::TextPosition> position) override {
+    if (services_.open_document) {
+      (void)co_await services_.open_document(std::move(uri), position.value_or(TextPosition{}));
+    }
+  }
+
+  Task<void> ExecuteCommandAsync(std::string command_id, std::string argument_json) override {
+    if (auto cmds = services_.commands.lock()) {
+      (void)cmds->Execute(command_id, argument_json);
+    }
+    co_return;
+  }
+
+  Task<void> ShowStatusMessageAsync(std::string message, bool is_error) override {
+    if (auto wb = services_.workbench.lock()) {
+      wb->SetStatusMessage(std::move(message), is_error);
+    }
+    co_return;
+  }
+
+private:
+  PluginHostServices services_;
+};
+
+[[huxerui::composable]]
+View MountedPluginToolPanelView(std::shared_ptr<HandleBox<sdk::ToolPanelProvider>> box,
+                                std::string panel_id,
+                                std::shared_ptr<sdk::WorkbenchBridge> bridge) {
+  const ThemeSpec& theme = UseTheme();
+  if (!box || box->IsClosed()) {
+    return Column {
+      Text("Plugin panel is unavailable.")
+          .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
+    }.With(Padding(12.0F));
+  }
+  try {
+    return box->Acquire().BuildPanelView(panel_id, std::move(bridge));
+  } catch (const std::exception& ex) {
+    return Column {
+      Text("Plugin panel failed to render")
+          .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.error}),
+      Text(ex.what())
+          .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant}),
+    }.With(Padding(12.0F), Spacing(6.0F));
+  }
+}
+
+[[huxerui::composable]]
+View MountedPluginDocumentView(std::shared_ptr<HandleBox<sdk::DocumentViewProvider>> box,
+                               std::string uri,
+                               std::shared_ptr<sdk::WorkbenchBridge> bridge) {
+  const ThemeSpec& theme = UseTheme();
+  if (!box || box->IsClosed()) {
+    return Column {
+      Text("Plugin document view is unavailable.")
+          .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
+    }.With(Padding(12.0F));
+  }
+  try {
+    return box->Acquire().BuildDocumentView(uri, std::move(bridge));
+  } catch (const std::exception& ex) {
+    return Column {
+      Text("Plugin viewer failed to render")
+          .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.error}),
+      Text(ex.what())
+          .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant}),
+    }.With(Padding(12.0F), Spacing(6.0F));
+  }
+}
+
+struct MountedPluginResources final {
+  std::vector<std::string> panel_ids;
+  std::vector<std::string> doc_view_ids;
+  std::vector<std::function<void()>> handle_closers;
+  std::map<std::string, pk::SettingType, std::less<>> setting_types;
+  std::map<std::string, pk::SettingValue, std::less<>> setting_defaults;
+  std::vector<SettingsRegistry::Subscription> setting_subscriptions;
+  bool contributed_project_system = false;
+};
+
+} // namespace
+
+struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> {
+  explicit Impl(PluginHostServices svc) : services(std::move(svc)) {
+    PluginManagerSnapshot initial;
+    initial.supported = true;
+    snapshot_cell.Set(std::move(initial));
+  }
+
+  PluginHostServices services;
+  std::optional<File> profile_dir;
+  std::optional<File> explicit_worker_exe;
+  std::optional<TaskScope> task_scope;
+
+  mutable std::mutex mutex;
+  std::shared_ptr<pk::PluginManager> manager;
+  pk::PluginEventSubscription event_sub;
+  std::shared_ptr<sdk::WorkbenchBridge> workbench_bridge;
+  std::map<std::string, MountedPluginResources, std::less<>> mounted;
+  std::atomic<bool> hydrating_settings{false};
+  bool worker_available = false;
+  bool started = false;
+  bool shutting_down = false;
+  bool busy = false;
+  std::string status_message;
+  std::uint64_t revision = 0;
+
+  detail::ReactiveCell<PluginManagerSnapshot> snapshot_cell;
+
+  void SetBusy(bool value, std::string msg = {}) {
+    {
+      std::lock_guard lock(mutex);
+      busy = value;
+      if (!msg.empty()) {
+        status_message = std::move(msg);
+      }
+    }
+    PublishSnapshot();
+  }
+
+  void PublishSnapshot() {
+    std::shared_ptr<pk::PluginManager> mgr;
+    PluginManagerSnapshot snap;
+    snap.supported = true;
+    {
+      std::lock_guard lock(mutex);
+      mgr = manager;
+      snap.ready = started && mgr != nullptr && !shutting_down;
+      snap.busy = busy;
+      snap.worker_available = worker_available;
+      snap.profile_directory = profile_dir ? profile_dir->Path() : std::string{};
+      snap.status_message = status_message;
+      snap.revision = ++revision;
+    }
+
+    if (mgr && !shutting_down) {
+      try {
+        const auto listed = mgr->ListPlugins();
+        snap.plugins.reserve(listed.size());
+        for (const auto& info : listed) {
+          IdePluginRecord rec;
+          rec.id = info.package.id;
+          rec.version = info.package.version;
+          rec.digest = info.package.digest;
+          auto meta = ExtractPluginDisplayMeta(info.package);
+          rec.display_name = std::move(meta.display_name);
+          rec.description = std::move(meta.description);
+          rec.icon_id = std::move(meta.icon_id);
+          rec.enabled = info.enabled;
+          rec.mode = ToIdeMode(info.mode);
+          rec.worker_pid = info.worker_pid;
+          rec.has_pending_upgrade = info.pending_upgrade.has_value();
+          rec.setting_count = info.package.settings_schema.size();
+          rec.extensions.reserve(info.package.extensions.size());
+          for (const auto& ext : info.package.extensions) {
+            rec.extensions.push_back(IdePluginExtensionSummary{
+                .point_id = ext.Point(),
+                .metadata_json = ext.metadata_json.value_or(std::string{}),
+            });
+          }
+          try {
+            if (const auto diag = mgr->Diagnostics(info.package.id)) {
+              rec.runtime_state = ToIdeState(diag->state);
+              rec.restart_required = diag->restart_required;
+              if (diag->last_failure && diag->last_failure->failure) {
+                rec.last_error = diag->last_failure->failure->message;
+              }
+            }
+          } catch (...) {
+          }
+          snap.plugins.push_back(std::move(rec));
+        }
+      } catch (...) {
+      }
+    }
+    snapshot_cell.Set(std::move(snap));
+  }
+
+  void UnmountPlugin(const std::string& plugin_id, bool unregister_settings = true) {
+    MountedPluginResources res;
+    {
+      std::lock_guard lock(mutex);
+      const auto it = mounted.find(plugin_id);
+      if (it == mounted.end()) {
+        // Still clean up registries defensively in case of partial mount.
+      } else {
+        res = std::move(it->second);
+        mounted.erase(it);
+      }
+    }
+
+    // 1. Detach from IDE registries first so subscriptions and active views tear down cleanly.
+    if (auto pm = services.projects.lock()) {
+      (void)pm->UnregisterPlugin(plugin_id);
+    }
+    if (auto lm = services.languages.lock()) {
+      (void)lm->UnregisterPlugin(plugin_id);
+    }
+    if (auto dm = services.debug.lock()) {
+      (void)dm->UnregisterPlugin(plugin_id);
+    }
+    if (auto panels = services.panels.lock()) {
+      for (const auto& id : res.panel_ids) {
+        (void)panels->UnregisterPanel(id);
+      }
+    }
+    if (auto views = services.document_views.lock()) {
+      for (const auto& id : res.doc_view_ids) {
+        (void)views->UnregisterView(id);
+      }
+    }
+    res.setting_subscriptions.clear();
+    if (unregister_settings) {
+      if (auto settings = services.settings.lock()) {
+        (void)settings->UnregisterPlugin(plugin_id);
+      }
+    }
+
+    // 2. Release every ExtensionHandle before PluginKit disables/uninstalls/shuts down the plugin.
+    for (auto& close_fn : res.handle_closers) {
+      if (close_fn) {
+        close_fn();
+      }
+    }
+  }
+
+  void UnmountAll() {
+    std::vector<std::string> ids;
+    {
+      std::lock_guard lock(mutex);
+      ids.reserve(mounted.size());
+      for (const auto& [id, _] : mounted) {
+        ids.push_back(id);
+      }
+    }
+    for (const auto& id : ids) {
+      UnmountPlugin(id, true);
+    }
+  }
+
+  void MountPluginSettings(const std::shared_ptr<pk::PluginManager>& mgr,
+                           const pk::PluginInfo& info,
+                           const std::string& display_name,
+                           MountedPluginResources& out) {
+    auto settings = services.settings.lock();
+    if (!settings || info.package.settings_schema.empty()) {
+      return;
+    }
+
+    pk::SettingsSnapshot snap;
+    try {
+      snap = mgr->GetSettings(info.package.id);
+    } catch (...) {
+      return;
+    }
+
+    const std::string plugin_id = info.package.id;
+    const std::string prefix = "plugin." + plugin_id + ".";
+    std::int32_t order = 10;
+
+    hydrating_settings.store(true);
+    for (const auto& def : snap.schema) {
+      const std::string full_id = prefix + def.key;
+      SettingDescriptor desc;
+      desc.id = full_id;
+      desc.category = "Extensions";
+      desc.subcategory = display_name;
+      desc.title = ResolveSettingText(def.title);
+      if (desc.title.empty()) {
+        desc.title = def.key;
+      }
+      if (def.description) {
+        desc.description = ResolveSettingText(*def.description);
+      }
+      desc.keywords = {plugin_id, display_name, def.key};
+      desc.plugin_id = plugin_id;
+      desc.order = order;
+      order += 10;
+
+      switch (def.type) {
+        case pk::SettingType::Boolean:
+          desc.kind = SettingKind::Bool;
+          break;
+        case pk::SettingType::Integer:
+          desc.kind = SettingKind::Int;
+          if (def.minimum && def.maximum && *def.maximum > *def.minimum) {
+            desc.min_value = static_cast<double>(*def.minimum);
+            desc.max_value = static_cast<double>(*def.maximum);
+          }
+          desc.step = 1.0;
+          break;
+        case pk::SettingType::String:
+          desc.kind = SettingKind::String;
+          break;
+        case pk::SettingType::Enumeration:
+          desc.kind = SettingKind::Enum;
+          for (const auto& opt : def.options) {
+            std::string label = ResolveSettingText(opt.title);
+            if (label.empty()) {
+              label = opt.value;
+            }
+            desc.enum_options.push_back(SettingEnumOption{.value = opt.value, .label = std::move(label)});
+          }
+          break;
+      }
+      if (auto def_val = FromPkSettingValue(def.default_value)) {
+        desc.default_value = std::move(*def_val);
+      }
+      settings->Register(std::move(desc));
+
+      if (const auto it = snap.effective.find(def.key); it != snap.effective.end()) {
+        if (auto eff_val = FromPkSettingValue(it->second)) {
+          (void)settings->Set(full_id, std::move(*eff_val));
+        }
+      }
+
+      out.setting_types[def.key] = def.type;
+      out.setting_defaults[def.key] = def.default_value;
+
+      std::weak_ptr<Impl> weak_self = weak_from_this();
+      const std::string key_copy = def.key;
+      const pk::SettingType type_copy = def.type;
+      const pk::SettingValue default_copy = def.default_value;
+      out.setting_subscriptions.push_back(settings->Subscribe(
+          full_id,
+          [weak_self, plugin_id, key_copy, type_copy, default_copy](const std::string&, const SettingValue& new_val) {
+            auto self = weak_self.lock();
+            if (!self || self->hydrating_settings.load()) {
+              return;
+            }
+            auto converted = ToPkSettingValue(new_val, type_copy);
+            if (!converted) {
+              return;
+            }
+            std::optional<TaskScope> scope;
+            std::shared_ptr<pk::PluginManager> mgr_local;
+            {
+              std::lock_guard lock(self->mutex);
+              scope = self->task_scope;
+              mgr_local = self->manager;
+            }
+            if (!scope || !mgr_local) {
+              return;
+            }
+            scope->Launch([self, mgr_local, plugin_id, key_copy, val = std::move(*converted),
+                           default_copy]() mutable -> Task<void> {
+              try {
+                auto current = mgr_local->GetSettings(plugin_id);
+                if (val == default_copy) {
+                  current.overrides.erase(key_copy);
+                } else {
+                  current.overrides[key_copy] = std::move(val);
+                }
+                co_await mgr_local->SetSettingsAsync(plugin_id, current.revision, std::move(current.overrides));
+                if (auto wb = self->services.workbench.lock()) {
+                  wb->SetStatusMessage("Saved setting for " + plugin_id + " (reload plugin to apply)", false);
+                }
+              } catch (const std::exception& ex) {
+                if (auto wb = self->services.workbench.lock()) {
+                  wb->SetStatusMessage("Failed to save plugin setting: " + std::string(ex.what()), true);
+                }
+              }
+            });
+          }
+      ));
+    }
+    hydrating_settings.store(false);
+  }
+
+  /// Mounts one plugin's settings (always when installed) and its extension contributions (when enabled).
+  /// Returns `true` if a `ProjectSystem` contribution was newly mounted.
+  bool MountPlugin(const std::shared_ptr<pk::PluginManager>& mgr, const pk::PluginInfo& info) {
+    const std::string& plugin_id = info.package.id;
+    UnmountPlugin(plugin_id, true);
+
+    auto meta = ExtractPluginDisplayMeta(info.package);
+    const std::string display_name = std::move(meta.display_name);
+    MountedPluginResources res;
+
+    // Settings remain editable even while a plugin is disabled.
+    MountPluginSettings(mgr, info, display_name, res);
+
+    if (info.enabled) {
+      std::optional<TaskScope> scope;
+      std::shared_ptr<sdk::WorkbenchBridge> bridge;
+      {
+        std::lock_guard lock(mutex);
+        scope = task_scope;
+        bridge = workbench_bridge;
+      }
+
+      // 1. ProjectSystems
+      if (auto pm = services.projects.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::ProjectSystems)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? plugin_id : (plugin_id + "#" + std::to_string(idx));
+          ++idx;
+
+          ProjectSystemDescriptor desc;
+          desc.system_id = JsonString(meta, "system_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.icon_id = JsonString(meta, "icon_id", "layers");
+          desc.priority = meta.value("priority", 60);
+          desc.plugin_id = plugin_id;
+          desc.manifest_patterns = JsonStringArray(meta, "manifest_patterns");
+
+          auto box = std::make_shared<HandleBox<sdk::ProjectSystem>>(
+              mgr, sdk::ProjectSystems, candidate, kProjectSystemTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          auto adapter = std::make_shared<PluginProjectSystemAdapter>(box, services.projects, scope);
+          pm->RegisterSystem(std::move(desc), std::move(adapter));
+          res.contributed_project_system = true;
+        }
+      }
+
+      // 2. LanguageProviders
+      if (auto lm = services.languages.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::LanguageProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? plugin_id : (plugin_id + "#" + std::to_string(idx));
+          ++idx;
+
+          sdk::LanguageDescriptor desc;
+          desc.provider_id = JsonString(meta, "provider_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.language_ids = JsonStringArray(meta, "language_ids");
+          const std::string role_str = JsonString(meta, "role", "primary");
+          desc.role = (role_str == "supplement" || role_str == "Supplement")
+                          ? sdk::ProviderRole::Supplement
+                          : sdk::ProviderRole::Primary;
+          desc.priority = meta.value("priority", 70);
+          desc.capabilities = meta.value("capabilities", std::uint64_t{
+              sdk::LanguageCapabilities::kDiagnostics |
+              sdk::LanguageCapabilities::kCompletion |
+              sdk::LanguageCapabilities::kHover |
+              sdk::LanguageCapabilities::kDefinition |
+              sdk::LanguageCapabilities::kReferences |
+              sdk::LanguageCapabilities::kRename |
+              sdk::LanguageCapabilities::kDocumentSymbols |
+              sdk::LanguageCapabilities::kCodeActions});
+          desc.trigger_characters = JsonStringArray(meta, "trigger_characters");
+
+          auto box = std::make_shared<HandleBox<sdk::LanguageProvider>>(
+              mgr, sdk::LanguageProviders, candidate, kLanguageProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          auto adapter = std::make_shared<PluginLanguageProviderAdapter>(box);
+          lm->RegisterProvider(std::move(desc), std::move(adapter), plugin_id);
+        }
+      }
+
+      // 3. DebugProviders
+      if (auto dm = services.debug.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::DebugProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? plugin_id : (plugin_id + "#" + std::to_string(idx));
+          ++idx;
+
+          DebugProviderDescriptor desc;
+          desc.provider_id = JsonString(meta, "provider_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.adapter_ids = JsonStringArray(meta, "adapter_ids");
+          desc.priority = meta.value("priority", 60);
+          desc.plugin_id = plugin_id;
+
+          auto box = std::make_shared<HandleBox<sdk::DebugProvider>>(
+              mgr, sdk::DebugProviders, candidate, kDebugProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          auto adapter = std::make_shared<PluginDebugProviderAdapter>(box);
+          dm->RegisterProvider(std::move(desc), std::move(adapter));
+        }
+      }
+
+      // 4. ToolPanelProviders
+      if (auto panels = services.panels.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::ToolPanelProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = plugin_id + ".panel." + std::to_string(idx++);
+
+          PanelDescriptor desc;
+          desc.id = JsonString(meta, "id", fallback_id);
+          desc.title = JsonString(meta, "title", display_name);
+          desc.icon_id = JsonString(meta, "icon_id", "package");
+          desc.preferred_zone = ParsePanelZone(JsonString(meta, "preferred_zone", "bottom"), PanelZone::Bottom);
+          desc.default_visible = meta.value("default_visible", false);
+          desc.preferred_extent_dp = meta.value("preferred_extent_dp", 260);
+          desc.order = meta.value("order", 150);
+          const std::string rail_sec = JsonString(meta, "rail_section", "primary");
+          desc.rail_section = (rail_sec == "utility" || rail_sec == "Utility" || rail_sec == "bottom")
+                                  ? PanelRailSection::Utility
+                                  : PanelRailSection::Primary;
+          const auto allowed = JsonStringArray(meta, "allowed_zones");
+          if (!allowed.empty()) {
+            desc.allowed_zones.clear();
+            for (const auto& z : allowed) {
+              desc.allowed_zones.push_back(ParsePanelZone(z, desc.preferred_zone));
+            }
+          }
+
+          auto box = std::make_shared<HandleBox<sdk::ToolPanelProvider>>(
+              mgr, sdk::ToolPanelProviders, candidate, kUiProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          const std::string panel_id = desc.id;
+          res.panel_ids.push_back(panel_id);
+          panels->RegisterPanel(
+              std::move(desc),
+              [box, panel_id, bridge](const std::shared_ptr<IdeRuntime>&) {
+                return MountedPluginToolPanelView(box, panel_id, bridge);
+              }
+          );
+        }
+      }
+
+      // 5. DocumentViewProviders
+      if (auto views = services.document_views.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::DocumentViewProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = plugin_id + ".viewer." + std::to_string(idx++);
+
+          DocumentViewDescriptor desc;
+          desc.id = JsonString(meta, "id", fallback_id);
+          desc.title = JsonString(meta, "title", display_name);
+          desc.icon_id = JsonString(meta, "icon_id");
+          desc.extensions = JsonStringArray(meta, "extensions");
+          desc.schemes = JsonStringArray(meta, "schemes");
+          desc.supports_split = meta.value("supports_split", true);
+          desc.priority = meta.value("priority", 50);
+
+          auto box = std::make_shared<HandleBox<sdk::DocumentViewProvider>>(
+              mgr, sdk::DocumentViewProviders, candidate, kUiProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          res.doc_view_ids.push_back(desc.id);
+          views->RegisterView(
+              std::move(desc),
+              [box, bridge](const std::shared_ptr<IdeRuntime>&, const std::string& uri) {
+                return MountedPluginDocumentView(box, uri, bridge);
+              }
+          );
+        }
+      }
+    }
+
+    const bool has_project_system = res.contributed_project_system;
+    {
+      std::lock_guard lock(mutex);
+      mounted[plugin_id] = std::move(res);
+    }
+    return has_project_system;
+  }
+
+  void TriggerProjectResyncIfOpen() {
+    auto ws = services.workspace.lock();
+    auto pm = services.projects.lock();
+    auto cmds = services.commands.lock();
+    std::optional<TaskScope> scope;
+    {
+      std::lock_guard lock(mutex);
+      scope = task_scope;
+    }
+    if (!ws || !pm || !scope) {
+      return;
+    }
+    if (ws->Snapshot().active_folder_uri.empty()) {
+      return;
+    }
+    try {
+      scope->Launch([pm, cmds]() -> Task<void> {
+        auto detected = co_await pm->ProbeAndSyncWorkspaceAsync();
+        if (cmds) {
+          cmds->SetContext("hasProjects", !detected.empty());
+        }
+      });
+    } catch (const std::logic_error&) {
+      // Application TaskScope is already closed during shutdown.
+    }
+  }
+};
+
+bool IdePluginManager::IsSupported() noexcept { return true; }
+
+IdePluginManager::IdePluginManager(PluginHostServices services)
+    : impl_(std::make_shared<Impl>(std::move(services))) {}
+
+IdePluginManager::~IdePluginManager() {
+  if (!impl_) {
+    return;
+  }
+  std::shared_ptr<pk::PluginManager> mgr;
+  pk::PluginEventSubscription ev_sub;
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->shutting_down = true;
+    impl_->started = false;
+    ev_sub = std::move(impl_->event_sub);
+    mgr = std::move(impl_->manager);
+  }
+  // Drop event subscription before tearing down contributions or workers so no callback
+  // can re-enter PublishSnapshot() or lock impl_->mutex while PluginManager shuts down.
+  try {
+    ev_sub = {};
+  } catch (...) {
+  }
+  try {
+    impl_->UnmountAll();
+  } catch (...) {
+  }
+  // Destroy PluginManager outside impl_->mutex so synchronous worker shutdown cannot deadlock.
+  try {
+    mgr.reset();
+  } catch (...) {
+  }
+}
+
+void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable) {
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->profile_dir = std::move(profile_directory);
+    impl_->explicit_worker_exe = std::move(worker_executable);
+  }
+  impl_->PublishSnapshot();
+}
+
+void IdePluginManager::BindTaskScope(TaskScope scope) {
+  std::lock_guard lock(impl_->mutex);
+  impl_->task_scope = std::move(scope);
+}
+
+Task<IoResult<void>> IdePluginManager::StartAsync() {
+  std::optional<File> profile_dir;
+  std::optional<File> worker_exe;
+  std::optional<TaskScope> scope;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->started && impl_->manager) {
+      co_return IoResult<void>::Success();
+    }
+    profile_dir = impl_->profile_dir;
+    worker_exe = impl_->explicit_worker_exe;
+    scope = impl_->task_scope;
+  }
+  if (!scope) {
+    co_return IoResult<void>::Failure({IoErrorCode::Io, "Plugin manager requires a bound TaskScope"});
+  }
+  if (!profile_dir) {
+    co_return IoResult<void>::Failure({IoErrorCode::Io, "Plugin manager has no profile directory"});
+  }
+
+  try {
+    (void)co_await profile_dir->CreateDirectoriesAsync();
+    const auto runtime_desc = ResolveDefaultRuntimeDesc(worker_exe);
+    auto mgr = std::make_shared<pk::PluginManager>(*profile_dir, runtime_desc, *scope);
+
+    mgr->RegisterExtensionPoint(sdk::ProjectSystems);
+    mgr->RegisterExtensionPoint(sdk::LanguageProviders);
+    mgr->RegisterExtensionPoint(sdk::DebugProviders);
+    mgr->RegisterExtensionPoint(sdk::ToolPanelProviders);
+    mgr->RegisterExtensionPoint(sdk::DocumentViewProviders);
+
+    auto bridge = std::make_shared<IdeWorkbenchBridge>(impl_->services);
+
+    std::weak_ptr<Impl> weak_impl = impl_;
+    auto sub = mgr->SubscribeEvents([weak_impl](const pk::PluginEvent& ev) {
+      auto self = weak_impl.lock();
+      if (!self) {
+        return;
+      }
+      {
+        std::lock_guard lock(self->mutex);
+        if (self->shutting_down) {
+          return;
+        }
+      }
+      if (ev.failure && !ev.failure->message.empty()) {
+        if (auto wb = self->services.workbench.lock()) {
+          wb->AppendOutput("Plugins", ev.package.id + ": " + ev.failure->message, true);
+        }
+      }
+      self->PublishSnapshot();
+    });
+
+    {
+      std::lock_guard lock(impl_->mutex);
+      impl_->manager = mgr;
+      impl_->event_sub = std::move(sub);
+      impl_->workbench_bridge = std::move(bridge);
+      impl_->worker_available = runtime_desc.has_value();
+      impl_->started = true;
+      impl_->shutting_down = false;
+      impl_->status_message.clear();
+    }
+
+    // Apply any in-process upgrades staged in a previous host session before mounting contributions.
+    try {
+      const auto changes = co_await mgr->ApplyPendingChanges();
+      for (const auto& change : changes) {
+        if (change.error) {
+          if (auto wb = impl_->services.workbench.lock()) {
+            wb->AppendOutput("Plugins", "Pending upgrade failed for " + change.plugin_id + ": " + change.message, true);
+          }
+        }
+      }
+    } catch (const std::exception& ex) {
+      if (auto wb = impl_->services.workbench.lock()) {
+        wb->AppendOutput("Plugins", "ApplyPendingChanges warning: " + std::string(ex.what()), true);
+      }
+    }
+
+    bool any_project_system = false;
+    for (const auto& info : mgr->ListPlugins()) {
+      if (impl_->MountPlugin(mgr, info)) {
+        any_project_system = true;
+      }
+    }
+
+    impl_->PublishSnapshot();
+    if (any_project_system) {
+      impl_->TriggerProjectResyncIfOpen();
+    }
+    co_return IoResult<void>::Success();
+  } catch (const std::exception& ex) {
+    {
+      std::lock_guard lock(impl_->mutex);
+      impl_->status_message = ex.what();
+    }
+    impl_->PublishSnapshot();
+    co_return IoResult<void>::Failure({IoErrorCode::Io, ex.what()});
+  }
+}
+
+Task<void> IdePluginManager::ShutdownAsync() {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->shutting_down) {
+      co_return;
+    }
+    impl_->shutting_down = true;
+    impl_->started = false;
+    impl_->event_sub = {};
+    mgr = std::move(impl_->manager);
+  }
+
+  impl_->UnmountAll();
+  if (mgr) {
+    try {
+      co_await mgr->Shutdown();
+    } catch (...) {
+    }
+  }
+  impl_->PublishSnapshot();
+}
+
+Task<IoResult<IdePluginInspection>> IdePluginManager::InspectPackageAsync(std::string source_path) {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    mgr = impl_->manager;
+  }
+  if (!mgr) {
+    co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Unsupported, "Plugin host is not started"});
+  }
+#if HPK_PLATFORM_IOS
+  (void)source_path;
+  co_return IoResult<IdePluginInspection>::Failure(
+      {IoErrorCode::Unsupported, "Local path inspection is unavailable on iOS; use system App Extensions"});
+#else
+  impl_->SetBusy(true, "Inspecting plugin package...");
+  try {
+    const File source_file(source_path);
+    const auto inspected = co_await mgr->InspectPackage(source_file);
+
+    IdePluginInspection out;
+    out.source_path = source_path;
+    out.plugin_id = inspected.package.id;
+    out.version = inspected.package.version;
+    auto meta = ExtractPluginDisplayMeta(inspected.package);
+    out.display_name = std::move(meta.display_name);
+    out.description = std::move(meta.description);
+    out.icon_id = std::move(meta.icon_id);
+    out.target = inspected.target;
+    out.digest = inspected.package.digest;
+    if (inspected.approval) {
+      out.bundle_digest = inspected.approval->bundle_digest;
+    }
+    for (const auto m : inspected.package.execution_modes) {
+      out.supported_modes.push_back(ToIdeMode(m));
+    }
+    out.setting_count = inspected.package.settings_schema.size();
+    for (const auto& ext : inspected.package.extensions) {
+      out.extensions.push_back(IdePluginExtensionSummary{
+          .point_id = ext.Point(),
+          .metadata_json = ext.metadata_json.value_or(std::string{}),
+      });
+    }
+    if (inspected.verification) {
+      out.verified = inspected.verification->accepted;
+      out.verification_message = inspected.verification->message;
+    } else {
+      out.verified = inspected.approval.has_value();
+    }
+
+    for (const auto& existing : mgr->ListPlugins()) {
+      if (existing.package.id == out.plugin_id) {
+        out.already_installed = true;
+        out.installed_version = existing.package.version;
+        out.installed_digest = existing.package.digest;
+        break;
+      }
+    }
+
+    impl_->SetBusy(false, {});
+    co_return IoResult<IdePluginInspection>::Success(std::move(out));
+  } catch (const std::exception& ex) {
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Io, ex.what()});
+  }
+#endif
+}
+
+Task<IoResult<IdePluginInspection>> IdePluginManager::InspectFileReferenceAsync(FileReference reference) {
+#if HPK_PLATFORM_IOS
+  (void)reference;
+  co_return IoResult<IdePluginInspection>::Failure(
+      {IoErrorCode::Unsupported, "FilePicker plugin staging is unavailable on iOS"});
+#else
+  std::optional<File> profile_dir;
+  {
+    std::lock_guard lock(impl_->mutex);
+    profile_dir = impl_->profile_dir;
+  }
+  if (!profile_dir) {
+    co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Unsupported, "Plugin host is not initialized"});
+  }
+
+  impl_->SetBusy(true, "Preparing selected plugin...");
+  try {
+    const File staging = profile_dir->Child(".staging");
+    (void)co_await staging.DeleteRecursivelyAsync();
+    if (!co_await staging.CreateDirectoriesAsync()) {
+      impl_->SetBusy(false, "Could not create plugin staging directory");
+      co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Io, "Could not create plugin staging directory"});
+    }
+
+    File staged_source = staging;
+    if (reference.Type() == FileType::Directory) {
+      auto copied = co_await reference.CopyDirectoryContentsToAsync(staging);
+      if (!copied.Succeeded()) {
+        impl_->SetBusy(false, copied.Error().message);
+        co_return IoResult<IdePluginInspection>::Failure(copied.Error());
+      }
+    } else {
+      const std::string filename = reference.Name().empty() ? std::string("plugin.hpk") : reference.Name();
+      staged_source = staging.Child(filename);
+      if (!co_await reference.ImportToAsync(staged_source)) {
+        impl_->SetBusy(false, "Could not import plugin bundle");
+        co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Io, "Could not import plugin bundle"});
+      }
+    }
+
+    co_return co_await InspectPackageAsync(staged_source.Path());
+  } catch (const std::exception& ex) {
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<IdePluginInspection>::Failure({IoErrorCode::Io, ex.what()});
+  }
+#endif
+}
+
+Task<IoResult<void>> IdePluginManager::InstallPackageAsync(
+    const IdePluginInspection& inspection,
+    PluginExecutionMode mode
+) {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    mgr = impl_->manager;
+  }
+  if (!mgr) {
+    co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "Plugin host is not started"});
+  }
+#if HPK_PLATFORM_IOS
+  (void)inspection;
+  (void)mode;
+  co_return IoResult<void>::Failure(
+      {IoErrorCode::Unsupported, "Local path installation is unavailable on iOS"});
+#else
+  if (!inspection.verified || inspection.digest.empty() || inspection.source_path.empty()) {
+    co_return IoResult<void>::Failure({IoErrorCode::Io, "Plugin inspection is invalid or rejected"});
+  }
+
+  impl_->SetBusy(true, "Installing " + inspection.display_name + "...");
+  try {
+    pk::PackageApproval approval;
+    approval.digest = inspection.digest;
+    approval.bundle_digest = inspection.bundle_digest;
+
+    pk::InstallOptions options;
+    options.mode = ToPkMode(mode);
+
+    co_await mgr->InstallPackage(File(inspection.source_path), std::move(approval), std::move(options));
+
+    bool mounted_project_system = false;
+    for (const auto& info : mgr->ListPlugins()) {
+      if (info.package.id == inspection.plugin_id) {
+        mounted_project_system = impl_->MountPlugin(mgr, info);
+        break;
+      }
+    }
+
+    impl_->SetBusy(false, "Installed " + inspection.display_name + " " + inspection.version);
+    if (mounted_project_system) {
+      impl_->TriggerProjectResyncIfOpen();
+    }
+    co_return IoResult<void>::Success();
+  } catch (const std::exception& ex) {
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<void>::Failure({IoErrorCode::Io, ex.what()});
+  }
+#endif
+}
+
+Task<IoResult<bool>> IdePluginManager::UpgradePackageAsync(const IdePluginInspection& inspection) {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    mgr = impl_->manager;
+  }
+  if (!mgr) {
+    co_return IoResult<bool>::Failure({IoErrorCode::Unsupported, "Plugin host is not started"});
+  }
+#if HPK_PLATFORM_IOS
+  (void)inspection;
+  co_return IoResult<bool>::Failure({IoErrorCode::Unsupported, "Local path upgrade is unavailable on iOS"});
+#else
+  if (!inspection.already_installed || inspection.installed_digest.empty() || inspection.digest.empty()) {
+    co_return IoResult<bool>::Failure({IoErrorCode::Io, "Target plugin is not currently installed"});
+  }
+
+  impl_->SetBusy(true, "Upgrading " + inspection.display_name + "...");
+  // Release active handles cleanly before upgrading the plugin.
+  impl_->UnmountPlugin(inspection.plugin_id, false);
+
+  try {
+    pk::UpgradeApproval approval;
+    approval.expected_digest = inspection.installed_digest;
+    approval.replacement.digest = inspection.digest;
+    approval.replacement.bundle_digest = inspection.bundle_digest;
+
+    const auto status = co_await mgr->UpgradePackage(File(inspection.source_path), std::move(approval));
+    const bool applied_live = (status == pk::UpgradeStatus::Applied);
+
+    bool mounted_project_system = false;
+    for (const auto& info : mgr->ListPlugins()) {
+      if (info.package.id == inspection.plugin_id) {
+        mounted_project_system = impl_->MountPlugin(mgr, info);
+        break;
+      }
+    }
+
+    impl_->SetBusy(
+        false,
+        applied_live ? ("Upgraded " + inspection.display_name + " to " + inspection.version)
+                     : ("Upgrade staged for " + inspection.display_name + " (restart required)")
+    );
+    if (applied_live && mounted_project_system) {
+      impl_->TriggerProjectResyncIfOpen();
+    }
+    co_return IoResult<bool>::Success(applied_live);
+  } catch (const std::exception& ex) {
+    // Re-mount the previous snapshot if upgrade failed so the IDE stays consistent.
+    for (const auto& info : mgr->ListPlugins()) {
+      if (info.package.id == inspection.plugin_id) {
+        (void)impl_->MountPlugin(mgr, info);
+        break;
+      }
+    }
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<bool>::Failure({IoErrorCode::Io, ex.what()});
+  }
+#endif
+}
+
+Task<IoResult<void>> IdePluginManager::SetPluginEnabledAsync(std::string plugin_id, bool enabled) {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    mgr = impl_->manager;
+  }
+  if (!mgr) {
+    co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "Plugin host is not started"});
+  }
+
+  impl_->SetBusy(true, (enabled ? "Enabling " : "Disabling ") + plugin_id + "...");
+  if (!enabled) {
+    impl_->UnmountPlugin(plugin_id, false);
+  }
+
+  try {
+    co_await mgr->SetEnabled(plugin_id, enabled);
+
+    bool mounted_project_system = false;
+    for (const auto& info : mgr->ListPlugins()) {
+      if (info.package.id == plugin_id) {
+        mounted_project_system = impl_->MountPlugin(mgr, info);
+        break;
+      }
+    }
+
+    impl_->SetBusy(false, (enabled ? "Enabled " : "Disabled ") + plugin_id);
+    if (enabled && mounted_project_system) {
+      impl_->TriggerProjectResyncIfOpen();
+    }
+    co_return IoResult<void>::Success();
+  } catch (const std::exception& ex) {
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<void>::Failure({IoErrorCode::Io, ex.what()});
+  }
+}
+
+Task<IoResult<void>> IdePluginManager::ReloadPluginAsync(std::string plugin_id) {
+  auto disabled = co_await SetPluginEnabledAsync(plugin_id, false);
+  if (!disabled.Succeeded()) {
+    co_return disabled;
+  }
+  co_return co_await SetPluginEnabledAsync(std::move(plugin_id), true);
+}
+
+Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string plugin_id, bool delete_data) {
+  std::shared_ptr<pk::PluginManager> mgr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    mgr = impl_->manager;
+  }
+  if (!mgr) {
+    co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "Plugin host is not started"});
+  }
+
+  std::string digest;
+  for (const auto& info : mgr->ListPlugins()) {
+    if (info.package.id == plugin_id) {
+      digest = info.package.digest;
+      break;
+    }
+  }
+  if (digest.empty()) {
+    co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Plugin is not installed: " + plugin_id});
+  }
+
+  impl_->SetBusy(true, "Uninstalling " + plugin_id + "...");
+  impl_->UnmountPlugin(plugin_id, true);
+
+  try {
+    const auto policy = delete_data ? pk::PluginDataPolicy::Delete : pk::PluginDataPolicy::Keep;
+    (void)co_await mgr->UninstallPackage(plugin_id, digest, policy);
+    impl_->SetBusy(false, "Uninstalled " + plugin_id);
+    co_return IoResult<void>::Success();
+  } catch (const std::exception& ex) {
+    impl_->SetBusy(false, ex.what());
+    co_return IoResult<void>::Failure({IoErrorCode::Io, ex.what()});
+  }
+}
+
+void IdePluginManager::RefreshSnapshot() { impl_->PublishSnapshot(); }
+
+std::string IdePluginManager::ProfileDirectory() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->profile_dir ? impl_->profile_dir->Path() : std::string{};
+}
+
+PluginManagerSnapshot IdePluginManager::Snapshot() const { return impl_->snapshot_cell.Get(); }
+
+State<PluginManagerSnapshot> IdePluginManager::ObservableSnapshot() const {
+  return impl_->snapshot_cell.Observable();
+}
+
+#else // !defined(HUXERUI_IDE_HAS_PLUGINKIT)
+
+struct IdePluginManager::Impl final {
+  explicit Impl(PluginHostServices) {
+    PluginManagerSnapshot snap;
+    snap.supported = false;
+    snap.ready = false;
+    snap.status_message = "External plugins are disabled in this build.";
+    snapshot_cell.Set(std::move(snap));
+  }
+
+  std::optional<File> profile_dir;
+  detail::ReactiveCell<PluginManagerSnapshot> snapshot_cell;
+};
+
+bool IdePluginManager::IsSupported() noexcept { return false; }
+
+IdePluginManager::IdePluginManager(PluginHostServices services)
+    : impl_(std::make_shared<Impl>(std::move(services))) {}
+
+IdePluginManager::~IdePluginManager() = default;
+
+void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File>) {
+  impl_->profile_dir = std::move(profile_directory);
+}
+
+void IdePluginManager::BindTaskScope(TaskScope) {}
+
+Task<IoResult<void>> IdePluginManager::StartAsync() {
+  co_return IoResult<void>::Success();
+}
+
+Task<void> IdePluginManager::ShutdownAsync() { co_return; }
+
+Task<IoResult<IdePluginInspection>> IdePluginManager::InspectPackageAsync(std::string) {
+  co_return IoResult<IdePluginInspection>::Failure(
+      {IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<IdePluginInspection>> IdePluginManager::InspectFileReferenceAsync(FileReference) {
+  co_return IoResult<IdePluginInspection>::Failure(
+      {IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<void>> IdePluginManager::InstallPackageAsync(const IdePluginInspection&, PluginExecutionMode) {
+  co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<bool>> IdePluginManager::UpgradePackageAsync(const IdePluginInspection&) {
+  co_return IoResult<bool>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<void>> IdePluginManager::SetPluginEnabledAsync(std::string, bool) {
+  co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<void>> IdePluginManager::ReloadPluginAsync(std::string) {
+  co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string, bool) {
+  co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
+}
+
+void IdePluginManager::RefreshSnapshot() {}
+
+std::string IdePluginManager::ProfileDirectory() const {
+  return impl_->profile_dir ? impl_->profile_dir->Path() : std::string{};
+}
+
+PluginManagerSnapshot IdePluginManager::Snapshot() const { return impl_->snapshot_cell.Get(); }
+
+State<PluginManagerSnapshot> IdePluginManager::ObservableSnapshot() const {
+  return impl_->snapshot_cell.Observable();
+}
+
+#endif // defined(HUXERUI_IDE_HAS_PLUGINKIT)
+
+} // namespace huxerui::ide

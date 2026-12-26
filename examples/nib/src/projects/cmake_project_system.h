@@ -517,7 +517,7 @@ private:
       snap.language_envs.push_back(sdk::LanguageWorkspaceEnv{
           .workspace_root_uri = norm_uri,
           .language_id = "cpp",
-          .compile_commands_dir = build_dir.string(),
+          .properties = {{"cpp.compile_commands_dir", build_dir.string()}},
       });
     }
 

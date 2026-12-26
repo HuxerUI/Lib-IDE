@@ -609,17 +609,18 @@ int main() {
       sdk::LanguageWorkspaceEnv{
           .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
           .language_id = "cpp",
-          .compile_commands_dir = (ws_dir / "build").string(),
+          .properties = {{"cpp.compile_commands_dir", (ws_dir / "build").string()}},
       },
       sdk::LanguageWorkspaceEnv{
           .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
           .language_id = "cpp",
-          .compile_commands_dir = (ws_dir / "lower-priority-build").string(),
+          .properties = {{"cpp.compile_commands_dir", (ws_dir / "lower-priority-build").string()}},
       },
   });
   EXPECT(WaitForCondition(ui, [&] {
-    return high_primary->last_env.compile_commands_dir.has_value() &&
-           high_primary->last_env.compile_commands_dir->ends_with("/build");
+    const auto it = high_primary->last_env.properties.find("cpp.compile_commands_dir");
+    return it != high_primary->last_env.properties.end() &&
+           (it->second.ends_with("/build") || it->second.ends_with("\\build"));
   }));
 
   // Problems panel "Show Current File Only" updates severity chip counts dynamically.
@@ -652,7 +653,7 @@ int main() {
   // Primary override change notifications fire cleanly.
   std::string notified_lang;
   std::string notified_override;
-  auto override_unsub = runtime->Languages()->SubscribePrimaryOverrideChanged(
+  auto override_sub = runtime->Languages()->SubscribePrimaryOverrideChanged(
       [&](std::string_view lang, std::string_view ov) {
         notified_lang = std::string(lang);
         notified_override = std::string(ov);
@@ -660,7 +661,7 @@ int main() {
   runtime->Languages()->SetPrimaryOverride("cpp", "disabled");
   EXPECT(notified_lang == "cpp" && notified_override == "disabled");
   runtime->Languages()->SetPrimaryOverride("cpp", "auto");
-  override_unsub();
+  override_sub.Reset();
 
   // Unloading supplement plugin removes only the supplement's diagnostics while retaining primary diagnostics.
   EXPECT(runtime->Languages()->UnregisterPlugin("acme.linter") == 1U);

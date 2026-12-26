@@ -27,6 +27,7 @@
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/workspace.h>
 #include <huxerui/state.h>
@@ -76,7 +77,7 @@ enum class DebugConsoleCategory : std::uint8_t {
 
 /// @brief Static metadata describing a registered `sdk::DebugProvider`.
 struct DebugProviderDescriptor {
-  /// Unique provider identifier (for example `"nib.debug.lldb-dap"`).
+  /// Unique provider identifier (for example `"host.debug.lldb-dap"`).
   std::string provider_id;
   /// Human-readable display name (for example `"LLDB DAP"`).
   std::string display_name;
@@ -517,13 +518,13 @@ public:
 
   /// @brief Subscribes to breakpoint additions, removals, moves, or verification updates.
   /// @param listener Callback invoked with the affected canonical URI (or empty when global).
-  /// @return Unsubscribe closure.
-  std::function<void()> SubscribeBreakpointsChanged(std::function<void(std::string_view uri)> listener);
+  /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
+  IdeSubscription SubscribeBreakpointsChanged(std::function<void(std::string_view uri)> listener);
 
   /// @brief Subscribes to active stopped-frame changes (fires with `std::nullopt` when running or idle).
   /// @param listener Callback invoked whenever `active_frame` changes.
-  /// @return Unsubscribe closure.
-  std::function<void()> SubscribeStoppedFrameChanged(
+  /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
+  IdeSubscription SubscribeStoppedFrameChanged(
       std::function<void(const std::optional<DebugStackFrame>&)> listener
   );
 

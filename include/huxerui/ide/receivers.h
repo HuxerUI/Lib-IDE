@@ -1,4 +1,6 @@
 #pragma once
+#ifndef HUXERUI_IDE_RECEIVERS_H
+#define HUXERUI_IDE_RECEIVERS_H
 
 /// @file
 /// @brief Host-implemented receiver contracts shared across headless and UI plugin extensions.
@@ -132,3 +134,5 @@ public:
 };
 
 } // namespace huxerui::ide::sdk
+
+#endif // HUXERUI_IDE_RECEIVERS_H

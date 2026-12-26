@@ -20,6 +20,7 @@
 #include <string_view>
 #include <vector>
 
+#include <huxerui/ide/subscription.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/state.h>
@@ -92,27 +93,7 @@ struct DocumentEvent {
 class DocumentEventBus final {
 public:
   /// @brief Move-only RAII handle that automatically unsubscribes its listener on destruction.
-  class Subscription final {
-  public:
-    /// @brief Constructs an empty inactive subscription handle.
-    Subscription() noexcept = default;
-    Subscription(const Subscription&) = delete;
-    Subscription& operator=(const Subscription&) = delete;
-    /// @brief Transfers ownership of an active subscription.
-    Subscription(Subscription&& other) noexcept;
-    /// @brief Releases any existing subscription and transfers ownership from `other`.
-    Subscription& operator=(Subscription&& other) noexcept;
-    /// @brief Unsubscribes automatically if still active.
-    ~Subscription();
-
-    /// @brief Immediately cancels the subscription if active; idempotent.
-    void Reset() noexcept;
-
-  private:
-    friend class DocumentEventBus;
-    explicit Subscription(std::function<void()> unsubscribe);
-    std::function<void()> unsubscribe_;
-  };
+  using Subscription = IdeSubscription;
 
   /// @brief Constructs an empty event bus.
   DocumentEventBus();
@@ -395,9 +376,32 @@ public:
   /// @return Observable `State<std::string>` (empty string when no document is open).
   State<std::string> ObservableActiveUri() const;
 
-  // -- Static Detection Utilities ------------------------------------------
+  // -- Extensible File/Language Associations & Static Utilities ------------
 
-  /// @brief Infers a canonical lowercase language identifier from a filename, path, or URI.
+  /// @brief Registers a custom file extension -> canonical language identifier mapping on this manager.
+  ///
+  /// Leading dots and ASCII case are normalized automatically (for example `".wgsl"` or `"WGSL"` -> `"wgsl"`).
+  /// Registered associations take precedence over built-in heuristics in `DetectLanguageForPath()`.
+  ///
+  /// @param extension File extension with or without a leading dot.
+  /// @param language_id Canonical lowercase language identifier (for example `"wgsl"`, `"zig"`).
+  void RegisterFileExtension(std::string extension, std::string language_id);
+
+  /// @brief Registers a custom exact filename (case-insensitive) -> canonical language identifier mapping.
+  ///
+  /// Useful for extensionless build or config filenames such as `"Justfile"` or `"BUILD"`.
+  ///
+  /// @param filename Basename to match case-insensitively.
+  /// @param language_id Canonical lowercase language identifier.
+  void RegisterFileName(std::string filename, std::string language_id);
+
+  /// @brief Resolves a canonical lowercase language identifier for `name_or_uri`, consulting custom
+  ///        associations registered on this manager before falling back to `DetectLanguageId()`.
+  /// @param name_or_uri Basename, filesystem path, or URI.
+  /// @return Canonical lowercase language identifier (falls back to `"plaintext"`).
+  std::string DetectLanguageForPath(std::string_view name_or_uri) const;
+
+  /// @brief Infers a canonical lowercase language identifier from a filename, path, or URI using built-in rules.
   ///
   /// Recognizes well-known filenames (`CMakeLists.txt`, `Makefile`, `Dockerfile`) as well as
   /// standard source extensions (`cpp`, `h`, `md`, `json`, `py`, `rs`, `ts`, etc.).
@@ -427,7 +431,7 @@ private:
 
 /// @brief Thread-safe registry storing SweetLine syntax grammar JSON definitions by canonical language ID.
 ///
-/// Host applications (such as Nib) and language plugins register bundled or external syntax grammars
+/// Host applications and language plugins register bundled or external syntax grammars
 /// through this registry without exposing SweetLine headers in `Lib-IDE`'s public ABI.
 ///
 /// @code{.cpp}

@@ -44,11 +44,11 @@ std::string ShortcutText(std::string_view mac_text, std::string_view other_text)
 /// Holds per-mounted-pane CodeEditor event-bus and language-intelligence synchronization state.
 struct EditorPaneBinding final {
   std::string pane_id;
-  DocumentEventBus::Subscription bus_subscription;
-  std::function<void()> diag_unsubscribe;
-  std::function<void()> deco_refresh_unsubscribe;
-  std::function<void()> debug_bp_unsubscribe;
-  std::function<void()> debug_frame_unsubscribe;
+  IdeSubscription bus_subscription;
+  IdeSubscription diag_subscription;
+  IdeSubscription deco_refresh_subscription;
+  IdeSubscription debug_bp_subscription;
+  IdeSubscription debug_frame_subscription;
   TaskHandle hover_dwell_task;
   TaskHandle hover_dismiss_task;
   TaskHandle sig_help_task;
@@ -2604,25 +2604,26 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   const auto controller = ce::UseCodeEditor();
   const auto tasks = UseTaskScope();
-  const auto wb = runtime->Workbench();
+  const auto reg = runtime->Settings();
   const auto clipboard = TryUseClipboard();
 
   const auto wb_style = UseIdeWorkbenchStyle();
   const auto pal = ResolveIdePalette(wb_style, theme);
-  const bool word_wrap = wb->ObservableWordWrap();
-  const std::uint32_t tab_size = wb->ObservableTabSize();
-  const bool insert_spaces = wb->ObservableInsertSpaces();
-  const float font_size = wb->ObservableEditorFontSize();
-  const bool show_whitespace = wb->ObservableShowWhitespace();
-  const bool show_line_numbers = wb->ObservableShowLineNumbers();
-  const std::uint64_t settings_rev = runtime->Settings()->ObservableRevision();
+  const std::uint64_t settings_rev = reg->ObservableRevision();
   (void)settings_rev;
-  const float line_height_mult = static_cast<float>(runtime->Settings()->GetFloat("editor.lineHeight", 1.48));
-  const bool sticky_gutter = runtime->Settings()->GetBool("editor.stickyGutter", true);
-  const std::string configured_syntax = runtime->Settings()->GetString("editor.syntaxTheme", "auto");
+  const bool word_wrap = reg->GetBool("editor.wordWrap", false);
+  const std::uint32_t tab_size =
+      static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
+  const bool insert_spaces = reg->GetBool("editor.insertSpaces", true);
+  const float font_size = static_cast<float>(std::clamp(reg->GetFloat("editor.fontSize", 13.5), 9.0, 28.0));
+  const bool show_whitespace = reg->GetBool("editor.renderWhitespace", false);
+  const bool show_line_numbers = reg->GetBool("editor.lineNumbers", true);
+  const float line_height_mult = static_cast<float>(reg->GetFloat("editor.lineHeight", 1.48));
+  const bool sticky_gutter = reg->GetBool("editor.stickyGutter", true);
+  const std::string configured_syntax = reg->GetString("editor.syntaxTheme", "auto");
   const bool use_theme_syntax = (configured_syntax.empty() || configured_syntax == "auto");
   const std::string syntax_theme = ResolveEffectiveSyntaxTheme(configured_syntax, wb_style, runtime->Themes());
-  const bool rainbow_brackets = runtime->Settings()->GetBool("editor.rainbowBrackets", false);
+  const bool rainbow_brackets = reg->GetBool("editor.rainbowBrackets", false);
 
   // Reuse per-URI cached CodeEditor document, syntax provider, and language config across tab switches.
   const auto cached = detail::RuntimeInternal::GetOrCreateEditorEntry(*runtime, doc);
@@ -2826,7 +2827,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         });
   };
 
-  auto invoke_format_document = [runtime, uri, controller, tasks, wb, state]() {
+  auto invoke_format_document = [runtime, uri, controller, tasks, state]() {
     const auto doc_now = runtime->Documents()->Find(uri);
     if (!doc_now || doc_now->is_read_only) {
       return;
@@ -2839,9 +2840,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
           TextPosition{static_cast<std::uint32_t>(norm.end.line), static_cast<std::uint32_t>(norm.end.column)},
       };
     }
+    const auto reg_now = runtime->Settings();
     const sdk::FormattingOptions fmt_opts{
-        .tab_size = wb->TabSize(),
-        .insert_spaces = wb->InsertSpaces(),
+        .tab_size = static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg_now->GetInt("editor.tabSize", 2), 1, 16)),
+        .insert_spaces = reg_now->GetBool("editor.insertSpaces", true),
         .trim_trailing_whitespace = true,
         .insert_final_newline = false,
     };
@@ -2989,7 +2991,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     }
 
     // Push updated diagnostics and refresh only semantic/inlay providers when LanguageManager updates this URI.
-    state->diag_unsubscribe = runtime->Languages()->SubscribeDiagnosticsChanged(
+    state->diag_subscription = runtime->Languages()->SubscribeDiagnosticsChanged(
         [uri, controller, state, semantic_deco, inlay_deco, publish_diagnostics](std::string_view changed_uri) {
           if (changed_uri.empty() || changed_uri == uri) {
             publish_diagnostics();
@@ -3008,7 +3010,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
     );
 
-    state->deco_refresh_unsubscribe = detail::LanguageInternal::SubscribeDecorationsRefresh(
+    state->deco_refresh_subscription = detail::LanguageInternal::SubscribeDecorationsRefresh(
         *runtime->Languages(),
         [controller, state, semantic_deco, inlay_deco](detail::LanguageDecorationRefreshKind kind) {
           if (!state->ready) {
@@ -3024,14 +3026,14 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
     );
 
-    state->debug_bp_unsubscribe = runtime->Debug()->SubscribeBreakpointsChanged(
+    state->debug_bp_subscription = runtime->Debug()->SubscribeBreakpointsChanged(
         [norm_uri, publish_debug](std::string_view changed_uri) {
           if (changed_uri.empty() || changed_uri == norm_uri) {
             publish_debug();
           }
         }
     );
-    state->debug_frame_unsubscribe = runtime->Debug()->SubscribeStoppedFrameChanged(
+    state->debug_frame_subscription = runtime->Debug()->SubscribeStoppedFrameChanged(
         [publish_debug](const std::optional<DebugStackFrame>&) {
           publish_debug();
         }
@@ -3111,22 +3113,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       state->hover_dismiss_task.Cancel();
       state->sig_help_task.Cancel();
       state->bus_subscription.Reset();
-      if (state->diag_unsubscribe) {
-        state->diag_unsubscribe();
-        state->diag_unsubscribe = nullptr;
-      }
-      if (state->deco_refresh_unsubscribe) {
-        state->deco_refresh_unsubscribe();
-        state->deco_refresh_unsubscribe = nullptr;
-      }
-      if (state->debug_bp_unsubscribe) {
-        state->debug_bp_unsubscribe();
-        state->debug_bp_unsubscribe = nullptr;
-      }
-      if (state->debug_frame_unsubscribe) {
-        state->debug_frame_unsubscribe();
-        state->debug_frame_unsubscribe = nullptr;
-      }
+      state->diag_subscription.Reset();
+      state->deco_refresh_subscription.Reset();
+      state->debug_bp_subscription.Reset();
+      state->debug_frame_subscription.Reset();
       detail::RuntimeInternal::ClearActiveEditorHooks(*runtime, uri);
     };
   });

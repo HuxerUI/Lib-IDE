@@ -23,15 +23,9 @@ namespace {
 /// Keeps Nib's C/C++ language settings and LanguageManager primary overrides synchronized
 /// for the lifetime of the owning IdeRuntime without global state or reference cycles.
 struct NibCppLanguageBridge final {
-  ide::SettingsRegistry::Subscription settings_sub;
-  std::function<void()> override_unsub;
+  ide::IdeSubscription settings_sub;
+  ide::IdeSubscription override_sub;
   std::atomic<bool> syncing{false};
-
-  ~NibCppLanguageBridge() {
-    if (override_unsub) {
-      override_unsub();
-    }
-  }
 };
 
 /// Builds clangd `initializationOptions` JSON (`fallbackFlags`) from synchronized project
@@ -195,8 +189,9 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
                 "--pch-storage=memory",
                 "--header-insertion=iwyu",
             };
-            if (env.compile_commands_dir && !env.compile_commands_dir->empty()) {
-              args.push_back("--compile-commands-dir=" + *env.compile_commands_dir);
+            if (const auto it = env.properties.find("cpp.compile_commands_dir");
+                it != env.properties.end() && !it->second.empty()) {
+              args.push_back("--compile-commands-dir=" + it->second);
             }
             return args;
           },
@@ -252,7 +247,7 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
       }
   );
 
-  bridge->override_unsub = languages->SubscribePrimaryOverrideChanged(
+  bridge->override_sub = languages->SubscribePrimaryOverrideChanged(
       [weak_bridge, weak_langs, weak_settings](std::string_view lang_id, std::string_view override_val) {
         if (lang_id != "c" && lang_id != "cpp" && lang_id != "objc") {
           return;
@@ -414,7 +409,9 @@ const Application application{
             .url_scheme = "nib",
             .default_theme_id = "nib.light",
             .app_icon_factory = nib::MakeNibBrandIcon,
-            .enable_builtin_panels = true,
+            .builtin_features = ide::IdeBuiltinFeatures::All(),
+            .fallback_git_author_name = "Nib User",
+            .fallback_git_author_email = "nib@huxerui.local",
             .modules = {RegisterNibModules},
         })},
         .window_hooks = {ide::InstallWindow()},

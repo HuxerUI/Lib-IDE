@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -48,7 +49,13 @@ public:
       handle = state_;
     }
     if (handle.IsValid()) {
-      handle = std::move(next);
+      try {
+        handle = std::move(next);
+      } catch (const std::logic_error&) {
+        // The owning HuxerUI Runtime has already retired or stopped (for example
+        // during service teardown at application exit); retain the updated backing
+        // value without throwing out of noexcept destructors.
+      }
     }
   }
 
@@ -289,7 +296,7 @@ struct LanguageInternal final {
       std::optional<TextRange> range = std::nullopt
   );
   static bool HasActivePrimaryForUri(const LanguageManager& manager, std::string_view uri);
-  static std::function<void()> SubscribeDecorationsRefresh(
+  static IdeSubscription SubscribeDecorationsRefresh(
       LanguageManager& manager,
       std::function<void(LanguageDecorationRefreshKind kind)> listener
   );
@@ -321,10 +328,20 @@ struct LanguageInternal final {
   );
 };
 
+/// Versioned category focus request emitted by `IdeRuntime::OpenSettingsTab(initial_category)`.
+struct SettingsCategoryRequest final {
+  std::uint64_t seq = 0;
+  std::string category;
+
+  bool operator==(const SettingsCategoryRequest&) const = default;
+};
+
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {
   static std::optional<DiffSessionRequest> FindDiffSession(const IdeRuntime& runtime, std::string_view uri);
   static std::optional<TextPosition> ConsumePendingNavigation(IdeRuntime& runtime, std::string_view uri);
+  static State<SettingsCategoryRequest> ObservableSettingsCategoryRequest(const IdeRuntime& runtime);
+  static SettingsCategoryRequest GetSettingsCategoryRequest(const IdeRuntime& runtime);
   static void SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks);
   static void ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view uri);
   static std::optional<ActiveEditorHooks> GetActiveEditorHooks(const IdeRuntime& runtime);

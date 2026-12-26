@@ -241,6 +241,8 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
           entries.push_back(MenuSection{});
           entries.push_back(ui::MakeIdeMenuItem("close", "Close Workspace Folder", [runtime, tasks] {
             runtime->Workspace()->ResetToSingleFileMode();
+            runtime->Projects()->ResetForWorkspaceChange();
+            runtime->Languages()->ResetForWorkspaceChange();
             runtime->Paths()->Clear();
             runtime->Commands()->SetContext("hasWorkspace", false);
             tasks.Launch([runtime]() -> Task<void> { (void)co_await runtime->Git()->AttachWorkspaceAsync(nullptr); });
@@ -352,10 +354,13 @@ View StatusCursorIndicator(std::shared_ptr<IdeRuntime> runtime, State<TextPositi
 View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
   const std::string active_uri = runtime->Documents()->ObservableActiveUri();
   const auto tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
-  const auto wb = runtime->Workbench();
-  const bool word_wrap = wb->ObservableWordWrap();
-  const std::uint32_t tab_size = wb->ObservableTabSize();
-  const bool insert_spaces = wb->ObservableInsertSpaces();
+  const auto reg = runtime->Settings();
+  const std::uint64_t settings_rev = reg->ObservableRevision();
+  (void)settings_rev;
+  const bool word_wrap = reg->GetBool("editor.wordWrap", false);
+  const std::uint32_t tab_size =
+      static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
+  const bool insert_spaces = reg->GetBool("editor.insertSpaces", true);
 
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
@@ -385,24 +390,24 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
             std::nullopt,
             theme.colors.on_surface_variant,
             "Select Indentation",
-            [wb, menu, indent_anchor, tab_size, insert_spaces] {
+            [reg, menu, indent_anchor, tab_size, insert_spaces] {
               std::vector<MenuEntry> entries;
-              entries.push_back(MenuItem("Spaces: 2", [wb] {
-                                  wb->SetInsertSpaces(true);
-                                  wb->SetTabSize(2);
+              entries.push_back(MenuItem("Spaces: 2", [reg] {
+                                  (void)reg->Set("editor.insertSpaces", true);
+                                  (void)reg->Set("editor.tabSize", std::int64_t{2});
                                 }).Checked(insert_spaces && tab_size == 2));
-              entries.push_back(MenuItem("Spaces: 4", [wb] {
-                                  wb->SetInsertSpaces(true);
-                                  wb->SetTabSize(4);
+              entries.push_back(MenuItem("Spaces: 4", [reg] {
+                                  (void)reg->Set("editor.insertSpaces", true);
+                                  (void)reg->Set("editor.tabSize", std::int64_t{4});
                                 }).Checked(insert_spaces && tab_size == 4));
               entries.push_back(MenuSection{});
-              entries.push_back(MenuItem("Tab Size: 2", [wb] {
-                                  wb->SetInsertSpaces(false);
-                                  wb->SetTabSize(2);
+              entries.push_back(MenuItem("Tab Size: 2", [reg] {
+                                  (void)reg->Set("editor.insertSpaces", false);
+                                  (void)reg->Set("editor.tabSize", std::int64_t{2});
                                 }).Checked(!insert_spaces && tab_size == 2));
-              entries.push_back(MenuItem("Tab Size: 4", [wb] {
-                                  wb->SetInsertSpaces(false);
-                                  wb->SetTabSize(4);
+              entries.push_back(MenuItem("Tab Size: 4", [reg] {
+                                  (void)reg->Set("editor.insertSpaces", false);
+                                  (void)reg->Set("editor.tabSize", std::int64_t{4});
                                 }).Checked(!insert_spaces && tab_size == 4));
               menu.Show(indent_anchor, std::move(entries),
                         MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::End}});
@@ -714,8 +719,11 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
+  const auto reg = runtime->Settings();
+  const std::uint64_t settings_rev = reg->ObservableRevision();
+  (void)settings_rev;
   const bool compact = UseViewportClass() == ViewportClass::Compact;
-  const float font_size = wb->ObservableEditorFontSize();
+  const float font_size = static_cast<float>(std::clamp(reg->GetFloat("editor.fontSize", 13.5), 9.0, 28.0));
   const bool custom_zoom = std::abs(font_size - 13.5F) >= 0.25F;
 
   View bar = Row {
@@ -1110,7 +1118,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
                        : std::nullopt;
   const bool use_custom_icon = custom_view && !custom_view->descriptor.icon_id.empty();
   const auto file_icon = use_custom_icon
-                             ? ui::ResolveIdeIcon(custom_view->descriptor.icon_id, 13.0F)
+                             ? runtime->ResolveIcon(custom_view->descriptor.icon_id, 13.0F)
                              : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F);
   const Color file_tint =
       (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_active)
@@ -2158,6 +2166,9 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const std::string filter = LowerAscii(query->text);
   const auto cmd_icon = ui::ResolveIdeIcon("command", 14.0F);
 
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)cmd_rev;
+
   std::vector<CommandDescriptor> filtered;
   for (const auto& cmd : runtime->Commands()->AvailableCommands()) {
     const std::string full = cmd.category.empty() ? cmd.title : (cmd.category + ": " + cmd.title);
@@ -2583,7 +2594,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
     }
   }
 
-  const auto lead_icon = ui::ResolveIdeIcon(device_icon_id, 13.0F);
+  const auto lead_icon = runtime->ResolveIcon(device_icon_id, 13.0F);
   const auto chev_icon = ui::ResolveIdeIcon("chevron_down", 11.5F);
   const auto build_icon = ui::ResolveIdeIcon("build", 13.5F);
   const auto play_icon = ui::ResolveIdeIcon("play", 13.5F);

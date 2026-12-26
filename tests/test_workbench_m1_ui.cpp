@@ -100,7 +100,7 @@ int main() {
                   .app_name = "NibM1Test",
                   .url_scheme = "nib",
                   .default_theme_id = "studio.dark",
-                  .enable_builtin_panels = true,
+                  .builtin_features = IdeBuiltinFeatures::All(),
                   .storage_directory_override = File((temp_dir / "storage").string()),
                   .modules = {[&](IdeRuntime& rt) {
                     runtime = rt.shared_from_this();
@@ -475,7 +475,7 @@ int main() {
 
   // Open a Diff view -> default Align is ON, renders pure icon mode/align/collapse toolbar cleanly,
   // and automatically scrolls to reveal the first changed hunk far down the file.
-  EXPECT(runtime->Workbench()->IsDiffAlignedByDefault());
+  EXPECT(runtime->Settings()->GetString("diff.alignmentMode", "aligned") == "aligned");
   std::string orig_long;
   std::string mod_long;
   for (int i = 0; i < 150; ++i) {
@@ -558,6 +558,90 @@ int main() {
   // 10. Regression: closing the last open document clears `hasActiveDocument` automatically.
   EXPECT(runtime->Documents()->Close(md_doc->uri));
   EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
+
+  // 11. Public extensibility APIs: OpenSettingsTab(initial_category), custom file/language associations,
+  //     unified Workspace ignore policy, custom icons, MenuRegistry, and granular IdeBuiltinFeatures.
+  {
+    runtime->OpenSettingsTab("Language");
+    ui.PumpAndSettle();
+    EXPECT(runtime->Documents()->ActiveUri() == "settings://preferences");
+    EXPECT(ui.Find(testing::UiSelector::Key("sec-Language-Editor Intelligence")).Exists());
+    EXPECT(!ui.Find(testing::UiSelector::Key("sec-Editor-Typography")).Exists());
+
+    // Calling OpenSettingsTab with a new category while Settings is already open switches categories live.
+    runtime->OpenSettingsTab("Editor");
+    ui.PumpAndSettle();
+    EXPECT(ui.Find(testing::UiSelector::Key("sec-Editor-Typography")).Exists());
+    EXPECT(runtime->Documents()->Close("settings://preferences"));
+    ui.Pump();
+
+    // Custom file extension & filename language associations.
+    runtime->Documents()->RegisterFileExtension(".wgsl", "wgsl");
+    runtime->Documents()->RegisterFileName("Justfile", "just");
+    EXPECT(runtime->Documents()->DetectLanguageForPath("shaders/pbr.WGSL") == "wgsl");
+    EXPECT(runtime->Documents()->DetectLanguageForPath("repo/Justfile") == "just");
+    auto wgsl_draft = runtime->Documents()->CreateDraft("@vertex fn main() {}", "tri.wgsl");
+    EXPECT(wgsl_draft != nullptr && wgsl_draft->language_id == "wgsl");
+    EXPECT(runtime->Documents()->Close(wgsl_draft->uri));
+
+    // Unified Workspace ignore policy (supports trailing `*` prefix patterns).
+    EXPECT(runtime->Workspace()->IsPathIgnored("cmake-build-custom/obj.o"));
+    EXPECT(!runtime->Workspace()->IsPathIgnored("src/main.cpp"));
+    runtime->Workspace()->SetIgnoredDirectories({"vendor", "gen-*"});
+    EXPECT(runtime->Workspace()->IsPathIgnored("vendor/third_party.h"));
+    EXPECT(runtime->Workspace()->IsPathIgnored("gen-proto/api.pb.cc"));
+    EXPECT(!runtime->Workspace()->IsPathIgnored("build/out.o"));
+    runtime->Workspace()->SetIgnoredDirectories(WorkspaceService::DefaultIgnoredDirectories());
+
+    // Custom icon registration and override lookup.
+    runtime->RegisterIcon("custom.badge", [](float size_dp) {
+      return VectorAsset::Create({0.0F, 0.0F, 16.0F, 16.0F}, {size_dp, size_dp}, [](VectorBuilder&) {});
+    });
+    EXPECT(runtime->ResolveIcon("custom.badge", 14.0F).has_value());
+    EXPECT(runtime->UnregisterIcon("custom.badge"));
+    EXPECT(!runtime->ResolveIcon("custom.badge", 14.0F).has_value());
+
+    // Extensible top-level menu bar registry.
+    runtime->Menus()->RegisterMenu(MenuDescriptor{.id = "help", .title = "Help", .order = 90});
+    runtime->Menus()->RegisterItem(
+        "help",
+        MenuItemContribution{.id = "help.about", .label = "About", .action = [] {}, .group = "1_about", .order = 10}
+    );
+    const auto help_items = runtime->Menus()->ItemsInMenu("help");
+    EXPECT(help_items.size() == 1U && help_items[0].id == "help.about");
+    EXPECT(runtime->Menus()->UnregisterMenu("help"));
+    EXPECT(runtime->Menus()->ItemsInMenu("help").empty());
+
+    // CommandRegistry::ObservableRevision bumps on command & value-changing context mutations.
+    const std::uint64_t rev0 = runtime->Commands()->ObservableRevision().Get();
+    runtime->Commands()->RegisterCommand(
+        CommandDescriptor{.id = "test.rev.cmd", .title = "Rev Test"},
+        [](std::string_view) {}
+    );
+    const std::uint64_t rev1 = runtime->Commands()->ObservableRevision().Get();
+    EXPECT(rev1 > rev0);
+    runtime->Commands()->SetContext("test.rev.flag", true);
+    const std::uint64_t rev2 = runtime->Commands()->ObservableRevision().Get();
+    EXPECT(rev2 > rev1);
+    runtime->Commands()->SetContext("test.rev.flag", true);
+    EXPECT(runtime->Commands()->ObservableRevision().Get() == rev2);
+    EXPECT(runtime->Commands()->UnregisterCommand("test.rev.cmd"));
+    EXPECT(runtime->Commands()->ObservableRevision().Get() > rev2);
+
+    // Granular IdeBuiltinFeatures::MinimalEditor() excludes Build/Debug/Terminal/Extensions.
+    auto minimal_rt = std::make_shared<IdeRuntime>(IdeOptions{
+        .app_name = "MinimalPad",
+        .builtin_features = IdeBuiltinFeatures::MinimalEditor(),
+    });
+    minimal_rt->Initialize();
+    EXPECT(minimal_rt->Panels()->Find("ide.explorer").has_value());
+    EXPECT(minimal_rt->Panels()->Find("ide.search").has_value());
+    EXPECT(!minimal_rt->Panels()->Find("ide.build").has_value());
+    EXPECT(!minimal_rt->Panels()->Find("ide.debug").has_value());
+    EXPECT(!minimal_rt->Panels()->Find("ide.extensions").has_value());
+    EXPECT(minimal_rt->Menus()->ItemsInMenu("build").empty());
+    EXPECT(minimal_rt->Menus()->ItemsInMenu("run").empty());
+  }
 
   std::error_code ec;
   std::filesystem::remove_all(temp_dir, ec);

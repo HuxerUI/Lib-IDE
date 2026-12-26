@@ -848,7 +848,10 @@ State<std::uint64_t> IdeThemeRegistry::ObservableRevision() const {
   return impl_->revision.Observable();
 }
 
-std::function<void()> IdeThemeRegistry::Subscribe(std::function<void()> listener) {
+IdeSubscription IdeThemeRegistry::Subscribe(std::function<void()> listener) {
+  if (!listener) {
+    return {};
+  }
   std::uint64_t token = 0;
   {
     std::lock_guard lock(impl_->mutex);
@@ -856,7 +859,7 @@ std::function<void()> IdeThemeRegistry::Subscribe(std::function<void()> listener
     impl_->listeners.push_back(Impl::Listener{.token = token, .callback = std::move(listener)});
   }
   std::weak_ptr<Impl> weak_impl = impl_;
-  return [weak_impl, token] {
+  return IdeSubscription([weak_impl, token] {
     if (auto locked = weak_impl.lock()) {
       std::lock_guard lock(locked->mutex);
       locked->listeners.erase(
@@ -865,7 +868,7 @@ std::function<void()> IdeThemeRegistry::Subscribe(std::function<void()> listener
           locked->listeners.end()
       );
     }
-  };
+  });
 }
 
 } // namespace huxerui::ide

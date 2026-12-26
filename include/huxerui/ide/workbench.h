@@ -167,6 +167,83 @@ private:
   std::shared_ptr<Impl> impl_;
 };
 
+/// @brief Top-level desktop menu specification registered in `MenuRegistry`.
+struct MenuDescriptor {
+  /// Stable lowercase menu identifier (for example `"file"`, `"edit"`, `"view"`, `"run"`, `"help"`).
+  std::string id;
+  /// User-facing menu title rendered in the desktop menu bar.
+  std::string title;
+  /// Horizontal sort order in the desktop menu bar (ascending: File=10, Edit=20, View=30, Run=40, Help=90).
+  std::int32_t order = 50;
+
+  bool operator==(const MenuDescriptor&) const = default;
+};
+
+/// @brief Single item contributed to a top-level desktop menu via `MenuRegistry`.
+struct MenuItemContribution {
+  /// Optional unique item identifier within its menu (used for replacement or unregistration).
+  std::string id;
+  /// User-facing display label shown in the menu.
+  std::string label;
+  /// Optional `CommandRegistry` command identifier executed on click (also binds its keyboard shortcut).
+  std::string command_id;
+  /// Optional custom action invoked when `command_id` is empty.
+  std::function<void()> action;
+  /// Logical section group key; adjacent items in different groups are separated automatically by dividers.
+  std::string group;
+  /// Sort order within `group` (ascending).
+  std::int32_t order = 100;
+  /// Optional `when` context expression evaluated via `CommandContext::EvaluateWhen()` (empty = always shown).
+  std::string when;
+  /// Optional owning plugin identifier enabling bulk cleanup via `UnregisterPlugin()`.
+  std::string plugin_id;
+};
+
+/// @brief Thread-safe registry of top-level desktop menus and grouped menu items.
+///
+/// Built-in core and feature menus populate this registry during `IdeRuntime::Initialize()`.
+/// Host applications and plugins may add custom menus (such as `"help"`) or inject items into
+/// existing menus cleanly without patching `Lib-IDE` chrome sources.
+class MenuRegistry final {
+public:
+  /// @brief Constructs an empty menu registry.
+  MenuRegistry();
+  MenuRegistry(const MenuRegistry&) = delete;
+  MenuRegistry& operator=(const MenuRegistry&) = delete;
+  ~MenuRegistry();
+
+  /// @brief Registers or replaces a top-level menu header keyed by `menu.id`.
+  void RegisterMenu(MenuDescriptor menu);
+
+  /// @brief Removes a top-level menu header and its contributed items.
+  /// @return `true` if a matching menu existed and was removed.
+  bool UnregisterMenu(std::string_view menu_id);
+
+  /// @brief Registers or replaces a menu item inside `menu_id` (creating `menu_id` only if already registered).
+  void RegisterItem(std::string menu_id, MenuItemContribution item);
+
+  /// @brief Removes a single contributed item by `item_id` from `menu_id`.
+  /// @return `true` if a matching item was removed.
+  bool UnregisterItem(std::string_view menu_id, std::string_view item_id);
+
+  /// @brief Removes every menu item contributed by `plugin_id`.
+  /// @return Number of removed menu items.
+  std::size_t UnregisterPlugin(std::string_view plugin_id);
+
+  /// @brief Returns all registered top-level menus sorted by ascending `order`, then `id`.
+  std::vector<MenuDescriptor> AllMenus() const;
+
+  /// @brief Returns all items registered under `menu_id` sorted by `group`, then ascending `order`, then `id`.
+  std::vector<MenuItemContribution> ItemsInMenu(std::string_view menu_id) const;
+
+  /// @brief Returns the reactive revision counter incremented whenever menus or items change.
+  State<std::uint64_t> ObservableRevision() const;
+
+private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+};
+
 /// @brief Reactive fine-grained UI state controller driving the six-platform adaptive `IdeWorkbench()`.
 ///
 /// Every property exposes synchronous getters and setters backed by atomic reactive cells so
@@ -311,31 +388,7 @@ public:
   /// @param is_error `true` to style the message as an error/warning accent.
   void SetStatusMessage(std::string message, bool is_error = false);
 
-  // -- Editor Settings, Find/Replace, Go-to-Line & Explorer Reveal ---------
-
-  /// @brief Reports whether soft word wrapping is enabled in code editors.
-  /// @return `true` when soft word wrap is active.
-  bool IsWordWrapEnabled() const;
-
-  /// @brief Enables or disables soft word wrapping in code editors.
-  /// @param enabled `true` to wrap long lines at word boundaries.
-  void SetWordWrapEnabled(bool enabled);
-
-  /// @brief Returns the active indentation tab width in spaces (default `2`).
-  /// @return Positive column count per indentation level (`2`, `4`, `8`, etc.).
-  std::uint32_t TabSize() const;
-
-  /// @brief Sets the active indentation tab width in spaces (clamped to `[1, 16]`).
-  /// @param spaces Indentation width in columns.
-  void SetTabSize(std::uint32_t spaces);
-
-  /// @brief Reports whether Tab inserts spaces (`true`) or literal tab characters (`false`).
-  /// @return `true` for soft tabs (spaces), `false` for hard tabs.
-  bool InsertSpaces() const;
-
-  /// @brief Sets whether Tab inserts spaces or literal `\t` characters.
-  /// @param insert_spaces `true` to insert spaces, `false` to insert tabs.
-  void SetInsertSpaces(bool insert_spaces);
+  // -- Find/Replace, Go-to-Line, Explorer Reveal & Output Log --------------
 
   /// @brief Reports whether the floating in-editor Find / Replace bar is visible.
   /// @return `true` when open.
@@ -361,46 +414,6 @@ public:
   /// @brief Focuses the Explorer panel and requests that `uri` be expanded and selected in the tree.
   /// @param uri Canonical `VirtualFile` URI to reveal.
   void RevealInExplorer(std::string uri);
-
-  /// @brief Returns the active code editor font size in logical dp (default `13.5`).
-  /// @return Font size in dp within `[9.0, 28.0]`.
-  float EditorFontSize() const;
-
-  /// @brief Sets the code editor font size in logical dp (clamped to `[9.0, 28.0]`).
-  /// @param size_dp Target font size in logical dp.
-  void SetEditorFontSize(float size_dp);
-
-  /// @brief Reports whether visible whitespace markers are rendered in code editors.
-  /// @return `true` when whitespace dots/arrows are rendered.
-  bool ShowWhitespace() const;
-
-  /// @brief Enables or disables visible whitespace marker rendering in code editors.
-  /// @param show `true` to display whitespace characters.
-  void SetShowWhitespace(bool show);
-
-  /// @brief Reports whether gutter line numbers are displayed in code editors.
-  /// @return `true` when the line-number gutter is visible.
-  bool ShowLineNumbers() const;
-
-  /// @brief Shows or hides the line-number gutter in code editors.
-  /// @param show `true` to display line numbers.
-  void SetShowLineNumbers(bool show);
-
-  /// @brief Reports whether Side-by-Side Diff views enable AlignedSpacers by default (`true`).
-  /// @return `true` when horizontal line alignment spacers are enabled by default.
-  bool IsDiffAlignedByDefault() const;
-
-  /// @brief Sets whether Side-by-Side Diff views enable AlignedSpacers by default.
-  /// @param aligned `true` for AlignedSpacers, `false` for compact JetBrains Bezier alignment.
-  void SetDiffAlignedByDefault(bool aligned);
-
-  /// @brief Reports whether the floating Quick Settings overlay (`Cmd+,` / `Ctrl+,`) is open.
-  /// @return `true` when visible.
-  bool IsSettingsVisible() const;
-
-  /// @brief Shows or hides the floating Quick Settings overlay (dismisses other modal overlays when shown).
-  /// @param visible `true` to open, `false` to dismiss.
-  void SetSettingsVisible(bool visible);
 
   /// @brief Appends a timestamped entry to the workbench Output log panel (keeps latest 250 entries).
   /// @param source Subsystem label (for example `"Git"`, `"Search"`, `"Workbench"`).
@@ -452,12 +465,6 @@ public:
   /// @brief Observable revision counter incremented whenever any document's `DocumentViewMode` changes.
   State<std::uint64_t> ObservableViewModeRevision() const;
 
-  /// @brief Observable soft word-wrap toggle shared by code editors and the status bar.
-  State<bool> ObservableWordWrap() const;
-  /// @brief Observable indentation tab size in spaces (`2`, `4`, etc.).
-  State<std::uint32_t> ObservableTabSize() const;
-  /// @brief Observable soft-tabs (`true`) vs hard-tabs (`false`) mode.
-  State<bool> ObservableInsertSpaces() const;
   /// @brief Observable visibility of the floating in-editor Find bar.
   State<bool> ObservableFindBarVisible() const;
   /// @brief Observable expansion state of the in-editor Replace row.
@@ -466,16 +473,6 @@ public:
   State<bool> ObservableGotoLineVisible() const;
   /// @brief Observable URI requested for expansion and selection in the Explorer tree.
   State<std::string> ObservableRevealExplorerUri() const;
-  /// @brief Observable editor font size in logical dp.
-  State<float> ObservableEditorFontSize() const;
-  /// @brief Observable visible whitespace rendering preference.
-  State<bool> ObservableShowWhitespace() const;
-  /// @brief Observable line-number gutter visibility preference.
-  State<bool> ObservableShowLineNumbers() const;
-  /// @brief Observable default Side-by-Side Diff alignment preference (`true` = AlignedSpacers).
-  State<bool> ObservableDiffAlignedByDefault() const;
-  /// @brief Observable visibility of the floating Quick Settings overlay (`Cmd+,`).
-  State<bool> ObservableSettingsVisible() const;
   /// @brief Observable log entries displayed in the Output bottom panel.
   State<std::vector<OutputLogEntry>> ObservableOutputLogs() const;
 

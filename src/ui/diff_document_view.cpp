@@ -107,7 +107,6 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   namespace ce = huxerui::codeeditor;
   const auto diff_ctrl = ce::UseDiffEditor();
-  const auto wb = runtime->Workbench();
   const auto menu = UseMenu();
   const auto dialog = UseDialog();
   const auto opts_anchor = UseViewHandle();
@@ -116,15 +115,16 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
   const auto wb_style = UseIdeWorkbenchStyle();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
-  const bool word_wrap = wb->ObservableWordWrap();
-  const std::uint32_t tab_size = wb->ObservableTabSize();
-  const float font_size = wb->ObservableEditorFontSize();
-  const bool show_ws = wb->ObservableShowWhitespace();
-  const bool show_lines = wb->ObservableShowLineNumbers();
-  const bool default_aligned = wb->ObservableDiffAlignedByDefault();
   const auto reg = runtime->Settings();
   const std::uint64_t settings_rev = reg->ObservableRevision();
   (void)settings_rev;
+  const bool word_wrap = reg->GetBool("editor.wordWrap", false);
+  const std::uint32_t tab_size =
+      static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
+  const float font_size = static_cast<float>(std::clamp(reg->GetFloat("editor.fontSize", 13.5), 9.0, 28.0));
+  const bool show_ws = reg->GetBool("editor.renderWhitespace", false);
+  const bool show_lines = reg->GetBool("editor.lineNumbers", true);
+  const bool default_aligned = reg->GetString("diff.alignmentMode", "aligned") != "bezier";
   const float line_height_mult = static_cast<float>(reg->GetFloat("editor.lineHeight", 1.48));
   const std::string configured_syntax = reg->GetString("editor.syntaxTheme", "auto");
   const bool use_theme_syntax = (configured_syntax.empty() || configured_syntax == "auto");
@@ -362,7 +362,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
           ? View(IconButton(*sliders_icon, "Diff Options")
                      .With(opts_anchor, Tooltip("Diff Options"))
                      .OnClick([menu, dialog, opts_anchor, unified, aligned, collapse_unchanged, inline_changes,
-                               sync_scroll, ws_mode, diff_ctrl, apply_settings, can_edit_modified, wb] {
+                               sync_scroll, ws_mode, diff_ctrl, apply_settings, can_edit_modified, reg] {
                        const bool u = unified;
                        const bool a = aligned;
                        const bool c = collapse_unchanged;
@@ -371,15 +371,15 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
                        const ce::DiffWhitespaceMode wm = ws_mode;
 
                        std::vector<MenuEntry> entries;
-                       entries.push_back(MenuItem("Aligned Spacers", [u, aligned, c, inl, sy, wm, apply_settings, wb] {
+                       entries.push_back(MenuItem("Aligned Spacers", [u, aligned, c, inl, sy, wm, apply_settings, reg] {
                                            aligned = true;
-                                           wb->SetDiffAlignedByDefault(true);
+                                           (void)reg->Set("diff.alignmentMode", std::string("aligned"));
                                            apply_settings(u, true, c, inl, sy, wm);
                                          }).Checked(a));
                        entries.push_back(
-                           MenuItem("Compact Bezier (JetBrains)", [u, aligned, c, inl, sy, wm, apply_settings, wb] {
+                           MenuItem("Compact Bezier (JetBrains)", [u, aligned, c, inl, sy, wm, apply_settings, reg] {
                              aligned = false;
-                             wb->SetDiffAlignedByDefault(false);
+                             (void)reg->Set("diff.alignmentMode", std::string("bezier"));
                              apply_settings(u, false, c, inl, sy, wm);
                            }).Checked(!a));
                        entries.push_back(MenuSection{});

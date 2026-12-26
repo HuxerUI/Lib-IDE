@@ -139,6 +139,11 @@ public:
   /// @return `true` on native builds with Git enabled; `false` on Web or Git-disabled builds.
   static bool IsSupported() noexcept;
 
+  /// @brief Configures the fallback commit author name and email used when the Git repository has no configured `user.name`/`user.email`.
+  /// @param name Fallback author display name (ignored when empty).
+  /// @param email Fallback author email address (ignored when empty).
+  void SetFallbackIdentity(std::string name, std::string email);
+
   /// @brief Discovers and attaches the Git repository enclosing `root`, then refreshes status.
   ///
   /// Passing `nullptr` or a directory outside any Git repository detaches the active repository

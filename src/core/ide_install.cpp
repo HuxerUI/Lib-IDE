@@ -1,6 +1,7 @@
 #include <huxerui/ide/app.h>
 
 #include "core/runtime_internal.h"
+#include "ui/ide_icons.h"
 #include "ui/internal_ui.h"
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR) && defined(HUXERUI_IDE_HAS_SWEETLINE)
@@ -8,6 +9,7 @@
 #endif
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <map>
@@ -75,6 +77,35 @@ std::int64_t NowEpochMs() {
       .count();
 }
 
+std::string TaskCategoryCommandLabel(std::string_view category) {
+  if (category == "build") return "Build";
+  if (category == "test") return "Test";
+  if (category == "package") return "Package";
+  if (category == "clean") return "Clean";
+  return "Task";
+}
+
+std::string TaskMenuGroupForCategory(std::string_view category) {
+  if (category == "build") return "2_tasks_build";
+  if (category == "test") return "3_tasks_test";
+  if (category == "package") return "4_tasks_package";
+  if (category == "clean") return "5_tasks_clean";
+  return "6_tasks_other";
+}
+
+std::string SanitizeTaskIdentifier(std::string_view task_id) {
+  std::string out;
+  out.reserve(task_id.size());
+  for (const unsigned char ch : task_id) {
+    if (std::isalnum(ch) != 0 || ch == '.' || ch == '_' || ch == '-' || ch == ':') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('_');
+    }
+  }
+  return out;
+}
+
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 namespace ce = huxerui::codeeditor;
 
@@ -138,6 +169,7 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<CommandRegistry> commands;
   std::shared_ptr<PanelRegistry> panels;
   std::shared_ptr<DocumentViewRegistry> document_views;
+  std::shared_ptr<MenuRegistry> menus;
   std::shared_ptr<WorkbenchController> workbench;
   std::shared_ptr<PathIndex> paths;
   std::shared_ptr<TextSearchService> search;
@@ -148,17 +180,27 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<ProjectManager> projects;
   std::shared_ptr<LanguageManager> languages;
   std::shared_ptr<DebugManager> debug;
+  std::shared_ptr<IdePluginManager> plugins;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
-  DocumentEventBus::Subscription doc_bus_subscription;
-  WorkspaceService::WatchSubscription project_watch_subscription;
-  std::function<void()> project_envs_unsubscribe;
-  SettingsRegistry::Subscription settings_subscription;
-  std::function<void()> themes_unsubscribe;
+  IdeSubscription doc_bus_subscription;
+  IdeSubscription project_watch_subscription;
+  IdeSubscription project_snapshot_subscription;
+  IdeSubscription project_envs_subscription;
+  IdeSubscription settings_subscription;
+  IdeSubscription themes_subscription;
   std::vector<std::string> registered_theme_commands;
+  std::mutex project_task_sync_mutex;
+  std::string last_synced_project_key;
+  std::string last_synced_build_task_id;
+  std::vector<sdk::ProjectTask> last_synced_project_tasks;
+  std::vector<std::string> registered_project_task_commands;
+  std::vector<std::string> registered_project_task_menu_items;
   std::atomic<bool> syncing_theme{false};
 
   mutable std::mutex runtime_mutex;
+  detail::ReactiveCell<detail::SettingsCategoryRequest> settings_category_request{};
+  std::map<std::string, IdeIconFactory, std::less<>> custom_icons;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
   std::optional<detail::ActiveEditorHooks> active_editor_hooks;
@@ -194,6 +236,14 @@ std::optional<TextPosition> RuntimeInternal::ConsumePendingNavigation(IdeRuntime
     return pos;
   }
   return std::nullopt;
+}
+
+State<SettingsCategoryRequest> RuntimeInternal::ObservableSettingsCategoryRequest(const IdeRuntime& runtime) {
+  return runtime.impl_->settings_category_request.Observable();
+}
+
+SettingsCategoryRequest RuntimeInternal::GetSettingsCategoryRequest(const IdeRuntime& runtime) {
+  return runtime.impl_->settings_category_request.Get();
 }
 
 void RuntimeInternal::SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks) {
@@ -312,29 +362,41 @@ IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->commands = std::make_shared<CommandRegistry>();
   impl_->panels = std::make_shared<PanelRegistry>();
   impl_->document_views = std::make_shared<DocumentViewRegistry>();
+  impl_->menus = std::make_shared<MenuRegistry>();
   impl_->workbench = std::make_shared<WorkbenchController>(impl_->panels);
   impl_->paths = std::make_shared<PathIndex>();
   impl_->search = std::make_shared<TextSearchService>(impl_->vfs);
   impl_->syntaxes = std::make_shared<SyntaxRegistry>();
   impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
+  if (impl_->options.ignored_directories) {
+    impl_->workspace->SetIgnoredDirectories(*impl_->options.ignored_directories);
+  }
+  if (!impl_->options.fallback_git_author_name.empty() || !impl_->options.fallback_git_author_email.empty()) {
+    impl_->git->SetFallbackIdentity(impl_->options.fallback_git_author_name, impl_->options.fallback_git_author_email);
+  }
   impl_->settings = std::make_shared<SettingsRegistry>();
   impl_->themes = std::make_shared<IdeThemeRegistry>();
   impl_->projects = std::make_shared<ProjectManager>(impl_->workspace);
   impl_->languages = std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs);
   impl_->languages->AttachDocumentViews(impl_->document_views);
   impl_->debug = std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects);
+  std::weak_ptr<IdeRuntime> weak_self_init;
+  (void)weak_self_init;
+  impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
+      .workspace = impl_->workspace,
+      .projects = impl_->projects,
+      .languages = impl_->languages,
+      .debug = impl_->debug,
+      .panels = impl_->panels,
+      .document_views = impl_->document_views,
+      .settings = impl_->settings,
+      .workbench = impl_->workbench,
+      .commands = impl_->commands,
+      .open_document = {},
+  });
 }
 
-IdeRuntime::~IdeRuntime() {
-  if (impl_) {
-    if (impl_->project_envs_unsubscribe) {
-      impl_->project_envs_unsubscribe();
-    }
-    if (impl_->themes_unsubscribe) {
-      impl_->themes_unsubscribe();
-    }
-  }
-}
+IdeRuntime::~IdeRuntime() = default;
 
 const IdeOptions& IdeRuntime::Options() const noexcept { return impl_->options; }
 const IdeHostCapabilities& IdeRuntime::Capabilities() const noexcept { return impl_->capabilities; }
@@ -344,6 +406,7 @@ std::shared_ptr<DocumentManager> IdeRuntime::Documents() const noexcept { return
 std::shared_ptr<CommandRegistry> IdeRuntime::Commands() const noexcept { return impl_->commands; }
 std::shared_ptr<PanelRegistry> IdeRuntime::Panels() const noexcept { return impl_->panels; }
 std::shared_ptr<DocumentViewRegistry> IdeRuntime::DocumentViews() const noexcept { return impl_->document_views; }
+std::shared_ptr<MenuRegistry> IdeRuntime::Menus() const noexcept { return impl_->menus; }
 std::shared_ptr<WorkbenchController> IdeRuntime::Workbench() const noexcept { return impl_->workbench; }
 std::shared_ptr<PathIndex> IdeRuntime::Paths() const noexcept { return impl_->paths; }
 std::shared_ptr<TextSearchService> IdeRuntime::Search() const noexcept { return impl_->search; }
@@ -355,6 +418,38 @@ std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return i
 std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return impl_->projects; }
 std::shared_ptr<LanguageManager> IdeRuntime::Languages() const noexcept { return impl_->languages; }
 std::shared_ptr<DebugManager> IdeRuntime::Debug() const noexcept { return impl_->debug; }
+std::shared_ptr<IdePluginManager> IdeRuntime::Plugins() const noexcept { return impl_->plugins; }
+
+void IdeRuntime::RegisterIcon(std::string icon_id, IdeIconFactory factory) {
+  if (icon_id.empty() || !factory) {
+    return;
+  }
+  std::lock_guard lock(impl_->runtime_mutex);
+  impl_->custom_icons[std::move(icon_id)] = std::move(factory);
+}
+
+bool IdeRuntime::UnregisterIcon(std::string_view icon_id) {
+  std::lock_guard lock(impl_->runtime_mutex);
+  if (const auto it = impl_->custom_icons.find(icon_id); it != impl_->custom_icons.end()) {
+    impl_->custom_icons.erase(it);
+    return true;
+  }
+  return false;
+}
+
+std::optional<VectorAsset> IdeRuntime::ResolveIcon(std::string_view icon_id, float size_dp) const {
+  IdeIconFactory factory;
+  {
+    std::lock_guard lock(impl_->runtime_mutex);
+    if (const auto it = impl_->custom_icons.find(icon_id); it != impl_->custom_icons.end()) {
+      factory = it->second;
+    }
+  }
+  if (factory) {
+    return factory(size_dp);
+  }
+  return ui::ResolveIdeIcon(icon_id, size_dp);
+}
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   if (impl_->initialized) {
@@ -362,11 +457,37 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   }
   impl_->initialized = true;
 
-  if (impl_->options.storage_directory_override) {
-    impl_->state_store = CreateDefaultStateStore(*impl_->options.storage_directory_override);
-  } else if (app_data_directory) {
-    impl_->state_store = CreateDefaultStateStore(*app_data_directory);
+  std::optional<File> base_storage_dir = impl_->options.storage_directory_override
+                                             ? impl_->options.storage_directory_override
+                                             : app_data_directory;
+  if (base_storage_dir) {
+    impl_->state_store = CreateDefaultStateStore(*base_storage_dir);
   }
+
+  std::optional<File> plugin_dir = impl_->options.plugin_directory_override;
+  if (!plugin_dir && base_storage_dir) {
+    plugin_dir = base_storage_dir->Child("plugins");
+  }
+  std::weak_ptr<IdeRuntime> weak_rt_for_plugins = weak_from_this();
+  impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
+      .workspace = impl_->workspace,
+      .projects = impl_->projects,
+      .languages = impl_->languages,
+      .debug = impl_->debug,
+      .panels = impl_->panels,
+      .document_views = impl_->document_views,
+      .settings = impl_->settings,
+      .workbench = impl_->workbench,
+      .commands = impl_->commands,
+      .open_document =
+          [weak_rt_for_plugins](std::string uri, TextPosition pos) -> Task<bool> {
+            if (auto rt = weak_rt_for_plugins.lock()) {
+              co_return co_await rt->OpenFileAtPositionAsync(std::move(uri), pos);
+            }
+            co_return false;
+          },
+  });
+  impl_->plugins->Initialize(std::move(plugin_dir), impl_->options.plugin_worker_executable_override);
 
   impl_->commands->SetContext("isWeb", impl_->capabilities.is_web);
   impl_->commands->SetContext("isMobile", impl_->capabilities.is_mobile);
@@ -788,45 +909,17 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
   };
 
-  impl_->themes_unsubscribe = impl_->themes->Subscribe(sync_themes_to_settings_and_commands);
+  impl_->themes_subscription = impl_->themes->Subscribe(sync_themes_to_settings_and_commands);
 
   impl_->settings_subscription =
       impl_->settings->Subscribe("", [weak_impl](const std::string& id, const SettingValue& value) {
         auto impl = weak_impl.lock();
-        if (!impl || !impl->workbench) return;
+        if (!impl) return;
         if (id == "appearance.theme") {
           if (const auto* s = std::get_if<std::string>(&value)) {
             if (!impl->syncing_theme.load()) {
               (void)impl->themes->SetActiveTheme(*s);
             }
-          }
-        } else if (id == "editor.fontSize") {
-          if (const auto* d = std::get_if<double>(&value)) {
-            impl->workbench->SetEditorFontSize(static_cast<float>(*d));
-          }
-        } else if (id == "editor.tabSize") {
-          if (const auto* i = std::get_if<std::int64_t>(&value)) {
-            impl->workbench->SetTabSize(static_cast<std::uint32_t>(*i));
-          }
-        } else if (id == "editor.insertSpaces") {
-          if (const auto* b = std::get_if<bool>(&value)) {
-            impl->workbench->SetInsertSpaces(*b);
-          }
-        } else if (id == "editor.wordWrap") {
-          if (const auto* b = std::get_if<bool>(&value)) {
-            impl->workbench->SetWordWrapEnabled(*b);
-          }
-        } else if (id == "editor.lineNumbers") {
-          if (const auto* b = std::get_if<bool>(&value)) {
-            impl->workbench->SetShowLineNumbers(*b);
-          }
-        } else if (id == "editor.renderWhitespace") {
-          if (const auto* b = std::get_if<bool>(&value)) {
-            impl->workbench->SetShowWhitespace(*b);
-          }
-        } else if (id == "diff.alignmentMode") {
-          if (const auto* s = std::get_if<std::string>(&value)) {
-            impl->workbench->SetDiffAlignedByDefault(*s != "bezier");
           }
         } else if (id == "language.inlayHints.enabled") {
           if (const auto* b = std::get_if<bool>(&value)) {
@@ -904,13 +997,201 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   });
 
   // Propagate synchronized project compile/toolchain environments into LanguageManager.
-  impl_->project_envs_unsubscribe = impl_->projects->SubscribeLanguageEnvsChanged(
+  impl_->project_envs_subscription = impl_->projects->SubscribeLanguageEnvsChanged(
       [weak_impl](std::vector<sdk::LanguageWorkspaceEnv> envs) {
         if (auto impl = weak_impl.lock(); impl && impl->languages) {
           impl->languages->UpdateWorkspaceEnvs(std::move(envs));
         }
       }
   );
+
+  // Dynamically mirror the active project's tasks into CommandRegistry and the top-level Build menu.
+  std::weak_ptr<IdeRuntime> weak_rt_for_projects = weak_from_this();
+  auto sync_project_tasks = [weak_impl, weak_rt_for_projects](const ProjectServiceSnapshot& snap) {
+    auto impl = weak_impl.lock();
+    if (!impl || !impl->commands || !impl->menus) {
+      return;
+    }
+
+    const ProjectSnapshot* active_proj = nullptr;
+    for (std::size_t i = 0; i < snap.projects.size() && i < snap.project_keys.size(); ++i) {
+      if (snap.project_keys[i] == snap.active_project_key) {
+        active_proj = &snap.projects[i];
+        break;
+      }
+    }
+    if (!active_proj && !snap.projects.empty()) {
+      active_proj = &snap.projects.front();
+    }
+
+    const bool has_projects = (active_proj != nullptr);
+    std::string active_build_task_id;
+    std::string primary_clean_task_id;
+    std::vector<sdk::ProjectTask> active_tasks;
+    if (active_proj) {
+      active_tasks = active_proj->tasks;
+      for (const auto& rc : active_proj->run_configs) {
+        if (rc.id == snap.active_run_config_id && !rc.build_task_id.empty()) {
+          active_build_task_id = rc.build_task_id;
+          break;
+        }
+      }
+      for (const auto& t : active_tasks) {
+        if (t.category == "clean") {
+          primary_clean_task_id = t.id;
+          break;
+        }
+      }
+    }
+
+    impl->commands->SetContext("hasProjects", has_projects);
+    impl->commands->SetContext("hasProjectCleanTask", !primary_clean_task_id.empty());
+
+    std::lock_guard sync_lock(impl->project_task_sync_mutex);
+    if (impl->last_synced_project_key == snap.active_project_key &&
+        impl->last_synced_build_task_id == active_build_task_id &&
+        impl->last_synced_project_tasks == active_tasks) {
+      return;
+    }
+
+    impl->last_synced_project_key = snap.active_project_key;
+    impl->last_synced_build_task_id = active_build_task_id;
+    impl->last_synced_project_tasks = active_tasks;
+
+    for (const auto& old_cmd : impl->registered_project_task_commands) {
+      (void)impl->commands->UnregisterCommand(old_cmd);
+    }
+    impl->registered_project_task_commands.clear();
+    for (const auto& old_item : impl->registered_project_task_menu_items) {
+      (void)impl->menus->UnregisterItem("build", old_item);
+    }
+    impl->registered_project_task_menu_items.clear();
+
+    if (!active_proj || active_tasks.empty()) {
+      return;
+    }
+
+    const std::string project_key =
+        !snap.active_project_key.empty() ? snap.active_project_key
+                                         : (snap.project_keys.empty() ? std::string{} : snap.project_keys.front());
+
+    std::vector<std::string> cmd_ids;
+    cmd_ids.reserve(active_tasks.size());
+    std::map<std::string, std::size_t, std::less<>> seen_ids;
+    for (const auto& task : active_tasks) {
+      std::string base = "ide.project.task." + SanitizeTaskIdentifier(task.id);
+      const std::size_t dup = seen_ids[base]++;
+      const std::string cmd_id = dup == 0 ? base : (base + "_" + std::to_string(dup));
+      const std::string task_id = task.id;
+      const std::string task_name = task.name.empty() ? task.id : task.name;
+      impl->commands->RegisterCommand(
+          CommandDescriptor{
+              .id = cmd_id,
+              .title = task_name,
+              .category = TaskCategoryCommandLabel(task.category),
+              .when = "hasProjects",
+          },
+          [weak_rt_for_projects, project_key, task_id, task_name](std::string_view) {
+            if (auto self = weak_rt_for_projects.lock(); self && self->impl_->app_task_scope) {
+              if (!self->Capabilities().local_process) {
+                self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+                return;
+              }
+              self->Workbench()->ShowPanel("ide.build", false);
+              self->impl_->app_task_scope->Launch([self, project_key, task_id, task_name]() -> Task<void> {
+                auto res = co_await self->Projects()->RunTaskAsync(project_key, task_id);
+                if (!res.Succeeded()) {
+                  self->Workbench()->SetStatusMessage(task_name + " failed: " + res.Error().message, true);
+                } else if (res.Value() == 0) {
+                  self->Workbench()->SetStatusMessage(task_name + " succeeded", false);
+                } else {
+                  self->Workbench()->SetStatusMessage(
+                      task_name + " failed (exit " + std::to_string(res.Value()) + ")", true);
+                }
+              });
+            }
+          }
+      );
+      cmd_ids.push_back(cmd_id);
+      impl->registered_project_task_commands.push_back(cmd_id);
+    }
+
+    if (!impl->options.builtin_features.build) {
+      return;
+    }
+
+    // Collect menu candidates excluding the primary clean task (covered by "Clean Project") and
+    // the active run configuration's primary build task when other tasks exist (covered by "Build Active Target").
+    std::vector<std::size_t> non_build_indices;
+    std::vector<std::size_t> build_indices;
+    for (std::size_t i = 0; i < active_tasks.size(); ++i) {
+      const auto& t = active_tasks[i];
+      if (!primary_clean_task_id.empty() && t.id == primary_clean_task_id) {
+        continue;
+      }
+      if (active_tasks.size() > 1 && !active_build_task_id.empty() && t.id == active_build_task_id) {
+        continue;
+      }
+      if (t.category == "build") {
+        build_indices.push_back(i);
+      } else {
+        non_build_indices.push_back(i);
+      }
+    }
+
+    constexpr std::size_t kMaxDynamicMenuTasks = 12;
+    const std::size_t total_candidates = non_build_indices.size() + build_indices.size();
+    std::vector<std::size_t> selected_indices;
+    if (total_candidates <= kMaxDynamicMenuTasks) {
+      selected_indices.reserve(total_candidates);
+      for (std::size_t idx : build_indices) selected_indices.push_back(idx);
+      for (std::size_t idx : non_build_indices) selected_indices.push_back(idx);
+    } else {
+      selected_indices.reserve(kMaxDynamicMenuTasks);
+      for (std::size_t idx : non_build_indices) {
+        if (selected_indices.size() >= kMaxDynamicMenuTasks) break;
+        selected_indices.push_back(idx);
+      }
+      for (std::size_t idx : build_indices) {
+        if (selected_indices.size() >= kMaxDynamicMenuTasks) break;
+        selected_indices.push_back(idx);
+      }
+    }
+
+    for (std::size_t idx : selected_indices) {
+      const auto& t = active_tasks[idx];
+      const std::string item_id = "ide.menu.build.task." + std::to_string(idx);
+      impl->menus->RegisterItem(
+          "build",
+          MenuItemContribution{
+              .id = item_id,
+              .label = t.name.empty() ? t.id : t.name,
+              .command_id = cmd_ids[idx],
+              .group = TaskMenuGroupForCategory(t.category),
+              .order = static_cast<std::int32_t>(10 + idx * 10),
+              .when = "hasProjects",
+          }
+      );
+      impl->registered_project_task_menu_items.push_back(item_id);
+    }
+
+    if (total_candidates > selected_indices.size()) {
+      const std::string more_id = "ide.menu.build.task.more";
+      impl->menus->RegisterItem(
+          "build",
+          MenuItemContribution{
+              .id = more_id,
+              .label = "More Project Tasks...",
+              .command_id = "ide.commandPalette",
+              .group = "7_more",
+              .order = 10,
+              .when = "hasProjects",
+          }
+      );
+      impl->registered_project_task_menu_items.push_back(more_id);
+    }
+  };
+  impl_->project_snapshot_subscription = impl_->projects->SubscribeSnapshotChanged(sync_project_tasks);
 
   // Watch build manifests in open workspaces so external edits flag projects as needing Sync.
   impl_->project_watch_subscription = impl_->workspace->SubscribeFileChanges(
@@ -926,11 +1207,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   );
 
   RegisterCoreCommands();
-  if (impl_->options.enable_builtin_panels) {
-    ui::RegisterBuiltinM1Modules(*this);
-  }
+  ui::RegisterBuiltinM1Modules(*this, impl_->options.builtin_features);
 
-  // Execute consumer-supplied module registration callbacks (e.g., Nib built-ins).
+  // Execute consumer-supplied module registration callbacks.
   for (const auto& module_cb : impl_->options.modules) {
     if (module_cb) {
       module_cb(*this);
@@ -944,20 +1223,44 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
   impl_->projects->BindTaskScope(scope);
   impl_->languages->BindTaskScope(scope);
   impl_->debug->BindTaskScope(scope);
+  impl_->plugins->BindTaskScope(scope);
   if (impl_->state_store) {
     impl_->settings->AttachStore(impl_->state_store, scope);
     impl_->debug->AttachStateStore(impl_->state_store);
     auto settings = impl_->settings;
     auto debug = impl_->debug;
     auto workspace = impl_->workspace;
-    scope.Launch([settings, debug, workspace]() -> Task<void> {
+    auto plugins = impl_->plugins;
+    auto workbench = impl_->workbench;
+    scope.Launch([settings, debug, workspace, plugins, workbench]() -> Task<void> {
       co_await settings->LoadFromStoreAsync();
+      if (plugins && IdePluginManager::IsSupported() && !plugins->ProfileDirectory().empty()) {
+        auto started = co_await plugins->StartAsync();
+        if (!started.Succeeded() && workbench) {
+          workbench->AppendOutput("Plugins", "Plugin host startup warning: " + started.Error().message, true);
+        }
+      }
       if (workspace->Snapshot().active_folder_uri.empty() &&
           debug->Snapshot().status == DebugSessionStatus::Idle &&
           debug->AllBreakpoints().empty()) {
         co_await debug->ResetAndRestoreForWorkspaceAsync();
       }
     });
+  } else if (impl_->plugins && IdePluginManager::IsSupported() && !impl_->plugins->ProfileDirectory().empty()) {
+    auto plugins = impl_->plugins;
+    auto workbench = impl_->workbench;
+    scope.Launch([plugins, workbench]() -> Task<void> {
+      auto started = co_await plugins->StartAsync();
+      if (!started.Succeeded() && workbench) {
+        workbench->AppendOutput("Plugins", "Plugin host startup warning: " + started.Error().message, true);
+      }
+    });
+  }
+}
+
+Task<void> IdeRuntime::ShutdownAsync() {
+  if (impl_ && impl_->plugins) {
+    co_await impl_->plugins->ShutdownAsync();
   }
 }
 
@@ -1123,9 +1426,8 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const bool next = !self->Workbench()->IsWordWrapEnabled();
+          const bool next = !self->Settings()->GetBool("editor.wordWrap", false);
           (void)self->Settings()->Set("editor.wordWrap", next);
-          self->Workbench()->SetWordWrapEnabled(next);
           self->Workbench()->SetStatusMessage(next ? "Word Wrap: On" : "Word Wrap: Off", false);
         }
       }
@@ -1306,11 +1608,11 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const float next = std::clamp(self->Workbench()->EditorFontSize() + 1.0F, 9.0F, 28.0F);
-          (void)self->Settings()->Set("editor.fontSize", static_cast<double>(next));
-          self->Workbench()->SetEditorFontSize(next);
+          const double cur = self->Settings()->GetFloat("editor.fontSize", 13.5);
+          const double next = std::clamp(cur + 1.0, 9.0, 28.0);
+          (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              "Font Size: " + std::to_string(static_cast<int>(self->Workbench()->EditorFontSize())) + " px", false);
+              "Font Size: " + std::to_string(static_cast<int>(next)) + " px", false);
         }
       }
   );
@@ -1324,11 +1626,11 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const float next = std::clamp(self->Workbench()->EditorFontSize() - 1.0F, 9.0F, 28.0F);
-          (void)self->Settings()->Set("editor.fontSize", static_cast<double>(next));
-          self->Workbench()->SetEditorFontSize(next);
+          const double cur = self->Settings()->GetFloat("editor.fontSize", 13.5);
+          const double next = std::clamp(cur - 1.0, 9.0, 28.0);
+          (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              "Font Size: " + std::to_string(static_cast<int>(self->Workbench()->EditorFontSize())) + " px", false);
+              "Font Size: " + std::to_string(static_cast<int>(next)) + " px", false);
         }
       }
   );
@@ -1343,7 +1645,6 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           (void)self->Settings()->Reset("editor.fontSize");
-          self->Workbench()->SetEditorFontSize(13.5F);
           self->Workbench()->SetStatusMessage("Font Size: Reset (13.5 px)", false);
         }
       }
@@ -1357,9 +1658,8 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const bool next = !self->Workbench()->ShowWhitespace();
+          const bool next = !self->Settings()->GetBool("editor.renderWhitespace", false);
           (void)self->Settings()->Set("editor.renderWhitespace", next);
-          self->Workbench()->SetShowWhitespace(next);
           self->Workbench()->SetStatusMessage(next ? "Render Whitespace: On" : "Render Whitespace: Off", false);
         }
       }
@@ -1373,9 +1673,8 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const bool next = !self->Workbench()->ShowLineNumbers();
+          const bool next = !self->Settings()->GetBool("editor.lineNumbers", true);
           (void)self->Settings()->Set("editor.lineNumbers", next);
-          self->Workbench()->SetShowLineNumbers(next);
           self->Workbench()->SetStatusMessage(next ? "Line Numbers: On" : "Line Numbers: Off", false);
         }
       }
@@ -1386,7 +1685,7 @@ void IdeRuntime::RegisterCoreCommands() {
       CommandDescriptor{
           .id = "ide.project.sync",
           .title = "Sync Projects",
-          .category = "Project",
+          .category = "Build",
           .when = "hasWorkspace",
       },
       [weak_self](std::string_view) {
@@ -1411,7 +1710,7 @@ void IdeRuntime::RegisterCoreCommands() {
       CommandDescriptor{
           .id = "ide.project.build",
           .title = "Build Active Target",
-          .category = "Project",
+          .category = "Build",
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::B, CommandRegistry::PrimaryModifier(true)},
       },
@@ -1439,9 +1738,38 @@ void IdeRuntime::RegisterCoreCommands() {
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
+          .id = "ide.project.clean",
+          .title = "Clean Project",
+          .category = "Build",
+          .when = "hasProjectCleanTask",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (!self->Capabilities().local_process) {
+            self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+            return;
+          }
+          self->Workbench()->ShowPanel("ide.build", false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Projects()->CleanActiveAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage("Clean failed: " + res.Error().message, true);
+            } else if (res.Value() == 0) {
+              self->Workbench()->SetStatusMessage("Clean succeeded", false);
+            } else {
+              self->Workbench()->SetStatusMessage(
+                  "Clean failed (exit " + std::to_string(res.Value()) + ")", true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
           .id = "ide.project.run",
           .title = "Run Active Configuration",
-          .category = "Project",
+          .category = "Run",
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::R, CommandRegistry::PrimaryModifier()},
       },
@@ -1471,7 +1799,7 @@ void IdeRuntime::RegisterCoreCommands() {
       CommandDescriptor{
           .id = "ide.project.stop",
           .title = "Stop Running Task",
-          .category = "Project",
+          .category = "Run",
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::Period, CommandRegistry::PrimaryModifier()},
       },
@@ -1487,7 +1815,7 @@ void IdeRuntime::RegisterCoreCommands() {
       CommandDescriptor{
           .id = "ide.project.refreshDevices",
           .title = "Refresh Target Devices",
-          .category = "Project",
+          .category = "Run",
           .when = "hasProjects",
       },
       [weak_self](std::string_view) {
@@ -1893,18 +2221,47 @@ void IdeRuntime::RegisterCoreCommands() {
       }
   );
 
-  impl_->commands->RegisterCommand(
-      CommandDescriptor{
-          .id = "ide.panel.debug",
-          .title = "Toggle Debug Panel",
-          .category = "View",
-      },
-      [weak_self](std::string_view) {
-        if (auto self = weak_self.lock()) {
-          self->Workbench()->ShowPanel("ide.debug", true);
-        }
-      }
-  );
+  // Register standard desktop top-level menus and core command menu entries.
+  // Empty menus (such as "build" when no project is detected, or "run" when both build and debug
+  // features are disabled) are hidden automatically by DesktopMenuBar.
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "file", .title = "File", .order = 10});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "edit", .title = "Edit", .order = 20});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "view", .title = "View", .order = 30});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "build", .title = "Build", .order = 35});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "run", .title = "Run", .order = 40});
+
+  impl_->menus->RegisterItem("file", {.label = "New Untitled File", .command_id = "ide.file.newDraft", .group = "1_file", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = "Save", .command_id = "ide.file.save", .group = "1_file", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = "Save All", .command_id = "ide.file.saveAll", .group = "1_file", .order = 30});
+  impl_->menus->RegisterItem("file", {.label = "Close Tab", .command_id = "ide.file.close", .group = "2_tabs", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = "Reopen Closed Tab", .command_id = "ide.file.reopenClosed", .group = "2_tabs", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = "Close Other Tabs", .command_id = "ide.file.closeOthers", .group = "2_tabs", .order = 30});
+  impl_->menus->RegisterItem("file", {.label = "Close Saved Tabs", .command_id = "ide.file.closeSaved", .group = "2_tabs", .order = 40});
+  impl_->menus->RegisterItem("file", {.label = "Close All Tabs", .command_id = "ide.file.closeAll", .group = "2_tabs", .order = 50});
+  impl_->menus->RegisterItem("file", {.label = "Quick Open...", .command_id = "ide.quickOpen", .group = "3_prefs", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = "Settings...", .command_id = "ide.view.settings", .group = "3_prefs", .order = 20});
+
+  impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = "Undo", .action = [weak_self] {
+                                        if (auto self = weak_self.lock()) (void)self->UndoActiveEditor();
+                                      }, .group = "1_history", .order = 10});
+  impl_->menus->RegisterItem("edit", {.id = "ide.edit.redo", .label = "Redo", .action = [weak_self] {
+                                        if (auto self = weak_self.lock()) (void)self->RedoActiveEditor();
+                                      }, .group = "1_history", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = "Find in File...", .command_id = "ide.edit.find", .group = "2_find", .order = 10});
+  impl_->menus->RegisterItem("edit", {.label = "Find and Replace...", .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = "Go to Line...", .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});
+
+  impl_->menus->RegisterItem("view", {.label = "Command Palette...", .command_id = "ide.commandPalette", .group = "1_palette", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = "Zoom In", .command_id = "ide.view.zoomIn", .group = "3_zoom", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = "Zoom Out", .command_id = "ide.view.zoomOut", .group = "3_zoom", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = "Reset Font Size", .command_id = "ide.view.zoomReset", .group = "3_zoom", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Word Wrap", .command_id = "ide.view.toggleWordWrap", .group = "4_editor", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Whitespace", .command_id = "ide.view.toggleWhitespace", .group = "4_editor", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Line Numbers", .command_id = "ide.view.toggleLineNumbers", .group = "4_editor", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Left Sidebar", .command_id = "ide.view.toggleLeftZone", .group = "5_layout", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Right Sidebar", .command_id = "ide.view.toggleRightZone", .group = "5_layout", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Bottom Panel", .command_id = "ide.view.toggleBottomZone", .group = "5_layout", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = "Toggle Light / Dark Theme", .command_id = "ide.view.toggleTheme", .group = "6_theme", .order = 10});
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
@@ -1944,7 +2301,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
         .last_opened_epoch_ms = NowEpochMs(),
     });
   }
-  (void)co_await impl_->paths->IndexDirectoryAsync(folder);
+  (void)co_await impl_->paths->IndexDirectoryAsync(folder, impl_->workspace->IgnoredDirectories());
   co_return IoResult<WorkspaceSnapshot>::Success(impl_->workspace->Snapshot());
 }
 
@@ -1994,13 +2351,48 @@ std::string IdeRuntime::OpenDiffView(DiffSessionRequest request) {
 }
 
 void IdeRuntime::OpenSettingsTab(std::string_view initial_category) {
-  (void)initial_category;
   constexpr std::string_view kSettingsUri = "settings://preferences";
-  if (impl_->documents->Find(kSettingsUri)) {
+  const bool already_open = impl_->documents->Find(kSettingsUri) != nullptr;
+  if (!initial_category.empty()) {
+    const auto cur = impl_->settings_category_request.Get();
+    impl_->settings_category_request.Set(detail::SettingsCategoryRequest{
+        .seq = cur.seq + 1,
+        .category = std::string(initial_category),
+    });
+  } else if (!already_open) {
+    const auto cur = impl_->settings_category_request.Get();
+    impl_->settings_category_request.Set(detail::SettingsCategoryRequest{
+        .seq = cur.seq + 1,
+        .category = {},
+    });
+  }
+  if (already_open) {
     (void)impl_->documents->SetActive(kSettingsUri);
     return;
   }
   (void)impl_->documents->OpenSyntheticDocument(std::string(kSettingsUri), "Settings", "plaintext", true);
+}
+
+void IdeRuntime::OpenExtensionTab(std::string_view plugin_id) {
+  if (plugin_id.empty()) {
+    return;
+  }
+  const std::string uri = "extension://" + std::string(plugin_id);
+  if (impl_->documents->Find(uri)) {
+    (void)impl_->documents->SetActive(uri);
+    return;
+  }
+  std::string title(plugin_id);
+  if (impl_->plugins) {
+    const auto snap = impl_->plugins->Snapshot();
+    for (const auto& rec : snap.plugins) {
+      if (rec.id == plugin_id && !rec.display_name.empty()) {
+        title = rec.display_name;
+        break;
+      }
+    }
+  }
+  (void)impl_->documents->OpenSyntheticDocument(uri, std::move(title), "plaintext", true);
 }
 
 bool IdeRuntime::InsertTextIntoActiveEditor(std::string_view text) {

@@ -23,6 +23,7 @@
 #include <string_view>
 #include <vector>
 
+#include <huxerui/ide/subscription.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/state.h>
@@ -90,27 +91,7 @@ struct WorkspaceFileChange {
 class WorkspaceService final {
 public:
   /// @brief Move-only RAII subscription handle that unsubscribes a workspace watcher listener on destruction.
-  class WatchSubscription final {
-  public:
-    /// @brief Constructs an empty inactive subscription handle.
-    WatchSubscription() noexcept = default;
-    WatchSubscription(const WatchSubscription&) = delete;
-    WatchSubscription& operator=(const WatchSubscription&) = delete;
-    /// @brief Transfers ownership of an active subscription.
-    WatchSubscription(WatchSubscription&& other) noexcept;
-    /// @brief Releases any existing subscription and transfers ownership from `other`.
-    WatchSubscription& operator=(WatchSubscription&& other) noexcept;
-    /// @brief Unsubscribes automatically if still active.
-    ~WatchSubscription();
-
-    /// @brief Immediately cancels the subscription if active; idempotent.
-    void Reset() noexcept;
-
-  private:
-    friend class WorkspaceService;
-    explicit WatchSubscription(std::function<void()> unsubscribe);
-    std::function<void()> unsubscribe_;
-  };
+  using WatchSubscription = IdeSubscription;
 
   /// @brief Constructs a workspace service initially in `WorkspaceMode::L0_SingleFile`.
   /// @param vfs Shared VFS registry used to resolve local directories and URIs.
@@ -180,6 +161,26 @@ public:
   /// @param scope Active UI-thread `TaskScope` owned by the application lifecycle.
   void BindTaskScope(TaskScope scope);
 
+  /// @brief Returns the default directory names/prefix patterns ignored across indexing, watching, and scanning.
+  ///
+  /// Patterns ending in `*` match directory name prefixes (for example `"cmake-build-*"`).
+  static std::vector<std::string> DefaultIgnoredDirectories();
+
+  /// @brief Replaces the ignored directory segment patterns consulted by `PathIndex`, Explorer, and `ProjectManager`.
+  /// @param patterns Directory names or trailing-`*` prefix patterns (empty disables directory filtering).
+  void SetIgnoredDirectories(std::vector<std::string> patterns);
+
+  /// @brief Returns a thread-safe snapshot of the currently configured ignored directory patterns.
+  std::vector<std::string> IgnoredDirectories() const;
+
+  /// @brief Reports whether a single directory segment name matches any configured ignored pattern.
+  /// @param directory_name Basename of a directory segment (for example `"build"` or `"cmake-build-debug"`).
+  bool IsDirectoryNameIgnored(std::string_view directory_name) const;
+
+  /// @brief Reports whether any path segment in `relative_path` matches a configured ignored directory pattern.
+  /// @param relative_path Slash-separated path relative to a workspace or project root.
+  bool IsPathIgnored(std::string_view relative_path) const;
+
 private:
   struct Impl;
   std::shared_ptr<Impl> impl_;
@@ -235,10 +236,7 @@ public:
   /// @return Lazy `Task` resolving to the total number of indexed files, or an `IoError`.
   Task<IoResult<std::size_t>> IndexDirectoryAsync(
       std::shared_ptr<VirtualFile> root,
-      std::vector<std::string> ignored_directories = {
-          ".git", "build", "build-tests", "cmake-build-debug", "cmake-build-release",
-          "node_modules", "target", ".gradle", ".cxx", ".huxerui", ".cache",
-      },
+      std::vector<std::string> ignored_directories = WorkspaceService::DefaultIgnoredDirectories(),
       std::size_t max_files = 100'000
   );
 

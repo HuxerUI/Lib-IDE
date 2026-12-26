@@ -205,6 +205,7 @@ int main() {
     const Application multi_app{
         MultiThemeHostRoot,
         AppOptions{
+            .show_debug_overlay = false,
             .application_hooks = {Install({
                 .app_name = "MultiThemeIDE",
                 .default_theme_id = "material.light",

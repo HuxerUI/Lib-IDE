@@ -58,31 +58,6 @@ struct DocumentEventBus::Impl final {
   static constexpr std::uint32_t kMaxDispatchDepth = 8;
 };
 
-DocumentEventBus::Subscription::Subscription(std::function<void()> unsubscribe)
-    : unsubscribe_(std::move(unsubscribe)) {}
-
-DocumentEventBus::Subscription::Subscription(Subscription&& other) noexcept
-    : unsubscribe_(std::exchange(other.unsubscribe_, {})) {}
-
-DocumentEventBus::Subscription& DocumentEventBus::Subscription::operator=(Subscription&& other) noexcept {
-  if (this != &other) {
-    Reset();
-    unsubscribe_ = std::exchange(other.unsubscribe_, {});
-  }
-  return *this;
-}
-
-DocumentEventBus::Subscription::~Subscription() {
-  Reset();
-}
-
-void DocumentEventBus::Subscription::Reset() noexcept {
-  if (unsubscribe_) {
-    auto fn = std::exchange(unsubscribe_, {});
-    fn();
-  }
-}
-
 DocumentEventBus::DocumentEventBus() : impl_(std::make_shared<Impl>()) {}
 DocumentEventBus::~DocumentEventBus() = default;
 
@@ -132,6 +107,9 @@ struct DocumentManager::Impl final {
   std::shared_ptr<VfsRegistry> vfs;
   LargeFilePolicy policy;
   DocumentEventBus bus;
+  mutable std::mutex assoc_mutex;
+  std::map<std::string, std::string, std::less<>> custom_extensions;
+  std::map<std::string, std::string, std::less<>> custom_filenames;
   std::vector<std::shared_ptr<DocumentModel>> documents;
   std::vector<std::string> closed_history;
   std::string active_uri;
@@ -161,6 +139,46 @@ DocumentManager::DocumentManager(std::shared_ptr<VfsRegistry> vfs, LargeFilePoli
 }
 
 DocumentManager::~DocumentManager() = default;
+
+void DocumentManager::RegisterFileExtension(std::string extension, std::string language_id) {
+  while (!extension.empty() && extension.front() == '.') {
+    extension.erase(extension.begin());
+  }
+  extension = ToLowerAscii(extension);
+  language_id = ToLowerAscii(language_id);
+  if (extension.empty() || language_id.empty()) {
+    return;
+  }
+  std::lock_guard lock(impl_->assoc_mutex);
+  impl_->custom_extensions[std::move(extension)] = std::move(language_id);
+}
+
+void DocumentManager::RegisterFileName(std::string filename, std::string language_id) {
+  filename = ToLowerAscii(BasenameOf(filename));
+  language_id = ToLowerAscii(language_id);
+  if (filename.empty() || language_id.empty()) {
+    return;
+  }
+  std::lock_guard lock(impl_->assoc_mutex);
+  impl_->custom_filenames[std::move(filename)] = std::move(language_id);
+}
+
+std::string DocumentManager::DetectLanguageForPath(std::string_view name_or_uri) const {
+  const std::string base = ToLowerAscii(BasenameOf(name_or_uri));
+  const std::string ext = VfsRegistry::ExtractExtension(base);
+  {
+    std::lock_guard lock(impl_->assoc_mutex);
+    if (const auto it = impl_->custom_filenames.find(base); it != impl_->custom_filenames.end()) {
+      return it->second;
+    }
+    if (!ext.empty()) {
+      if (const auto it = impl_->custom_extensions.find(ext); it != impl_->custom_extensions.end()) {
+        return it->second;
+      }
+    }
+  }
+  return DetectLanguageId(name_or_uri);
+}
 
 std::string DocumentManager::DetectLanguageId(std::string_view name_or_uri) {
   const std::string base = ToLowerAscii(BasenameOf(name_or_uri));
@@ -335,7 +353,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::OpenFileAsync(st
   auto model = std::make_shared<DocumentModel>();
   model->uri = canonical_uri;
   model->display_name = std::string(file->Name());
-  model->language_id = DetectLanguageId(model->display_name);
+  model->language_id = DetectLanguageForPath(model->display_name);
   model->file = std::move(file);
   model->version = 1;
   model->saved_version = 1;
@@ -388,7 +406,7 @@ std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(
   auto model = std::make_shared<DocumentModel>();
   model->uri = file->GetUri();
   model->display_name = name;
-  model->language_id = language_id.empty() ? DetectLanguageId(name) : std::move(language_id);
+  model->language_id = language_id.empty() ? DetectLanguageForPath(name) : std::move(language_id);
   model->file = std::move(file);
   model->version = 1;
   model->saved_version = 1;
@@ -599,7 +617,7 @@ bool DocumentManager::NotifyFileRenamed(std::string_view old_uri, std::shared_pt
   model->file = std::move(new_file);
   model->uri = norm_new;
   model->display_name = std::string(model->file->Name());
-  model->language_id = DetectLanguageId(model->display_name);
+  model->language_id = DetectLanguageForPath(model->display_name);
   model->is_untitled = (model->file->Scheme() == "memory");
   model->is_read_only = !model->file->Capabilities().can_write;
   if (impl_->active_uri == norm_old) {
@@ -648,7 +666,7 @@ Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<s
     const auto parent = local->Parent();
     if (parent) {
       const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-      const File tmp = parent->Child("." + local->Name() + ".nib-tmp-" + std::to_string(nonce));
+      const File tmp = parent->Child("." + local->Name() + ".ide-tmp-" + std::to_string(nonce));
       auto written = co_await tmp.OpenWriteAsync(FileWriteMode::Truncate);
       if (!written.Succeeded()) {
         co_return IoResult<void>::Failure(written.Error());
@@ -714,7 +732,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(
   model->file = std::move(destination);
   model->uri = VfsRegistry::NormalizeUri(model->file->GetUri());
   model->display_name = std::string(model->file->Name());
-  model->language_id = DetectLanguageId(model->display_name);
+  model->language_id = DetectLanguageForPath(model->display_name);
   model->is_untitled = (model->file->Scheme() == "memory");
   model->is_read_only = !model->file->Capabilities().can_write;
 

@@ -46,6 +46,7 @@
 #include <vector>
 
 #include <huxerui/color.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/modifier.h>
 #include <huxerui/state.h>
 #include <huxerui/theme.h>
@@ -349,15 +350,15 @@ public:
 
   /// @brief Subscribes a listener invoked whenever themes are registered/unregistered or the active theme changes.
   /// @param listener Zero-argument callback invoked outside internal locks.
-  /// @return Unsubscribe handle cancelling the registration when called.
-  std::function<void()> Subscribe(std::function<void()> listener);
+  /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
+  IdeSubscription Subscribe(std::function<void()> listener);
 
 private:
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
 
-/// @brief Optional convenience preset building the Nib Floating Islands Studio `ThemeDefinition`.
+/// @brief Optional convenience preset building the curated Floating Islands Studio `ThemeDefinition`.
 ///
 /// Pairs `HuxerThemeDefinition(..., {.glass = false})` with dense IDE control metrics and
 /// `IdeWorkbenchStyle::Studio(dark)`. Host applications using Material 3 or a bespoke design

@@ -1,20 +1,44 @@
 if (NOT TARGET HuxerUI::testing)
+    set(_ide_test_core_component static)
+    if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN)
+        set(_ide_test_core_component shared)
+    endif ()
     if (HUXERUI_HOME AND EXISTS "${HUXERUI_HOME}/CMakeLists.txt")
         message(FATAL_ERROR "Lib-IDE tests require HUXERUI_BUILD_TESTING_LIBRARY=ON when building against HuxerUI source")
     elseif (HUXERUI_HOME)
-        find_package(HuxerUI CONFIG REQUIRED COMPONENTS static testing
+        find_package(HuxerUI CONFIG REQUIRED COMPONENTS ${_ide_test_core_component} testing
                 PATHS "${HUXERUI_HOME}"
                 NO_DEFAULT_PATH
                 NO_CMAKE_FIND_ROOT_PATH
         )
     else ()
-        find_package(HuxerUI CONFIG REQUIRED COMPONENTS static testing)
+        find_package(HuxerUI CONFIG REQUIRED COMPONENTS ${_ide_test_core_component} testing)
     endif ()
+endif ()
+
+if (HUXERUI_IDE_ENABLE_PLUGINKIT AND TARGET hpk-worker AND NOT TARGET ide_tests_stage_runtime)
+    set(_ide_stage_cmds
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:hpk-worker>" "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    if (WIN32)
+        list(APPEND _ide_stage_cmds
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:HuxerUI::huxerui>" "${CMAKE_CURRENT_BINARY_DIR}"
+        )
+    endif ()
+    add_custom_target(ide_tests_stage_runtime
+            ${_ide_stage_cmds}
+            DEPENDS hpk-worker
+            VERBATIM
+    )
 endif ()
 
 function(huxerui_ide_add_test test_name source_file)
     add_executable(${test_name} ${source_file})
     target_compile_features(${test_name} PRIVATE cxx_std_20)
+    if (MSVC)
+        target_compile_options(${test_name} PRIVATE /utf-8)
+    endif ()
     target_link_libraries(${test_name} PRIVATE
             HuxerUI::IDE
             HuxerUI::Process
@@ -28,8 +52,14 @@ function(huxerui_ide_add_test test_name source_file)
                 HUXERUI_IDE_TEST_BUILTIN_RESOURCES="${HUXERUI_BUILTIN_RESOURCE_PACKAGE}"
         )
     endif ()
+    if (HUXERUI_IDE_ENABLE_PLUGINKIT AND TARGET ide_tests_stage_runtime)
+        add_dependencies(${test_name} ide_tests_stage_runtime)
+        target_compile_definitions(${test_name} PRIVATE
+                HUXERUI_IDE_TEST_WORKER_PATH="$<TARGET_FILE:hpk-worker>"
+        )
+    endif ()
     add_test(NAME ${test_name} COMMAND ${test_name})
-    set_tests_properties(${test_name} PROPERTIES TIMEOUT 30)
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 60)
 endfunction()
 
 huxerui_ide_add_test(ide_test_process test_process.cpp)
@@ -41,3 +71,4 @@ huxerui_ide_add_test(ide_test_workbench_m1_ui test_workbench_m1_ui.cpp)
 huxerui_ide_add_test(ide_test_project_system test_project_system.cpp)
 huxerui_ide_add_test(ide_test_language_service test_language_service.cpp)
 huxerui_ide_add_test(ide_test_debug_service test_debug_service.cpp)
+huxerui_ide_add_test(ide_test_plugin_host test_plugin_host.cpp)

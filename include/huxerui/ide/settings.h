@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
 
@@ -130,23 +131,7 @@ struct SettingCategoryInfo {
 class SettingsRegistry final {
 public:
   /// @brief Move-only RAII subscription handle automatically removing a change listener on destruction.
-  class Subscription final {
-  public:
-    Subscription() noexcept = default;
-    Subscription(const Subscription&) = delete;
-    Subscription& operator=(const Subscription&) = delete;
-    Subscription(Subscription&& other) noexcept;
-    Subscription& operator=(Subscription&& other) noexcept;
-    ~Subscription();
-
-    /// @brief Cancels this subscription immediately; idempotent.
-    void Reset() noexcept;
-
-  private:
-    friend class SettingsRegistry;
-    explicit Subscription(std::function<void()> unsubscribe);
-    std::function<void()> unsubscribe_;
-  };
+  using Subscription = IdeSubscription;
 
   /// @brief Constructs an empty settings registry.
   SettingsRegistry();

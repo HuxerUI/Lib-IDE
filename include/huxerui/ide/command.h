@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <huxerui/event.h>
+#include <huxerui/state.h>
 #include <huxerui/window.h>
 
 namespace huxerui::ide {
@@ -165,6 +166,10 @@ public:
   /// @brief Returns a thread-safe value snapshot of the current `CommandContext`.
   /// @return Copy of the active `CommandContext`.
   CommandContext ContextSnapshot() const;
+
+  /// @brief Returns a reactive revision counter incremented whenever commands or context keys change.
+  /// @return Observable revision state for declarative UI (menus, command palette).
+  State<std::uint64_t> ObservableRevision() const;
 
   /// @brief Binds all currently registered shortcut chords to a HuxerUI window via `WindowHandle::OnShortcut()`.
   /// @note Must be invoked from an active composition (`[[huxerui::composable]]`) targeting `window`.

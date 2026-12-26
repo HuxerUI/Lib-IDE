@@ -1,3 +1,4 @@
+#include "core/runtime_internal.h"
 #include "ui/internal_ui.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -26,7 +27,7 @@ std::string CategoryIconId(std::string_view cat) noexcept {
   if (cat == "Workbench") return "panel_left";
   if (cat == "Language") return "sparkles";
   if (cat == "Debug") return "bug";
-  if (cat == "Extensions") return "sparkles";
+  if (cat == "Extensions") return "extensions";
   return "sliders";
 }
 
@@ -188,7 +189,9 @@ View SettingsNavRow(const std::shared_ptr<SettingsNavNode>& node, bool selected)
 }
 
 [[huxerui::composable]]
-View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc) {
+View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry,
+                        SettingDescriptor desc,
+                        bool show_plugin_badge) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -340,7 +343,7 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
             .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::Medium),
                              .foreground = theme.colors.on_surface})
             .LineLimit(1),
-        !desc.plugin_id.empty()
+        show_plugin_badge && !desc.plugin_id.empty()
             ? View(Text("Plugin · " + desc.plugin_id)
                        .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::Medium),
                                         .foreground = theme.colors.primary})
@@ -380,6 +383,13 @@ View SettingRowCard(std::shared_ptr<SettingsRegistry> registry, SettingDescripto
 } // namespace
 
 [[huxerui::composable]]
+View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry,
+                              SettingDescriptor desc,
+                              bool show_plugin_badge) {
+  return SettingRowCardImpl(std::move(registry), std::move(desc), show_plugin_badge);
+}
+
+[[huxerui::composable]]
 View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   (void)uri;
   const auto registry = runtime->Settings();
@@ -391,11 +401,29 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const auto dialog = UseDialog();
   const bool compact = UseViewportClass() == ViewportClass::Compact;
 
+  const auto cat_req = static_cast<detail::SettingsCategoryRequest>(
+      detail::RuntimeInternal::ObservableSettingsCategoryRequest(*runtime));
+
   auto query = UseState(TextEditingValue{});
   auto modified_only = UseState(false);
-  auto selected_cat = UseState<std::string>(std::string{}); // empty = All Settings
+  auto selected_cat = UseState<std::string>(std::string(cat_req.category)); // empty = All Settings
   auto selected_sub = UseState<std::string>(std::string{});
   auto collapsed_cats = UseState<std::set<std::string, std::less<>>>({});
+  auto applied_cat_seq = UseState<std::uint64_t>(std::uint64_t{cat_req.seq});
+
+  Lifecycle(
+      [cat_req, applied_cat_seq, selected_cat, selected_sub, query] {
+        if (cat_req.seq != static_cast<std::uint64_t>(applied_cat_seq)) {
+          applied_cat_seq = cat_req.seq;
+          if (!cat_req.category.empty()) {
+            selected_cat = cat_req.category;
+            selected_sub = std::string{};
+            query = TextEditingValue{};
+          }
+        }
+      },
+      cat_req.seq
+  );
 
   const auto categories = registry->Categories();
   const std::size_t total_modified = registry->ModifiedCount();
@@ -439,7 +467,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       );
       setting_sections.push_back(Divider());
     }
-    setting_sections.push_back(SettingRowCard(registry, desc).Key("set-" + desc.id));
+    setting_sections.push_back(SettingDescriptorRowView(registry, desc, true).Key("set-" + desc.id));
   }
 
   if (setting_sections.empty()) {

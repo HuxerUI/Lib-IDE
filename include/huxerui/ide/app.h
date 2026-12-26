@@ -27,6 +27,7 @@
 #include <huxerui/ide/document.h>
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/language.h>
+#include <huxerui/ide/plugin.h>
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
@@ -91,26 +92,92 @@ IdeHostCapabilities DetectHostCapabilities();
 
 /// @brief Module registration hook invoked once during `IdeRuntime::Initialize()`.
 ///
-/// Host applications (such as Nib) use module callbacks to register built-in panels, document
-/// views, commands, syntax grammar packages, or language/project adapters purely via public APIs.
+/// Host applications use module callbacks to register built-in panels, document views, commands,
+/// custom menus, icons, syntax grammar packages, or language/project adapters purely via public APIs.
 using IdeModuleCallback = std::function<void(IdeRuntime&)>;
+
+/// @brief Factory callback synthesizing a `VectorAsset` icon for the requested logical size in dp.
+using IdeIconFactory = std::function<VectorAsset(float size_dp)>;
+
+/// @brief Granular feature toggles controlling which built-in workbench panels and document viewers are registered.
+///
+/// Defaults to `All()` for a full IDE workbench. Domain-specific host applications (such as a
+/// Markdown studio, shader workbench, or lightweight editor) can start from `MinimalEditor()` or
+/// `None()` and enable only the subsystems they need.
+struct IdeBuiltinFeatures {
+  bool explorer = true;
+  bool search = true;
+  bool git = true;
+  bool outline = true;
+  bool extensions = true;
+  bool terminal = true;
+  bool problems = true;
+  bool build = true;
+  bool debug = true;
+  bool output = true;
+  bool markdown_preview = true;
+  bool diff_viewer = true;
+
+  /// @brief Enables every built-in panel and document viewer.
+  static constexpr IdeBuiltinFeatures All() noexcept { return IdeBuiltinFeatures{}; }
+
+  /// @brief Disables every built-in panel and optional document viewer (keeps Settings tab).
+  static constexpr IdeBuiltinFeatures None() noexcept {
+    return IdeBuiltinFeatures{
+        .explorer = false,
+        .search = false,
+        .git = false,
+        .outline = false,
+        .extensions = false,
+        .terminal = false,
+        .problems = false,
+        .build = false,
+        .debug = false,
+        .output = false,
+        .markdown_preview = false,
+        .diff_viewer = false,
+    };
+  }
+
+  /// @brief Lightweight editor preset: Explorer, Search, Markdown preview, and Diff viewer only.
+  static constexpr IdeBuiltinFeatures MinimalEditor() noexcept {
+    IdeBuiltinFeatures f = None();
+    f.explorer = true;
+    f.search = true;
+    f.markdown_preview = true;
+    f.diff_viewer = true;
+    return f;
+  }
+
+  bool operator==(const IdeBuiltinFeatures&) const = default;
+};
 
 /// @brief Configuration options passed to `huxerui::ide::Install()` or `IdeRuntime`'s constructor.
 struct IdeOptions {
   /// Application brand name shown in welcome screens, default titles, and status hints (default `"IDE"`).
   std::string app_name = "IDE";
-  /// Custom deep-link URL scheme handled by `HandleDeepLinkAsync()` (for example `"nib"` for `nib://`).
+  /// Custom deep-link URL scheme handled by `HandleDeepLinkAsync()` (for example `"myide"` for `myide://`).
   std::string url_scheme;
   /// Preferred theme identifier activated once registered in `IdeRuntime::Themes()` (empty = first registered theme).
   std::string default_theme_id;
   /// Optional host brand icon factory rendered in the title bar and welcome surface (size in logical dp).
-  std::function<VectorAsset(float size_dp)> app_icon_factory;
+  IdeIconFactory app_icon_factory;
   /// Byte and line thresholds activating automatic large-file mode.
   LargeFilePolicy large_file_policy{};
-  /// When `true`, registers built-in core commands, Explorer/Search/Terminal/Git panels, and Markdown/Diff views.
-  bool enable_builtin_panels = true;
+  /// Granular selection of built-in panels and document viewers registered during `Initialize()`.
+  IdeBuiltinFeatures builtin_features = IdeBuiltinFeatures::All();
+  /// Optional custom ignored directory patterns overriding `WorkspaceService::DefaultIgnoredDirectories()`.
+  std::optional<std::vector<std::string>> ignored_directories;
+  /// Optional fallback Git commit author name used when local/global Git config has no `user.name`.
+  std::string fallback_git_author_name;
+  /// Optional fallback Git commit author email used when local/global Git config has no `user.email`.
+  std::string fallback_git_author_email;
   /// Optional explicit storage directory overriding `AppDirectories::Data()` (useful for isolated tests).
   std::optional<File> storage_directory_override;
+  /// Optional explicit plugin profile directory overriding `<storage_dir>/plugins`.
+  std::optional<File> plugin_directory_override;
+  /// Optional explicit `hpk-worker` executable path overriding auto-discovery beside the host executable.
+  std::optional<File> plugin_worker_executable_override;
   /// Optional module setup callbacks executed in order after built-in core services initialize.
   std::vector<IdeModuleCallback> modules;
 };
@@ -170,6 +237,10 @@ public:
   /// @return Non-null shared pointer to `DocumentViewRegistry`.
   std::shared_ptr<DocumentViewRegistry> DocumentViews() const noexcept;
 
+  /// @brief Returns the extensible desktop top-level menu bar registry.
+  /// @return Non-null shared pointer to `MenuRegistry`.
+  std::shared_ptr<MenuRegistry> Menus() const noexcept;
+
   /// @brief Returns the fine-grained reactive workbench UI state controller.
   /// @return Non-null shared pointer to `WorkbenchController`.
   std::shared_ptr<WorkbenchController> Workbench() const noexcept;
@@ -214,6 +285,31 @@ public:
   /// @return Non-null shared pointer to `DebugManager`.
   std::shared_ptr<DebugManager> Debug() const noexcept;
 
+  /// @brief Returns the external `Lib-PluginKit` plugin host manager.
+  /// @return Non-null shared pointer to `IdePluginManager`.
+  std::shared_ptr<IdePluginManager> Plugins() const noexcept;
+
+  // -- Extensible Custom Icon Registry -------------------------------------
+
+  /// @brief Registers or overrides a custom vector icon factory for a logical `icon_id`.
+  ///
+  /// Checked before `Lib-IDE`'s built-in icon library when resolving panel, tab, device, and menu icons.
+  ///
+  /// @param icon_id Logical icon identifier (for example `"android"`, `"docker"`, or a built-in override).
+  /// @param factory Callable synthesizing a `VectorAsset` at the requested logical size in dp.
+  void RegisterIcon(std::string icon_id, IdeIconFactory factory);
+
+  /// @brief Removes a previously registered custom icon factory.
+  /// @param icon_id Logical icon identifier to remove.
+  /// @return `true` if a custom factory existed and was removed.
+  bool UnregisterIcon(std::string_view icon_id);
+
+  /// @brief Resolves a vector icon for `icon_id`, checking custom icons before built-in IDE icons.
+  /// @param icon_id Logical icon identifier.
+  /// @param size_dp Desired logical icon size in dp.
+  /// @return Resolved `VectorAsset`, or `std::nullopt` when unknown.
+  std::optional<VectorAsset> ResolveIcon(std::string_view icon_id, float size_dp = 15.0F) const;
+
   // -- High-Level Workspace, Document & Editor Actions ---------------------
 
   /// @brief Opens a folder as an L1 workspace in one authoritative coordinated flow.
@@ -254,6 +350,10 @@ public:
   /// @param initial_category Optional category name to focus when opening.
   void OpenSettingsTab(std::string_view initial_category = {});
 
+  /// @brief Opens or activates the detail & inline settings editor tab for an installed plugin (`extension://<plugin_id>`).
+  /// @param plugin_id Stable plugin identifier (for example `"org.huxerui.ide.android-gradle"`).
+  void OpenExtensionTab(std::string_view plugin_id);
+
   /// @brief Opens an array of picked or drag-and-dropped platform `FileReference`s.
   ///
   /// Regular files open as editor tabs; directories open as the active L1 workspace via
@@ -288,7 +388,7 @@ public:
   /// @return Lazy `Task` completing once activation routing finishes.
   Task<void> HandleActivationAsync(const ApplicationActivation& activation);
 
-  /// @brief Parses and routes an IDE deep-link URI such as `nib://open?file=/path/a.cpp&line=42&col=1`.
+  /// @brief Parses and routes an IDE deep-link URI such as `myide://open?file=/path/a.cpp&line=42&col=1`.
   /// @param uri Incoming parsed `Uri` matching `IdeOptions::url_scheme`.
   /// @return Lazy `Task` resolving to `true` if the URI was recognized and handled.
   Task<bool> HandleDeepLinkAsync(const Uri& uri);
@@ -315,6 +415,10 @@ public:
   /// @param scope Active UI-thread `TaskScope` bound to the application lifecycle.
   void BindApplicationTaskScope(TaskScope scope);
 
+  /// @brief Cleanly shuts down active plugins and background workers before retiring the application `TaskScope`.
+  /// @return Lazy `Task` completing once plugin teardown finishes.
+  Task<void> ShutdownAsync();
+
 private:
   friend struct detail::RuntimeInternal;
   struct Impl;
@@ -327,8 +431,8 @@ private:
 /// @brief Creates a HuxerUI `ApplicationHook` that installs and initializes `IdeRuntime`.
 ///
 /// Registers `IdeRuntime` as a frozen application service (`UseService<IdeRuntime>()`), initializes
-/// persistent storage, wires cold-start and single-instance file/URL activations, and saves session
-/// state on shutdown.
+/// persistent storage, wires cold-start and single-instance file/URL activations, and exposes
+/// `SaveSessionAsync()` / `RestoreSessionAsync()` for workspace session persistence.
 ///
 /// @param options IDE branding, URL scheme, default theme, large-file policy, and custom module callbacks.
 /// @return `ApplicationHook` ready for `AppOptions::application_hooks`.
@@ -338,14 +442,14 @@ private:
 ///     App,
 ///     AppOptions{
 ///         .window = {
-///             .title = "Nib",
+///             .title = "MyIDE",
 ///             .initial_size = {1280.0F, 800.0F},
 ///             .chrome_mode = WindowChromeMode::Custom,
 ///             .content_mode = WindowContentMode::EdgeToEdge,
 ///             .title_bar_height = 36.0F,
 ///         },
 ///         .single_instance = true,
-///         .application_hooks = {huxerui::ide::Install({.app_name = "Nib", .url_scheme = "nib"})},
+///         .application_hooks = {huxerui::ide::Install({.app_name = "MyIDE", .url_scheme = "myide"})},
 ///         .window_hooks = {huxerui::ide::InstallWindow()},
 ///     },
 /// };

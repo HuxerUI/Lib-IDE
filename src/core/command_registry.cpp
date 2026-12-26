@@ -1,5 +1,7 @@
 #include <huxerui/ide/command.h>
 
+#include "core/runtime_internal.h"
+
 #include <algorithm>
 #include <cctype>
 #include <mutex>
@@ -244,6 +246,11 @@ struct CommandRegistry::Impl final {
   mutable std::mutex mutex;
   std::vector<Entry> commands;
   CommandContext context;
+  detail::ReactiveCell<std::uint64_t> revision{1};
+
+  void BumpRevision() {
+    revision.Set(revision.Get() + 1);
+  }
 };
 
 CommandRegistry::CommandRegistry() : impl_(std::make_shared<Impl>()) {}
@@ -294,22 +301,36 @@ void CommandRegistry::RegisterCommand(CommandDescriptor descriptor, CommandHandl
   if (descriptor.shortcut_label.empty() && descriptor.default_shortcut) {
     descriptor.shortcut_label = FormatShortcut(*descriptor.default_shortcut);
   }
-  std::lock_guard lock(impl_->mutex);
-  for (auto& entry : impl_->commands) {
-    if (entry.descriptor.id == descriptor.id) {
-      entry.descriptor = std::move(descriptor);
-      entry.handler = std::move(handler);
-      return;
+  {
+    std::lock_guard lock(impl_->mutex);
+    bool updated = false;
+    for (auto& entry : impl_->commands) {
+      if (entry.descriptor.id == descriptor.id) {
+        entry.descriptor = std::move(descriptor);
+        entry.handler = std::move(handler);
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      impl_->commands.push_back({std::move(descriptor), std::move(handler)});
     }
   }
-  impl_->commands.push_back({std::move(descriptor), std::move(handler)});
+  impl_->BumpRevision();
 }
 
 bool CommandRegistry::UnregisterCommand(std::string_view command_id) {
-  std::lock_guard lock(impl_->mutex);
-  const auto before = impl_->commands.size();
-  std::erase_if(impl_->commands, [&](const Impl::Entry& e) { return e.descriptor.id == command_id; });
-  return impl_->commands.size() != before;
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const auto before = impl_->commands.size();
+    std::erase_if(impl_->commands, [&](const Impl::Entry& e) { return e.descriptor.id == command_id; });
+    removed = impl_->commands.size() != before;
+  }
+  if (removed) {
+    impl_->BumpRevision();
+  }
+  return removed;
 }
 
 std::optional<CommandDescriptor> CommandRegistry::Find(std::string_view command_id) const {
@@ -385,13 +406,27 @@ bool CommandRegistry::DispatchShortcut(Key key, KeyModifiers modifiers) const {
 }
 
 void CommandRegistry::SetContext(std::string key, ContextValue value) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->context.Set(std::move(key), std::move(value));
+  bool changed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const auto existing = impl_->context.Get(key);
+    if (!existing || *existing != value) {
+      impl_->context.Set(std::move(key), std::move(value));
+      changed = true;
+    }
+  }
+  if (changed) {
+    impl_->BumpRevision();
+  }
 }
 
 CommandContext CommandRegistry::ContextSnapshot() const {
   std::lock_guard lock(impl_->mutex);
   return impl_->context;
+}
+
+State<std::uint64_t> CommandRegistry::ObservableRevision() const {
+  return impl_->revision.Observable();
 }
 
 void CommandRegistry::BindShortcutsToWindow(const WindowHandle& window) const {

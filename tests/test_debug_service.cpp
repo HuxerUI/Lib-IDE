@@ -452,7 +452,7 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
             .application_hooks = {
                 Install({
                     .app_name = "TestIDE",
-                    .enable_builtin_panels = false,
+                    .builtin_features = IdeBuiltinFeatures::None(),
                     .storage_directory_override = File(storage_dir.string()),
                     .modules = {[&](IdeRuntime& rt) { runtime = rt.shared_from_this(); }},
                 }),
@@ -521,7 +521,7 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
             .application_hooks = {
                 Install({
                     .app_name = "TestIDE",
-                    .enable_builtin_panels = false,
+                    .builtin_features = IdeBuiltinFeatures::None(),
                     .storage_directory_override = File(storage_dir.string()),
                     .modules = {[&](IdeRuntime& rt) { runtime = rt.shared_from_this(); }},
                 }),
@@ -598,7 +598,7 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
           .application_hooks = {
               Install({
                   .app_name = "TestIDE",
-                  .enable_builtin_panels = true,
+                  .builtin_features = IdeBuiltinFeatures::All(),
                   .storage_directory_override = File(storage_dir.string()),
                   .modules = {[&](IdeRuntime& rt) {
                     runtime = rt.shared_from_this();

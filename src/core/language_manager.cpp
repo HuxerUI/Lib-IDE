@@ -377,7 +377,11 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
     }
     for (const auto& lsp : lsps) {
       if (lsp) {
-        scope->Launch([lsp]() -> Task<void> { co_await lsp->ShutdownAsync(); });
+        try {
+          scope->Launch([lsp]() -> Task<void> { co_await lsp->ShutdownAsync(); });
+        } catch (const std::logic_error&) {
+          // Application TaskScope is already closed during shutdown.
+        }
       }
     }
 #else
@@ -775,34 +779,45 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
         }
         if (ok) {
           const std::uint64_t token = ++entry.session_token;
-          sub.OnClosed([weak_impl, provider_id, token](std::optional<std::string> reason) {
-            if (!reason.has_value()) {
-              return;
-            }
-            auto alive = weak_impl.lock();
-            if (!alive) {
-              return;
-            }
-            bool updated = false;
-            {
-              std::lock_guard lock(alive->mutex);
-              if (const auto it = alive->providers.find(provider_id); it != alive->providers.end()) {
-                auto& e = *it->second;
-                if (e.session_token == token) {
-                  e.active = false;
-                  e.indexing = false;
-                  e.progress_message.clear();
-                  e.synced_uris.clear();
-                  e.pull_result_ids.clear();
-                  e.last_error = *reason;
-                  updated = true;
+          if (sub.IsOpen()) {
+#if defined(HUXERUI_IDE_HAS_PLUGINKIT)
+            sub.OnClosed([weak_impl, provider_id, token](std::optional<huxerui::pluginkit::Error> error) {
+              if (!error.has_value()) {
+                return;
+              }
+              const std::string reason = error->what();
+#else
+            sub.OnClosed([weak_impl, provider_id, token](std::optional<std::string> reason_opt) {
+              if (!reason_opt.has_value()) {
+                return;
+              }
+              const std::string& reason = *reason_opt;
+#endif
+              auto alive = weak_impl.lock();
+              if (!alive) {
+                return;
+              }
+              bool updated = false;
+              {
+                std::lock_guard lock(alive->mutex);
+                if (const auto it = alive->providers.find(provider_id); it != alive->providers.end()) {
+                  auto& e = *it->second;
+                  if (e.session_token == token) {
+                    e.active = false;
+                    e.indexing = false;
+                    e.progress_message.clear();
+                    e.synced_uris.clear();
+                    e.pull_result_ids.clear();
+                    e.last_error = reason;
+                    updated = true;
+                  }
                 }
               }
-            }
-            if (updated) {
-              alive->PublishSnapshot();
-            }
-          });
+              if (updated) {
+                alive->PublishSnapshot();
+              }
+            });
+          }
           old_sub = std::move(entry.event_subscription);
           entry.event_subscription = std::move(sub);
           entry.active = true;
@@ -1335,11 +1350,11 @@ void LanguageManager::RefreshAvailability() {
   }
 }
 
-std::function<void()> LanguageManager::SubscribePrimaryOverrideChanged(
+IdeSubscription LanguageManager::SubscribePrimaryOverrideChanged(
     std::function<void(std::string_view language_id, std::string_view override_value)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -1348,12 +1363,12 @@ std::function<void()> LanguageManager::SubscribePrimaryOverrideChanged(
     impl_->override_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<Impl> weak = impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->override_listeners.erase(id);
     }
-  };
+  });
 }
 
 void LanguageManager::RegisterProvider(
@@ -2108,12 +2123,12 @@ bool detail::LanguageInternal::HasActivePrimaryForUri(const LanguageManager& man
   return !manager.impl_->ResolvePrimaryIdLocked(doc->language_id).empty();
 }
 
-std::function<void()> detail::LanguageInternal::SubscribeDecorationsRefresh(
+IdeSubscription detail::LanguageInternal::SubscribeDecorationsRefresh(
     LanguageManager& manager,
     std::function<void(detail::LanguageDecorationRefreshKind)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -2122,12 +2137,12 @@ std::function<void()> detail::LanguageInternal::SubscribeDecorationsRefresh(
     manager.impl_->deco_refresh_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<LanguageManager::Impl> weak = manager.impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->deco_refresh_listeners.erase(id);
     }
-  };
+  });
 }
 
 Task<std::vector<sdk::DocumentHighlight>> LanguageManager::DocumentHighlightsAsync(
@@ -2315,11 +2330,11 @@ State<std::uint64_t> LanguageManager::ObservableDiagnosticsRevision() const {
   return impl_->diagnostics_rev_cell.Observable();
 }
 
-std::function<void()> LanguageManager::SubscribeDiagnosticsChanged(
+IdeSubscription LanguageManager::SubscribeDiagnosticsChanged(
     std::function<void(std::string_view uri)> listener
 ) {
   if (!listener) {
-    return [] {};
+    return {};
   }
   std::uint64_t id = 0;
   {
@@ -2328,12 +2343,12 @@ std::function<void()> LanguageManager::SubscribeDiagnosticsChanged(
     impl_->diag_listeners.emplace(id, std::move(listener));
   }
   std::weak_ptr<Impl> weak = impl_;
-  return [weak, id] {
+  return IdeSubscription([weak, id] {
     if (auto self = weak.lock()) {
       std::lock_guard lock(self->mutex);
       self->diag_listeners.erase(id);
     }
-  };
+  });
 }
 
 } // namespace huxerui::ide

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "org.huxerui.ide.android-gradle",
+  "version": "0.1.0",
+  "target": "@package_target@",
+  "execution_modes": ["worker_process", "in_process"],
+  "cpp_abi": "@cpp_abi@",
+  "extensions": [
+    {
+      "point": "huxerui.ide.project-systems",
+      "metadata": {
+        "plugin_name": "Android Gradle",
+        "system_id": "android-gradle",
+        "display_name": "Android Gradle",
+        "description": "Gradle project discovery, variant sync, streaming builds with clickable diagnostics, ADB device monitoring, and APK install/launch.",
+        "icon_id": "smartphone",
+        "priority": 80,
+        "manifest_patterns": [
+          "settings.gradle",
+          "settings.gradle.kts",
+          "build.gradle",
+          "build.gradle.kts",
+          "gradle.properties",
+          "local.properties",
+          "gradle/libs.versions.toml",
+          "**/build.gradle",
+          "**/build.gradle.kts",
+          "**/AndroidManifest.xml"
+        ]
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "android_sdk_path",
+      "type": "string",
+      "title": "Android SDK Path",
+      "description": "Optional override for ANDROID_HOME / ANDROID_SDK_ROOT (auto-detected from environment or local.properties when empty).",
+      "default": ""
+    },
+    {
+      "key": "java_home",
+      "type": "string",
+      "title": "JAVA_HOME",
+      "description": "Optional JDK home directory used when invoking Gradle.",
+      "default": ""
+    },
+    {
+      "key": "gradle_args",
+      "type": "string",
+      "title": "Extra Gradle Arguments",
+      "description": "Space-separated flags appended to Gradle invocations (for example --stacktrace or --offline).",
+      "default": ""
+    },
+    {
+      "key": "auto_poll_adb",
+      "type": "boolean",
+      "title": "Monitor ADB Devices",
+      "description": "Periodically poll connected Android devices and emulators via adb while an Android project is open.",
+      "default": true
+    }
+  ]
+}
