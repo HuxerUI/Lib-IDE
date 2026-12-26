@@ -67,7 +67,7 @@ IdePluginRuntimeState ToIdeState(pk::PluginRuntimeState state) noexcept {
   return IdePluginRuntimeState::Inactive;
 }
 
-std::string ResolveSettingText(const pk::SettingText& text) {
+std::string ResolveManifestText(const pk::ManifestText& text) {
   if (const auto* literal = std::get_if<std::string>(&text)) {
     return *literal;
   }
@@ -154,6 +154,12 @@ struct PluginDisplayMeta final {
 
 PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
   PluginDisplayMeta out;
+  if (pkg.name) {
+    out.display_name = ResolveManifestText(*pkg.name);
+  }
+  if (pkg.description) {
+    out.description = ResolveManifestText(*pkg.description);
+  }
   for (const auto& ext : pkg.extensions) {
     const Json meta = ParseMetadataObject(ext.metadata_json);
     if (out.display_name.empty()) {
@@ -715,11 +721,20 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess;
   std::optional<TaskScope> task_scope;
 
+  struct CachedDisplayInfo final {
+    std::string digest;
+    std::string locale_tag;
+    float display_scale = 1.0F;
+    pk::PackageDisplayInfo display;
+  };
+
   mutable std::mutex mutex;
   std::shared_ptr<pk::PluginManager> manager;
   pk::PluginEventSubscription event_sub;
+  SettingsRegistry::Subscription lang_sub;
   std::shared_ptr<sdk::WorkbenchBridge> workbench_bridge;
   std::map<std::string, MountedPluginResources, std::less<>> mounted;
+  std::map<std::string, CachedDisplayInfo, std::less<>> display_cache;
   std::atomic<bool> hydrating_settings{false};
   bool worker_available = false;
   bool started = false;
@@ -729,6 +744,93 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   std::uint64_t revision = 0;
 
   detail::ReactiveCell<PluginManagerSnapshot> snapshot_cell;
+
+  ResourceConfiguration ResolveActiveResourceConfig() const {
+    ResourceConfiguration cfg;
+    try {
+      if (const auto res = UseService<Resources>()) {
+        cfg = res->Configuration();
+      }
+    } catch (...) {
+    }
+    if (auto settings = services.settings.lock()) {
+      const std::string lang = settings->GetString("appearance.language", "auto");
+      if (!lang.empty() && lang != "auto") {
+        try {
+          cfg.locale = Locale::FromLanguageTag(lang);
+        } catch (...) {
+        }
+      }
+    }
+    if (!(cfg.display_scale > 0.0F)) {
+      cfg.display_scale = 1.0F;
+    }
+    return cfg;
+  }
+
+  std::optional<pk::PackageDisplayInfo> LookupCachedDisplay(const std::string& plugin_id,
+                                                            const std::string& digest) const {
+    std::lock_guard lock(mutex);
+    if (const auto it = display_cache.find(plugin_id); it != display_cache.end() && it->second.digest == digest) {
+      return it->second.display;
+    }
+    return std::nullopt;
+  }
+
+  Task<void> RefreshDisplayInfosAsync(const std::shared_ptr<pk::PluginManager>& mgr, bool force = false) {
+    if (!mgr) {
+      co_return;
+    }
+    const ResourceConfiguration cfg = ResolveActiveResourceConfig();
+    const std::string locale_tag(cfg.locale.LanguageTag());
+
+    std::vector<pk::PluginInfo> listed;
+    try {
+      listed = mgr->ListPlugins();
+    } catch (...) {
+      co_return;
+    }
+
+    std::set<std::string> alive_ids;
+    for (const auto& info : listed) {
+      alive_ids.insert(info.package.id);
+      bool up_to_date = false;
+      if (!force) {
+        std::lock_guard lock(mutex);
+        if (const auto it = display_cache.find(info.package.id);
+            it != display_cache.end() && it->second.digest == info.package.digest &&
+            it->second.locale_tag == locale_tag && it->second.display_scale == cfg.display_scale) {
+          up_to_date = true;
+        }
+      }
+      if (up_to_date) {
+        continue;
+      }
+      try {
+        auto display = co_await mgr->GetPackageDisplayInfo(info.package.id, cfg);
+        std::lock_guard lock(mutex);
+        display_cache[info.package.id] = CachedDisplayInfo{
+            .digest = info.package.digest,
+            .locale_tag = locale_tag,
+            .display_scale = cfg.display_scale,
+            .display = std::move(display),
+        };
+      } catch (...) {
+      }
+    }
+
+    {
+      std::lock_guard lock(mutex);
+      for (auto it = display_cache.begin(); it != display_cache.end();) {
+        if (!alive_ids.contains(it->first)) {
+          it = display_cache.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    PublishSnapshot();
+  }
 
   void SetBusy(bool value, std::string msg = {}) {
     {
@@ -769,6 +871,18 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           rec.display_name = std::move(meta.display_name);
           rec.description = std::move(meta.description);
           rec.icon_id = std::move(meta.icon_id);
+          if (auto display = LookupCachedDisplay(info.package.id, info.package.digest)) {
+            if (!display->name.empty() &&
+                (info.package.name.has_value() || rec.display_name == info.package.id)) {
+              rec.display_name = std::move(display->name);
+            }
+            if (display->description && !display->description->empty()) {
+              rec.description = std::move(*display->description);
+            }
+            if (display->icon) {
+              rec.icon = std::move(display->icon);
+            }
+          }
           rec.bundled = (info.origin == pk::PluginOrigin::Bundled);
           rec.enabled = info.enabled;
           rec.mode = ToIdeMode(info.mode);
@@ -873,7 +987,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
 
     pk::SettingsSnapshot snap;
     try {
-      snap = mgr->GetSettings(info.package.id);
+      snap = mgr->GetSettings(info.package.id, ResolveActiveResourceConfig().locale);
     } catch (...) {
       return;
     }
@@ -889,12 +1003,12 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       desc.id = full_id;
       desc.category = "Extensions";
       desc.subcategory = display_name;
-      desc.title = ResolveSettingText(def.title);
+      desc.title = ResolveManifestText(def.title);
       if (desc.title.empty()) {
         desc.title = def.key;
       }
       if (def.description) {
-        desc.description = ResolveSettingText(*def.description);
+        desc.description = ResolveManifestText(*def.description);
       }
       desc.keywords = {plugin_id, display_name, def.key};
       desc.plugin_id = plugin_id;
@@ -919,7 +1033,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
         case pk::SettingType::Enumeration:
           desc.kind = SettingKind::Enum;
           for (const auto& opt : def.options) {
-            std::string label = ResolveSettingText(opt.title);
+            std::string label = ResolveManifestText(opt.title);
             if (label.empty()) {
               label = opt.value;
             }
@@ -998,7 +1112,12 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
     UnmountPlugin(plugin_id, true);
 
     auto meta = ExtractPluginDisplayMeta(info.package);
-    const std::string display_name = std::move(meta.display_name);
+    std::string display_name = std::move(meta.display_name);
+    if (auto display = LookupCachedDisplay(info.package.id, info.package.digest)) {
+      if (!display->name.empty() && (info.package.name.has_value() || display_name == info.package.id)) {
+        display_name = std::move(display->name);
+      }
+    }
     MountedPluginResources res;
 
     // Settings remain editable even while a plugin is disabled.
@@ -1283,17 +1402,21 @@ IdePluginManager::~IdePluginManager() {
   }
   std::shared_ptr<pk::PluginManager> mgr;
   pk::PluginEventSubscription ev_sub;
+  SettingsRegistry::Subscription lang_sub;
   {
     std::lock_guard lock(impl_->mutex);
     impl_->shutting_down = true;
     impl_->started = false;
     ev_sub = std::move(impl_->event_sub);
+    lang_sub = std::move(impl_->lang_sub);
+    impl_->display_cache.clear();
     mgr = std::move(impl_->manager);
   }
-  // Drop event subscription before tearing down contributions or workers so no callback
+  // Drop subscriptions before tearing down contributions or workers so no callback
   // can re-enter PublishSnapshot() or lock impl_->mutex while PluginManager shuts down.
   try {
     ev_sub = {};
+    lang_sub = {};
   } catch (...) {
   }
   try {
@@ -1392,6 +1515,57 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
       impl_->status_message.clear();
     }
 
+    if (auto settings = impl_->services.settings.lock()) {
+      auto lsub = settings->Subscribe(
+          "appearance.language",
+          [weak_impl](const std::string&, const SettingValue&) {
+            auto self = weak_impl.lock();
+            if (!self) {
+              return;
+            }
+            std::optional<TaskScope> scope_local;
+            std::shared_ptr<pk::PluginManager> mgr_local;
+            {
+              std::lock_guard lock(self->mutex);
+              if (self->shutting_down) {
+                return;
+              }
+              scope_local = self->task_scope;
+              mgr_local = self->manager;
+            }
+            if (!scope_local || !mgr_local) {
+              return;
+            }
+            scope_local->Launch([self, mgr_local]() -> Task<void> {
+              co_await self->RefreshDisplayInfosAsync(mgr_local, true);
+              // Re-register localized setting titles/descriptions for every installed plugin.
+              try {
+                for (const auto& info : mgr_local->ListPlugins()) {
+                  std::string localized_name = ExtractPluginDisplayMeta(info.package).display_name;
+                  if (auto display = self->LookupCachedDisplay(info.package.id, info.package.digest)) {
+                    if (!display->name.empty() &&
+                        (info.package.name.has_value() || localized_name == info.package.id)) {
+                      localized_name = std::move(display->name);
+                    }
+                  }
+                  MountedPluginResources updated_settings;
+                  self->MountPluginSettings(mgr_local, info, localized_name, updated_settings);
+                  std::lock_guard lock(self->mutex);
+                  if (const auto it = self->mounted.find(info.package.id); it != self->mounted.end()) {
+                    it->second.setting_types = std::move(updated_settings.setting_types);
+                    it->second.setting_defaults = std::move(updated_settings.setting_defaults);
+                    it->second.setting_subscriptions = std::move(updated_settings.setting_subscriptions);
+                  }
+                }
+              } catch (...) {
+              }
+            });
+          }
+      );
+      std::lock_guard lock(impl_->mutex);
+      impl_->lang_sub = std::move(lsub);
+    }
+
     // Synchronize host-bundled packages first (before applying pending user upgrades or creating extensions),
     // matching Lib-PluginKit's documented startup sequence.
     co_await impl_->SyncBundledPluginsAsync(mgr);
@@ -1411,6 +1585,9 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
         wb->AppendOutput("Plugins", "ApplyPendingChanges warning: " + std::string(ex.what()), true);
       }
     }
+
+    // Resolve localized package display names, descriptions, and icons before mounting settings/contributions.
+    co_await impl_->RefreshDisplayInfosAsync(mgr, true);
 
     bool any_project_system = false;
     for (const auto& info : mgr->ListPlugins()) {
@@ -1444,6 +1621,8 @@ Task<void> IdePluginManager::ShutdownAsync() {
     impl_->shutting_down = true;
     impl_->started = false;
     impl_->event_sub = {};
+    impl_->lang_sub = {};
+    impl_->display_cache.clear();
     mgr = std::move(impl_->manager);
   }
 
@@ -1474,7 +1653,8 @@ Task<IoResult<IdePluginInspection>> IdePluginManager::InspectPackageAsync(std::s
   impl_->SetBusy(true, "Inspecting plugin package...");
   try {
     const File source_file(source_path);
-    const auto inspected = co_await mgr->InspectPackage(source_file);
+    const auto cfg = impl_->ResolveActiveResourceConfig();
+    const auto inspected = co_await mgr->InspectPackage(source_file, cfg);
 
     IdePluginInspection out;
     out.source_path = source_path;
@@ -1484,6 +1664,18 @@ Task<IoResult<IdePluginInspection>> IdePluginManager::InspectPackageAsync(std::s
     out.display_name = std::move(meta.display_name);
     out.description = std::move(meta.description);
     out.icon_id = std::move(meta.icon_id);
+    if (inspected.display) {
+      if (!inspected.display->name.empty() &&
+          (inspected.package.name.has_value() || out.display_name == inspected.package.id)) {
+        out.display_name = inspected.display->name;
+      }
+      if (inspected.display->description && !inspected.display->description->empty()) {
+        out.description = *inspected.display->description;
+      }
+      if (inspected.display->icon) {
+        out.icon = inspected.display->icon;
+      }
+    }
     out.target = inspected.target;
     out.digest = inspected.package.digest;
     if (inspected.approval) {
@@ -1604,6 +1796,7 @@ Task<IoResult<void>> IdePluginManager::InstallPackageAsync(
     options.mode = ToPkMode(mode);
 
     co_await mgr->InstallPackage(File(inspection.source_path), std::move(approval), std::move(options));
+    co_await impl_->RefreshDisplayInfosAsync(mgr);
 
     bool mounted_project_system = false;
     for (const auto& info : mgr->ListPlugins()) {
@@ -1654,6 +1847,7 @@ Task<IoResult<bool>> IdePluginManager::UpgradePackageAsync(const IdePluginInspec
 
     const auto status = co_await mgr->UpgradePackage(File(inspection.source_path), std::move(approval));
     const bool applied_live = (status == pk::UpgradeStatus::Applied);
+    co_await impl_->RefreshDisplayInfosAsync(mgr);
 
     bool mounted_project_system = false;
     for (const auto& info : mgr->ListPlugins()) {
@@ -1764,6 +1958,10 @@ Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string plugin_
   try {
     const auto policy = delete_data ? pk::PluginDataPolicy::Delete : pk::PluginDataPolicy::Keep;
     (void)co_await mgr->UninstallPackage(plugin_id, digest, policy);
+    {
+      std::lock_guard lock(impl_->mutex);
+      impl_->display_cache.erase(plugin_id);
+    }
     impl_->SetBusy(false, "Uninstalled " + plugin_id);
     co_return IoResult<void>::Success();
   } catch (const pk::Error& ex) {

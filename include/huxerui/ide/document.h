@@ -286,6 +286,20 @@ public:
   /// @return `true` if a matching open document was rebound, `false` otherwise.
   bool NotifyFileRenamed(std::string_view old_uri, std::shared_ptr<VirtualFile> new_file);
 
+  /// @brief Reloads an open file-backed document from storage if its contents changed externally.
+  ///
+  /// When `force` is `false`, documents with unsaved edits (`DocumentModel::IsDirty()`), synthetic
+  /// views, untitled drafts, and large-file documents are left untouched and resolve to `false`.
+  /// When disk text differs from the open snapshot, updates `DocumentModel::text`, keeps the
+  /// document clean (`saved_version == version`), and publishes a full-document `DidChange` event
+  /// so mounted editors and language providers synchronize automatically.
+  ///
+  /// @param uri Canonical URI of the open document to check and reload.
+  /// @param force When `true`, overwrites unsaved in-memory edits with the current storage contents.
+  /// @return Lazy `Task` resolving to `true` if content changed and was reloaded, `false` if skipped
+  ///         or unchanged, or an `IoError` when reading storage fails.
+  Task<IoResult<bool>> ReloadFromDiskAsync(std::string uri, bool force = false);
+
   /// @brief Persists an open document asynchronously.
   ///
   /// Uses atomic temp-file replacement for local `file://` targets (preventing mmap `SIGBUS` on

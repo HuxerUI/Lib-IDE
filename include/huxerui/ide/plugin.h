@@ -24,6 +24,7 @@
 
 #include <huxerui/file.h>
 #include <huxerui/ide/types.h>
+#include <huxerui/resource.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
 
@@ -85,6 +86,8 @@ struct IdePluginInspection {
   std::string description;
   /// Logical IDE icon identifier extracted from manifest metadata (or derived from contributed extension points).
   std::string icon_id;
+  /// Optional packaged icon asset resolved from the plugin's `icon` manifest resource (`ImageAsset` or `VectorAsset`).
+  std::optional<ImageVariant> icon;
   /// Selected target ABI string (for example `"windows-x86_64-msvc"`).
   std::string target;
   /// SHA-256 digest of the selected ABI payload snapshot.
@@ -125,6 +128,8 @@ struct IdePluginRecord {
   std::string description;
   /// Logical IDE icon identifier derived from extension metadata (or contributed extension points).
   std::string icon_id;
+  /// Optional packaged icon asset resolved from the plugin's `icon` manifest resource (`ImageAsset` or `VectorAsset`).
+  std::optional<ImageVariant> icon;
   /// `true` when this extension is shipped in the host's bundled plugins directory (cannot be uninstalled;
   /// automatically updated alongside the host while preserving user enable/disable and settings).
   bool bundled = false;

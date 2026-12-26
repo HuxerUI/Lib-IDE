@@ -81,6 +81,8 @@ if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
     hpk_add_plugin(ide_test_bundled_mock
             SDK_TARGET huxerui_ide
             MANIFEST "${_mock_plugin_dir}/plugin.json.in"
+            RESOURCE_ROOT "${_mock_plugin_dir}/resources"
+            RESOURCE_NAMESPACE mock_bundled_res
     )
     if (MSVC)
         target_compile_options(ide_test_bundled_mock PRIVATE /W4 /permissive- /bigobj)

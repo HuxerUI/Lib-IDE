@@ -117,20 +117,11 @@ ce::Document CreateEditorDocumentSync(const std::shared_ptr<DocumentModel>& doc)
   if (!doc->text.empty() && !detail::IsValidUtf8(doc->text)) {
     return ce::Document(detail::SanitizeUtf8Lossy(doc->text));
   }
-  if (doc->file) {
-    if (const auto local = doc->file->TryLocalFile()) {
-      try {
-        return ce::Document::FromFile(*local);
-      } catch (...) {
-        // Fall back to in-memory UTF-8 buffer when direct file mapping fails.
-      }
-    } else if (const auto ref = doc->file->TryFileReference()) {
-      auto mapped = ce::Document::FromFileReference(*ref);
-      if (mapped.Succeeded()) {
-        return std::move(mapped).Value();
-      }
-    }
-  }
+  // Normal-sized documents already have their UTF-8 payload loaded into `doc->text` by
+  // `DocumentManager::OpenFileAsync()`. Construct the editor buffer in memory rather than
+  // calling `ce::Document::FromFile()` so open tabs do not retain OS read-only mmap locks
+  // on Windows (which block atomic saves, `mcpp add/remove`, `git`, and external formatters).
+  // Large files (`doc->is_large_file`) continue to use zero-copy mmap in `LoadLargeDocumentOnWorker()`.
   return ce::Document(doc->text);
 }
 
@@ -1000,6 +991,21 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
     if (evt.kind == DocumentEventKind::DidOpen || evt.kind == DocumentEventKind::DidActivate) {
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
+    } else if (evt.kind == DocumentEventKind::DidChange && evt.origin_view_id.empty() &&
+               evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+      // Keep cached CodeEditor documents synchronized for inactive tabs when a file reloads from disk.
+      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      const std::string& raw = evt.changes[0].text;
+      ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
+                                  ? ce::Document(detail::SanitizeUtf8Lossy(raw))
+                                  : ce::Document(raw);
+      std::lock_guard lock(impl->runtime_mutex);
+      if (const auto it = impl->editor_cache.find(canonical); it != impl->editor_cache.end() && it->second) {
+        it->second->document = std::move(reloaded);
+        it->second->loaded_from_disk = true;
+      }
+#endif
     } else if (evt.kind == DocumentEventKind::DidClose) {
       const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
       {
@@ -1220,15 +1226,57 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   };
   impl_->project_snapshot_subscription = impl_->projects->SubscribeSnapshotChanged(sync_project_tasks);
 
-  // Watch build manifests in open workspaces so external edits flag projects as needing Sync.
+  // Watch workspace files so external edits flag projects as needing Sync and auto-reload clean open editors.
   impl_->project_watch_subscription = impl_->workspace->SubscribeFileChanges(
       [weak_impl](const std::vector<WorkspaceFileChange>& changes) {
         auto impl = weak_impl.lock();
-        if (!impl || !impl->projects) {
+        if (!impl) {
           return;
         }
+        std::vector<std::string> reload_uris;
+        std::vector<std::string> dirty_names;
+        auto consider_open_doc = [&](const std::shared_ptr<DocumentModel>& doc) {
+          if (!doc || !doc->file || doc->is_synthetic || doc->is_untitled || doc->is_large_file) {
+            return;
+          }
+          if (doc->IsDirty()) {
+            if (std::find(dirty_names.begin(), dirty_names.end(), doc->display_name) == dirty_names.end()) {
+              dirty_names.push_back(doc->display_name);
+            }
+            return;
+          }
+          if (std::find(reload_uris.begin(), reload_uris.end(), doc->uri) == reload_uris.end()) {
+            reload_uris.push_back(doc->uri);
+          }
+        };
+
         for (const auto& ch : changes) {
-          impl->projects->HandleWorkspaceFileChange(ch.uri);
+          if (impl->projects) {
+            impl->projects->HandleWorkspaceFileChange(ch.uri);
+          }
+          if (!impl->documents) {
+            continue;
+          }
+          if (ch.kind == "rescan") {
+            for (const auto& doc : impl->documents->OpenDocuments()) {
+              consider_open_doc(doc);
+            }
+          } else if (ch.kind == "modified" || ch.kind == "created" || ch.kind == "renamed") {
+            consider_open_doc(impl->documents->Find(ch.uri));
+          }
+        }
+
+        if (!reload_uris.empty() && impl->app_task_scope && impl->documents) {
+          auto docs = impl->documents;
+          impl->app_task_scope->Launch([docs, uris = std::move(reload_uris)]() -> Task<void> {
+            for (const auto& uri : uris) {
+              (void)co_await docs->ReloadFromDiskAsync(uri, false);
+            }
+          });
+        }
+        if (!dirty_names.empty() && impl->workbench) {
+          impl->workbench->SetStatusMessage(
+              dirty_names.front() + " changed on disk (unsaved edits preserved)", false);
         }
       }
   );

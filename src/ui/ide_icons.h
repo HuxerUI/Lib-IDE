@@ -190,10 +190,10 @@ inline std::optional<VectorAsset> ResolveFileIcon(std::string_view filename, boo
     if (ext == "sh" || ext == "zsh" || ext == "bash" || ext == "cmake" || ext == "bat" || ext == "ps1") {
       return ResolveIdeIcon("file_terminal", size_dp);
     }
-    if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "c" || ext == "h" || ext == "hpp" || ext == "hh" ||
-        ext == "mm" || ext == "m" || ext == "rs" || ext == "go" || ext == "py" || ext == "ts" || ext == "tsx" ||
-        ext == "js" || ext == "jsx" || ext == "kt" || ext == "kts" || ext == "java" || ext == "swift" ||
-        ext == "html" || ext == "css" || ext == "sql" || ext == "dart") {
+    if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "cppm" || ext == "ixx" || ext == "mcpp" || ext == "c" ||
+        ext == "h" || ext == "hpp" || ext == "hh" || ext == "mm" || ext == "m" || ext == "rs" || ext == "go" ||
+        ext == "py" || ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" || ext == "kt" || ext == "kts" ||
+        ext == "java" || ext == "swift" || ext == "html" || ext == "css" || ext == "sql" || ext == "dart") {
       return ResolveIdeIcon("file_code", size_dp);
     }
     if (ext == "md" || ext == "markdown" || ext == "mdx" || ext == "txt" || ext == "rst") {

@@ -193,7 +193,7 @@ std::string DocumentManager::DetectLanguageId(std::string_view name_or_uri) {
   }
   const std::string ext = VfsRegistry::ExtractExtension(base);
   if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "hxx" || ext == "ipp" ||
-      ext == "cppm" || ext == "ixx") {
+      ext == "cppm" || ext == "ixx" || ext == "mcpp") {
     return "cpp";
   }
   if (ext == "c" || ext == "h") {
@@ -648,6 +648,58 @@ bool DocumentManager::NotifyFileRenamed(std::string_view old_uri, std::shared_pt
     });
   }
   return true;
+}
+
+Task<IoResult<bool>> DocumentManager::ReloadFromDiskAsync(std::string uri, bool force) {
+  auto model = Find(uri);
+  if (!model || !model->file || model->is_synthetic || model->is_untitled || model->is_large_file) {
+    co_return IoResult<bool>::Success(false);
+  }
+  if (!force && model->IsDirty()) {
+    co_return IoResult<bool>::Success(false);
+  }
+
+  const std::string expected_uri = model->uri;
+  const std::uint64_t version_before = model->version;
+  auto file = model->file;
+
+  auto read = co_await file->ReadTextAsync();
+  if (!read.Succeeded()) {
+    co_return IoResult<bool>::Failure(read.Error());
+  }
+
+  auto current = Find(expected_uri);
+  if (!current || current != model) {
+    co_return IoResult<bool>::Success(false);
+  }
+  if (!force && (current->IsDirty() || current->version != version_before)) {
+    co_return IoResult<bool>::Success(false);
+  }
+
+  std::string disk_text = std::move(read).Value();
+  if (disk_text == current->text) {
+    co_return IoResult<bool>::Success(false);
+  }
+
+  current->line_ending =
+      DetectLineEnding(std::string_view(disk_text).substr(0, std::min<std::size_t>(disk_text.size(), 64 * 1024)));
+  current->byte_size = static_cast<std::uint64_t>(disk_text.size());
+  current->text = std::move(disk_text);
+  ++current->version;
+  current->saved_version = current->version;
+  impl_->SyncObservables();
+
+  impl_->bus.Publish(DocumentEvent{
+      .kind = DocumentEventKind::DidChange,
+      .uri = current->uri,
+      .version = current->version,
+      .language_id = current->language_id,
+      .changes = {DocumentChange{.range = std::nullopt, .text = current->text}},
+      .is_large_file = current->is_large_file,
+      .is_synthetic = current->is_synthetic,
+      .origin_view_id = {},
+  });
+  co_return IoResult<bool>::Success(true);
 }
 
 Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<std::string> text_override) {

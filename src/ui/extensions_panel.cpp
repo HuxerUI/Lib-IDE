@@ -129,7 +129,8 @@ enum class ExtButtonTone {
   Danger,
 };
 
-View BuildPluginIconTile(std::string_view icon_id,
+View BuildPluginIconTile(const std::optional<ImageVariant>& custom_icon,
+                         std::string_view icon_id,
                          float tile_size,
                          float icon_size,
                          float corner_radius,
@@ -141,35 +142,72 @@ View BuildPluginIconTile(std::string_view icon_id,
                          const IdePalette& pal) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const bool faulted = enabled && (state == IdePluginRuntimeState::Faulted);
-  auto icon = ResolveIdeIcon(icon_id.empty() ? std::string_view("extensions") : icon_id, icon_size);
-  if (!icon) {
-    icon = ResolveIdeIcon("extensions", icon_size);
+
+  View tile;
+  if (custom_icon) {
+    const float art_size = std::max(icon_size + 4.0F, tile_size - 6.0F);
+    Color bg = pal.elevated_bg;
+    Color border = pal.hairline;
+    if (!enabled) {
+      bg = pal.hover_bg;
+    } else if (faulted) {
+      bg = WithAlpha(pal.git_deleted, dark ? 0.14F : 0.08F);
+      border = WithAlpha(pal.git_deleted, dark ? 0.34F : 0.24F);
+    }
+
+    View artwork = Image(*custom_icon)
+                       .Fit(ImageFit::Contain)
+                       .With(Frame{.width = art_size, .height = art_size});
+    if (!enabled) {
+      artwork = Stack {
+        std::move(artwork),
+        Column {}.With(
+            Frame{.width = art_size, .height = art_size},
+            Background{WithAlpha(bg, 0.52F)}
+        ),
+      }.With(Frame{.width = art_size, .height = art_size});
+    }
+
+    tile = Row { std::move(artwork) }.With(
+        Frame{.width = tile_size, .height = tile_size},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{bg},
+        Border(border, 1.0F),
+        CornerRadius(corner_radius),
+        ClipChildren()
+    );
+  } else {
+    auto icon = ResolveIdeIcon(icon_id.empty() ? std::string_view("extensions") : icon_id, icon_size);
+    if (!icon) {
+      icon = ResolveIdeIcon("extensions", icon_size);
+    }
+
+    Color bg = WithAlpha(theme.colors.primary, dark ? 0.14F : 0.085F);
+    Color border = WithAlpha(theme.colors.primary, dark ? 0.24F : 0.15F);
+    Color fg = theme.colors.primary;
+    if (!enabled) {
+      bg = pal.hover_bg;
+      border = pal.hairline;
+      fg = WithAlpha(theme.colors.on_surface_variant, 0.55F);
+    } else if (faulted) {
+      bg = WithAlpha(pal.git_deleted, dark ? 0.16F : 0.09F);
+      border = WithAlpha(pal.git_deleted, dark ? 0.34F : 0.22F);
+      fg = pal.git_deleted;
+    }
+
+    View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size, .height = icon_size}))
+                      : View{};
+
+    tile = Row { std::move(glyph) }.With(
+        Frame{.width = tile_size, .height = tile_size},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{bg},
+        Border(border, 1.0F),
+        CornerRadius(corner_radius)
+    );
   }
-
-  Color bg = WithAlpha(theme.colors.primary, dark ? 0.14F : 0.085F);
-  Color border = WithAlpha(theme.colors.primary, dark ? 0.24F : 0.15F);
-  Color fg = theme.colors.primary;
-  if (!enabled) {
-    bg = pal.hover_bg;
-    border = pal.hairline;
-    fg = WithAlpha(theme.colors.on_surface_variant, 0.55F);
-  } else if (faulted) {
-    bg = WithAlpha(pal.git_deleted, dark ? 0.16F : 0.09F);
-    border = WithAlpha(pal.git_deleted, dark ? 0.34F : 0.22F);
-    fg = pal.git_deleted;
-  }
-
-  View glyph = icon ? View(Image(*icon).Tint(fg).With(Frame{.width = icon_size, .height = icon_size}))
-                    : View{};
-
-  View tile = Row { std::move(glyph) }.With(
-      Frame{.width = tile_size, .height = tile_size},
-      MainAlign(MainAxisAlignment::Center),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{bg},
-      Border(border, 1.0F),
-      CornerRadius(corner_radius)
-  );
 
   if (!show_status_dot) {
     return tile;
@@ -529,8 +567,8 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
   View modal_card = Column {
     // Modal header
     Row {
-      BuildPluginIconTile(inspection.icon_id, 40.0F, 20.0F, 9.0F, true, IdePluginRuntimeState::Active, false,
-                          pal.elevated_bg, theme, pal),
+      BuildPluginIconTile(inspection.icon, inspection.icon_id, 40.0F, 20.0F, 9.0F, true, IdePluginRuntimeState::Active,
+                          false, pal.elevated_bg, theme, pal),
       Column {
         Row {
           Text(is_upgrade
@@ -809,8 +847,8 @@ View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
   const std::string subtitle = !plugin.description.empty() ? plugin.description : plugin.id;
 
   return Row {
-    BuildPluginIconTile(plugin.icon_id, 30.0F, 15.5F, 7.0F, plugin.enabled, plugin.runtime_state, true, dot_ring,
-                        theme, pal)
+    BuildPluginIconTile(plugin.icon, plugin.icon_id, 30.0F, 15.5F, 7.0F, plugin.enabled, plugin.runtime_state, true,
+                        dot_ring, theme, pal)
         .With(Tooltip(status_tip)),
     Column {
       Row {
@@ -1225,8 +1263,8 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
 
   // Build Hero Header
   View hero = Row {
-    BuildPluginIconTile(plugin.icon_id, 48.0F, 24.0F, 11.0F, plugin.enabled, plugin.runtime_state, true, pal.editor_bg,
-                        theme, pal),
+    BuildPluginIconTile(plugin.icon, plugin.icon_id, 48.0F, 24.0F, 11.0F, plugin.enabled, plugin.runtime_state, true,
+                        pal.editor_bg, theme, pal),
     Column {
       Row {
         Text(plugin.display_name)

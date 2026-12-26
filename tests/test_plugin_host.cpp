@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -206,6 +207,74 @@ int main() {
   runtime->Workbench()->ShowPanel("ide.extensions", false);
   ui.PumpAndSettle();
 
+  // Regression: opening a normal-sized local file in the editor must not hold an OS write lock on Windows,
+  // and external edits on disk must reload clean open documents while preserving dirty unsaved edits.
+  {
+    const std::filesystem::path lock_dir = temp_root / "lock_check";
+    const std::filesystem::path open_manifest = lock_dir / "mcpp.toml";
+    WriteTextFile(open_manifest, "[package]\nname = \"lock-check\"\nversion = \"0.1.0\"\n");
+    const std::string open_uri = VfsRegistry::LocalPathToUri(open_manifest.string());
+    std::atomic<bool> open_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto dir_res = co_await runtime->OpenLocalDirectoryAsync(lock_dir.string());
+      EXPECT(dir_res.Succeeded());
+      auto res = co_await runtime->Documents()->OpenUriAsync(open_uri);
+      EXPECT(res.Succeeded());
+      open_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return open_done.load(); }));
+    ui.PumpAndSettle();
+
+    // 1) External truncate + write must succeed while the file is open and mounted in CodeEditor.
+    const std::string updated_v1 = "[package]\nname = \"lock-check\"\nversion = \"0.1.1\"\n";
+    {
+      std::ofstream ext_write(open_manifest, std::ios::binary | std::ios::trunc);
+      EXPECT(ext_write.is_open());
+      ext_write << updated_v1;
+      ext_write.flush();
+      EXPECT(ext_write.good());
+    }
+
+    // 2) Clean open document reloads cleanly (via workspace watcher or explicit ReloadFromDiskAsync)
+    //    and stays non-dirty.
+    std::atomic<bool> reload_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto r = co_await runtime->Documents()->ReloadFromDiskAsync(open_uri, false);
+      EXPECT(r.Succeeded());
+      reload_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return reload_done.load(); }));
+    ui.PumpAndSettle();
+    {
+      const auto doc = runtime->Documents()->Find(open_uri);
+      EXPECT(doc != nullptr);
+      if (doc) {
+        EXPECT(doc->text == updated_v1);
+        EXPECT(!doc->IsDirty());
+      }
+    }
+
+    // 3) Dirty open document must NOT be overwritten by external disk changes when force == false.
+    const std::string unsaved_draft = "[package]\nname = \"unsaved-draft\"\nversion = \"0.1.1\"\n";
+    EXPECT(runtime->Documents()->UpdateDocumentText(open_uri, unsaved_draft));
+    WriteTextFile(open_manifest, "[package]\nname = \"external-v2\"\nversion = \"0.1.2\"\n");
+    std::atomic<bool> dirty_check_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto r = co_await runtime->Documents()->ReloadFromDiskAsync(open_uri, false);
+      EXPECT(r.Succeeded() && !r.Value());
+      dirty_check_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return dirty_check_done.load(); }));
+    ui.PumpAndSettle();
+    {
+      const auto doc = runtime->Documents()->Find(open_uri);
+      EXPECT(doc != nullptr && doc->IsDirty() && doc->text == unsaved_draft);
+    }
+
+    (void)runtime->Documents()->Close(open_uri);
+    ui.PumpAndSettle();
+  }
+
 #if !defined(HUXERUI_IDE_HAS_PLUGINKIT)
   EXPECT(!IdePluginManager::IsSupported());
   EXPECT(!runtime->Plugins()->Snapshot().supported);
@@ -395,6 +464,68 @@ int main() {
     run_mode_scenario(PluginExecutionMode::InProcess, "InProcess");
   }
 
+  // Optional mounted ToolPanelProvider verification (e.g. `nib.mcpp` panel with Lifecycle + 4 tabs).
+  if (auto mcpp_pkg_dir = ReadEnvVar("HUXERUI_IDE_TEST_MCPP_PLUGIN_DIR")) {
+    std::cout << "Running ToolPanelProvider UI test with package: " << *mcpp_pkg_dir << "\n";
+    std::atomic<bool> installed_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto inspected = co_await runtime->Plugins()->InspectPackageAsync(*mcpp_pkg_dir);
+      EXPECT(inspected.Succeeded());
+      if (inspected.Succeeded()) {
+        EXPECT(inspected->plugin_id == "nib.mcpp");
+        EXPECT(inspected->icon.has_value());
+        auto inst = co_await runtime->Plugins()->InstallPackageAsync(inspected.Value(), PluginExecutionMode::InProcess);
+        EXPECT(inst.Succeeded());
+      }
+      installed_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return installed_done.load(); }, 1000));
+
+    runtime->Workbench()->ShowPanel("nib.mcpp.panel", false);
+    EXPECT(WaitForCondition(ui, [&] {
+      return ui.Find(testing::UiSelector::Key("mcpp-tab-0")).Exists() &&
+             ui.Find(testing::UiSelector::Key("mcpp-tab-1")).Exists() &&
+             ui.Find(testing::UiSelector::Key("mcpp-tab-2")).Exists();
+    }));
+
+    // Verify all 3 underline tabs sit on a single horizontal row without stacking or overflowing.
+    {
+      const auto t0 = ui.Find(testing::UiSelector::Key("mcpp-tab-0")).One().bounds;
+      const auto t1 = ui.Find(testing::UiSelector::Key("mcpp-tab-1")).One().bounds;
+      const auto t2 = ui.Find(testing::UiSelector::Key("mcpp-tab-2")).One().bounds;
+      EXPECT(std::abs(t0.y - t1.y) < 1.0F);
+      EXPECT(std::abs(t0.y - t2.y) < 1.0F);
+      EXPECT(t0.x < t1.x && t1.x < t2.x);
+      EXPECT(t0.width > 30.0F && t2.width > 30.0F);
+    }
+
+    // Wait for initial Lifecycle snapshot load to finish and switch across all 3 tabs.
+    EXPECT(WaitForCondition(ui, [&] {
+      return ui.Find(testing::UiSelector::Key("mcpp-tc-install-field")).Exists();
+    }, 600));
+
+    ui.Find(testing::UiSelector::Key("mcpp-tab-1")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return ui.Find(testing::UiSelector::Key("mcpp-pkg-search")).Exists();
+    }));
+
+    ui.Find(testing::UiSelector::Key("mcpp-tab-2")).Tap();
+    EXPECT(WaitForCondition(ui, [&] {
+      return ui.Find(testing::UiSelector::Key("mcpp-keep-days")).Exists();
+    }));
+
+    ui.Find(testing::UiSelector::Key("mcpp-tab-0")).Tap();
+    ui.PumpAndSettle();
+
+    std::atomic<bool> cleanup_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto uninst = co_await runtime->Plugins()->UninstallPackageAsync("nib.mcpp", true);
+      EXPECT(uninst.Succeeded());
+      cleanup_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return cleanup_done.load(); }, 600));
+  }
+
   // Always verify clean async shutdown before retiring UiTest TaskScope.
   std::atomic<bool> shutdown_done{false};
   app_scope->Launch([&]() -> Task<void> {
@@ -470,7 +601,31 @@ int main() {
         EXPECT(snap1.plugins[0].bundled);
         EXPECT(snap1.plugins[0].enabled);
         EXPECT(snap1.plugins[0].mode == exec_mode);
+        EXPECT(snap1.plugins[0].icon.has_value());
         initial_digest = snap1.plugins[0].digest;
+      }
+
+      // Verify live localization of manifest name, description, and settings via `appearance.language`.
+      EXPECT(rt1->Settings()->Set("appearance.language", std::string("en")));
+      EXPECT(WaitForCondition(ui1, [&] {
+        const auto s = rt1->Plugins()->Snapshot();
+        return !s.plugins.empty() && s.plugins[0].display_name == "Bundled Mock";
+      }));
+      {
+        const auto s_en = rt1->Plugins()->Snapshot();
+        EXPECT(s_en.plugins[0].description == "Synthetic bundled project system fixture for Lib-IDE plugin host tests.");
+        const auto label_en = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
+        EXPECT(label_en.has_value() && label_en->title == "Project Label");
+      }
+
+      EXPECT(rt1->Settings()->Set("appearance.language", std::string("zh-Hans")));
+      EXPECT(WaitForCondition(ui1, [&] {
+        const auto s = rt1->Plugins()->Snapshot();
+        return !s.plugins.empty() && s.plugins[0].display_name == "\xE5\x86\x85\xE7\xBD\xAE\xE6\xA8\xA1\xE6\x8B\x9F\xE6\x8F\x92\xE4\xBB\xB6";
+      }));
+      {
+        const auto label_zh = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
+        EXPECT(label_zh.has_value() && label_zh->title == "\xE5\xB7\xA5\xE7\xA8\x8B\xE6\xA0\x87\xE7\xAD\xBE");
       }
 
       // Verify Extensions panel + Built-in detail tab render cleanly without crash.

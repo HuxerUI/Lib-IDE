@@ -3099,11 +3099,35 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
     );
 
-    // Subscribe to DocumentEventBus to reflect external edits from other panes/providers.
+    // Subscribe to DocumentEventBus to reflect external edits from other panes/providers or disk reloads.
     state->bus_subscription = runtime->Documents()->EventBus().Subscribe(
-        [uri, state, controller](const DocumentEvent& evt) {
+        [uri, state, cached, controller](const DocumentEvent& evt) {
           if (evt.kind != DocumentEventKind::DidChange || evt.uri != uri || evt.origin_view_id == state->pane_id ||
               evt.changes.empty()) {
+            return;
+          }
+          // Full-document replacement (for example automatic reload from disk): swap the buffer cleanly
+          // while preserving/clamping the user's cursor position.
+          if (evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
+            const auto prev_cursor = controller.GetCursorPosition();
+            const std::string& raw = evt.changes[0].text;
+            ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
+                                        ? ce::Document(detail::SanitizeUtf8Lossy(raw))
+                                        : ce::Document(raw);
+            if (cached) {
+              cached->document = reloaded;
+              cached->loaded_from_disk = true;
+            }
+            state->applying_external_sync = true;
+            controller.LoadDocument(reloaded);
+            if (prev_cursor) {
+              const std::size_t lines = reloaded.GetLineCount();
+              const std::size_t target_line = lines > 0 ? std::min<std::size_t>(prev_cursor->line, lines - 1) : 0U;
+              const std::size_t max_col = lines > 0 ? reloaded.GetLineColumns(target_line) : 0U;
+              const std::size_t target_col = std::min<std::size_t>(prev_cursor->column, max_col);
+              (void)controller.GotoPosition(ce::TextPosition{target_line, target_col});
+            }
+            state->applying_external_sync = false;
             return;
           }
           std::vector<ce::TextEdit> edits;
@@ -3119,6 +3143,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                 },
                 ch.text,
             });
+          }
+          if (edits.empty()) {
+            return;
           }
           state->applying_external_sync = true;
           (void)controller.ApplyTextEdits(std::move(edits));
