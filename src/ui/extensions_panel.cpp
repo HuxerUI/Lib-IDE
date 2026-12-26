@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -84,25 +85,29 @@ std::string FormatExtensionContributionBadge(const IdePluginExtensionSummary& ex
   return label;
 }
 
-std::string RuntimeStateLabel(bool enabled,
+std::string RuntimeStateLabel(const IdeRuntime* runtime,
+                              bool enabled,
                               IdePluginRuntimeState state,
                               const std::optional<std::uint32_t>& pid) {
+  namespace s = ::huxerui_ide::strings;
   if (!enabled) {
-    return "Disabled";
+    return GetIdeString(runtime, s::common_disabled, "Disabled");
   }
   switch (state) {
-    case IdePluginRuntimeState::Active:
-      return pid ? ("Active · PID " + std::to_string(*pid)) : std::string("Active");
+    case IdePluginRuntimeState::Active: {
+      const std::string active = GetIdeString(runtime, s::ext_state_active, "Active");
+      return pid ? (active + " · PID " + std::to_string(*pid)) : active;
+    }
     case IdePluginRuntimeState::Activating:
-      return "Starting...";
+      return GetIdeString(runtime, s::ext_state_activating, "Activating");
     case IdePluginRuntimeState::Stopping:
-      return "Stopping...";
+      return GetIdeString(runtime, s::ext_state_stopping, "Stopping");
     case IdePluginRuntimeState::Faulted:
-      return "Faulted";
+      return GetIdeString(runtime, s::ext_state_faulted, "Faulted");
     case IdePluginRuntimeState::Inactive:
-      return "Idle";
+      return GetIdeString(runtime, s::ext_state_inactive, "Inactive");
   }
-  return "Idle";
+  return GetIdeString(runtime, s::ext_state_inactive, "Inactive");
 }
 
 Color RuntimeStateColor(bool enabled,
@@ -316,14 +321,15 @@ void PromptUninstallPlugin(const DialogHandle& dialog,
                            const std::shared_ptr<IdeRuntime>& runtime,
                            const TaskScope& tasks,
                            const IdePluginRecord& plugin) {
+  namespace s = ::huxerui_ide::strings;
   const std::string plugin_id = plugin.id;
   const std::string display_name = plugin.display_name;
-  const std::string version = plugin.version;
   dialog.Show(
-      "Uninstall \"" + display_name + "\"?",
-      "Remove " + plugin_id + " (v" + version + ") from this profile? Its active extensions will be unloaded immediately.",
-      "Uninstall",
-      "Cancel",
+      GetIdeString(runtime.get(), s::ext_remove_title, "Remove Extension?"),
+      GetIdeFormat(runtime.get(), StringVariant::Format(s::ext_remove_body_fmt, display_name),
+                   "Uninstall \"" + display_name + "\" and remove its installed package files?"),
+      GetIdeString(runtime.get(), s::common_remove, "Remove"),
+      GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
       [runtime, tasks, plugin_id, display_name] {
         tasks.Launch([runtime, plugin_id, display_name]() -> Task<void> {
           auto res = co_await runtime->Plugins()->UninstallPackageAsync(plugin_id, false);
@@ -345,6 +351,7 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
                                               const std::shared_ptr<Clipboard>& clipboard,
                                               const IdePluginRecord& plugin,
                                               bool busy) {
+  namespace s = ::huxerui_ide::strings;
   const std::string plugin_id = plugin.id;
   const std::string display_name = plugin.display_name;
   const bool next_enabled = !plugin.enabled;
@@ -352,20 +359,21 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
   std::vector<MenuEntry> entries;
   entries.push_back(MakeIdeMenuItem(
       "extensions",
-      "Open Details",
+      GetIdeString(runtime.get(), s::ext_open_details, "Open Details"),
       [runtime, plugin_id] { runtime->OpenExtensionTab(plugin_id); }
   ));
   if (plugin.setting_count > 0) {
     entries.push_back(MakeIdeMenuItem(
         "settings",
-        "Extension Settings",
+        GetIdeString(runtime.get(), s::common_settings, "Settings"),
         [runtime, plugin_id] { runtime->OpenExtensionTab(plugin_id); }
     ));
   }
   entries.push_back(MenuSection{});
   entries.push_back(MakeIdeMenuItem(
       plugin.enabled ? "pause" : "play",
-      plugin.enabled ? "Disable" : "Enable",
+      plugin.enabled ? GetIdeString(runtime.get(), s::ext_disable, "Disable")
+                     : GetIdeString(runtime.get(), s::ext_enable, "Enable"),
       [runtime, tasks, plugin_id, display_name, next_enabled] {
         tasks.Launch([runtime, plugin_id, display_name, next_enabled]() -> Task<void> {
           auto res = co_await runtime->Plugins()->SetPluginEnabledAsync(plugin_id, next_enabled);
@@ -383,7 +391,7 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
   ));
   entries.push_back(MakeIdeMenuItem(
       "refresh",
-      "Reload",
+      GetIdeString(runtime.get(), s::common_reload, "Reload"),
       [runtime, tasks, plugin_id, display_name] {
         tasks.Launch([runtime, plugin_id, display_name]() -> Task<void> {
           auto res = co_await runtime->Plugins()->ReloadPluginAsync(plugin_id);
@@ -399,7 +407,7 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
   entries.push_back(MenuSection{});
   entries.push_back(MakeIdeMenuItem(
       "copy",
-      "Copy Extension ID",
+      GetIdeString(runtime.get(), s::ext_copy_id, "Copy Extension ID"),
       [runtime, clipboard, plugin_id] {
         CopyTextWithFeedback(runtime, clipboard, plugin_id, "extension ID");
       }
@@ -407,7 +415,7 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
   entries.push_back(MenuSection{});
   entries.push_back(MakeIdeMenuItem(
       "trash",
-      "Uninstall...",
+      GetIdeString(runtime.get(), s::common_remove, "Remove"),
       [dialog, runtime, tasks, plugin] {
         PromptUninstallPlugin(dialog, runtime, tasks, plugin);
       },
@@ -543,6 +551,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
     }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
   };
 
+  namespace s = ::huxerui_ide::strings;
   View modal_card = Column {
     // Modal header
     Row {
@@ -550,7 +559,9 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
                           pal.elevated_bg, theme, pal),
       Column {
         Row {
-          Text(is_upgrade ? ("Upgrade " + inspection.display_name) : ("Install " + inspection.display_name))
+          Text(is_upgrade
+                   ? (UseIdeString(s::common_upgrade, "Upgrade") + " " + inspection.display_name)
+                   : (UseIdeString(s::common_install, "Install") + " " + inspection.display_name))
               .Style(TextStyle{.font = Font::System(15.0F).WithWeight(FontWeight::SemiBold),
                                .foreground = theme.colors.on_surface})
               .LineLimit(1)
@@ -567,7 +578,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
             .LineLimit(1)
             .Overflow(TextOverflow::Ellipsis),
       }.With(Spacing(3.0F), Grow()),
-      IdeIconToggle("close", false, "Close", [dialog_ctx] { (void)dialog_ctx.Dismiss(); }, 14.0F),
+      IdeIconToggle("close", false, UseIdeString(s::common_close, "Close"), [dialog_ctx] { (void)dialog_ctx.Dismiss(); }, 14.0F),
     }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Center)),
 
     !inspection.description.empty()
@@ -593,7 +604,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
                 .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = theme.colors.on_surface})
                 .LineLimit(1)
                 .With(Tooltip(full_digest), Grow()),
-            IdeIconToggle("copy", false, "Copy Full SHA-256 Digest",
+            IdeIconToggle("copy", false, UseIdeString(s::common_copy, "Copy"),
                           [runtime, clipboard, full_digest] {
                             CopyTextWithFeedback(runtime, clipboard, full_digest, "SHA-256 digest");
                           },
@@ -601,7 +612,8 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
           }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center), Grow())
       ),
       !contrib_badges.empty()
-          ? make_meta_row("Contributes", Flow(std::move(contrib_badges)).With(Spacing(5.0F), Grow()))
+          ? make_meta_row(UseIdeString(s::ext_approve_capabilities, "Capabilities"),
+                          Flow(std::move(contrib_badges)).With(Spacing(5.0F), Grow()))
           : View{},
     }.With(
         Padding(EdgeInsets::Symmetric(12.0F, 10.0F)),
@@ -615,11 +627,11 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
     // Execution isolation mode selector (fresh install only)
     !is_upgrade
         ? View(Column {
-            Text("Execution Mode")
+            Text(UseIdeString(s::ext_execution_mode, "Execution Mode"))
                 .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
                                  .foreground = theme.colors.on_surface_variant}),
             ModeOptionRow(
-                "Worker Process (Recommended)",
+                UseIdeString(s::ext_mode_worker, "Worker Process (Isolated)"),
                 worker_usable
                     ? "Runs isolated in hpk-worker — crash-safe and supports hot reload."
                     : (supports_worker ? "Unavailable: hpk-worker executable not found beside host."
@@ -629,7 +641,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
                 [chosen_mode] { chosen_mode = PluginExecutionMode::WorkerProcess; }
             ).Key("mode-worker"),
             ModeOptionRow(
-                "In-Process",
+                UseIdeString(s::ext_mode_inprocess, "In-Process"),
                 supports_in_process
                     ? "Loads directly inside the host process (requires matching SDK ABI)."
                     : "Not supported by this plugin package.",
@@ -660,7 +672,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
     Row {
       Spacer(),
       ExtActionButton(
-          "Cancel",
+          UseIdeString(s::common_cancel, "Cancel"),
           {},
           ExtButtonTone::Secondary,
           !snap.busy,
@@ -668,7 +680,11 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
           [dialog_ctx] { (void)dialog_ctx.Dismiss(); }
       ).Key("approval-cancel"),
       ExtActionButton(
-          snap.busy ? (is_upgrade ? "Upgrading..." : "Installing...") : (is_upgrade ? "Upgrade" : "Install"),
+          snap.busy
+              ? (is_upgrade ? UseIdeString(s::ext_upgrading, "Upgrading...")
+                            : UseIdeString(s::ext_installing, "Installing..."))
+              : (is_upgrade ? UseIdeString(s::common_upgrade, "Upgrade")
+                            : UseIdeString(s::common_install, "Install")),
           is_upgrade ? "refresh" : "extensions",
           ExtButtonTone::Primary,
           can_submit,
@@ -747,9 +763,12 @@ View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
                             ? WithAlpha(pal.muted_text, 0.78F)
                             : theme.colors.on_surface_variant;
 
+  namespace s = ::huxerui_ide::strings;
   const std::string mode_label =
-      plugin.mode == PluginExecutionMode::WorkerProcess ? std::string("Worker") : std::string("In-Process");
-  std::string status_tip = mode_label + " · " + RuntimeStateLabel(plugin.enabled, plugin.runtime_state, plugin.worker_pid);
+      plugin.mode == PluginExecutionMode::WorkerProcess
+          ? UseIdeString(s::ext_badge_worker, "Worker")
+          : UseIdeString(s::ext_badge_inprocess, "In-Process");
+  std::string status_tip = mode_label + " · " + RuntimeStateLabel(runtime.get(), plugin.enabled, plugin.runtime_state, plugin.worker_pid);
   if (!plugin.last_error.empty()) {
     status_tip += "\n" + plugin.last_error;
   }
@@ -763,7 +782,7 @@ View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
                             ? IdeIconToggle(
                                   "settings",
                                   false,
-                                  "Extension Settings",
+                                  UseIdeString(s::common_settings, "Settings"),
                                   [runtime, plugin_id] { runtime->OpenExtensionTab(plugin_id); },
                                   13.0F
                               )
@@ -771,7 +790,7 @@ View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
     View more_btn = IdeIconToggle(
         "ellipsis",
         false,
-        "More Actions",
+        UseIdeString(s::tab_more_actions, "More Actions"),
         [menu, trailing_anchor, runtime, tasks, dialog, clipboard, plugin, busy] {
           menu.Show(
               trailing_anchor,
@@ -786,7 +805,7 @@ View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
       std::move(more_btn),
     }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
   } else if (!plugin.enabled) {
-    trailing = Text("Disabled")
+    trailing = Text(UseIdeString(s::common_disabled, "Disabled"))
                    .Style(TextStyle{.font = Font::System(9.5F).WithWeight(FontWeight::Medium),
                                     .foreground = pal.muted_text})
                    .LineLimit(1)
@@ -878,15 +897,17 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   } catch (...) {
   }
 
+  namespace s = ::huxerui_ide::strings;
   if (!snap.supported) {
     const auto blocks_icon = ResolveIdeIcon("extensions", 24.0F);
     return Column {
       Spacer(),
       blocks_icon ? View(Image(*blocks_icon).Tint(pal.muted_text).With(Frame{.width = 24.0F, .height = 24.0F})) : View{},
-      Text("Extensions Unavailable")
+      Text(UseIdeString(s::ext_unavailable_title, "Extensions Unavailable"))
           .Style(TextStyle{.font = Font::System(13.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
-      Text("Build with HUXERUI_IDE_ENABLE_PLUGINKIT=ON to load external Lib-PluginKit packages.")
+      Text(UseIdeString(s::ext_unavailable_desc,
+                        "Build with HUXERUI_IDE_ENABLE_PLUGINKIT=ON to load external Lib-PluginKit packages."))
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant}),
       Spacer(),
@@ -929,19 +950,20 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
     });
   };
 
-  auto show_install_menu = [menu, inspect_from_picker, actions_ready, can_pick_file, can_pick_dir](
+  auto show_install_menu = [runtime, menu, inspect_from_picker, actions_ready, can_pick_file, can_pick_dir](
                                const ViewHandle& anchor,
                                AnchorAlignment alignment) {
+    namespace s = ::huxerui_ide::strings;
     std::vector<MenuEntry> entries;
     entries.push_back(MakeIdeMenuItem(
         "file_plus",
-        "Install from .hpk Bundle...",
+        GetIdeString(runtime.get(), s::ext_install_from_hpk, "Install from .hpk Package..."),
         [inspect_from_picker] { inspect_from_picker(true); },
         actions_ready && can_pick_file
     ));
     entries.push_back(MakeIdeMenuItem(
         "folder_plus",
-        "Install from Folder...",
+        GetIdeString(runtime.get(), s::ext_install_from_folder, "Install from Folder..."),
         [inspect_from_picker] { inspect_from_picker(false); },
         actions_ready && can_pick_dir
     ));
@@ -969,7 +991,7 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   TextField filter_field = TextField(query)
-                               .Placeholder("Filter extensions...")
+                               .Placeholder(UseIdeString(s::ext_filter_placeholder, "Filter extensions..."))
                                .OnChanged([query](const TextEditingValue& v) { query = v; });
   if (search_icon) {
     filter_field = std::move(filter_field).LeadingIcon(*search_icon);
@@ -1000,19 +1022,20 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
     filter_input = Theme(std::move(tdef), std::move(filter_input));
   }
 
+  const std::string install_tip = UseIdeString(s::ext_install_tooltip, "Install Extension...");
   View top_bar = Row {
     std::move(filter_input),
     IdeIconToggle(
         "plus",
         false,
-        "Install Extension...",
+        install_tip,
         [show_install_menu, add_anchor] { show_install_menu(add_anchor, AnchorAlignment::End); },
         14.0F
     ).With(add_anchor).Key("ext-install-menu"),
     IdeIconToggle(
         "refresh",
         false,
-        "Refresh Extensions",
+        UseIdeString(s::ext_refresh_tooltip, "Refresh Extensions"),
         [plugins] { plugins->RefreshSnapshot(); },
         13.5F
     ).Key("ext-refresh"),
@@ -1029,21 +1052,23 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
       Spacer(),
       blocks_icon ? View(Image(*blocks_icon).Tint(pal.muted_text).With(Frame{.width = 24.0F, .height = 24.0F}))
                   : View{},
-      Text(snap.plugins.empty() ? "No Extensions Installed" : "No Matching Extensions")
+      Text(snap.plugins.empty() ? UseIdeString(s::ext_empty_title, "No Extensions Installed")
+                                : UseIdeString(s::ext_no_matches, "No extensions match your filter."))
           .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
-      Text(snap.plugins.empty()
-               ? "Install a .hpk bundle or plugin folder to add project systems, languages, debuggers, or panels."
-               : "Try clearing the filter to view all installed extensions.")
-          .Align(TextAlign::Center)
-          .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant}),
+      snap.plugins.empty()
+          ? View(Text(UseIdeString(s::ext_empty_desc,
+                                   "Install a local plugin folder or .hpk package to extend project systems, languages, or debuggers."))
+                     .Align(TextAlign::Center)
+                     .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant}))
+          : View{},
       snap.plugins.empty() && (can_pick_file || can_pick_dir)
           ? ExtActionButton(
-                "Install Extension...",
+                install_tip,
                 "plus",
                 ExtButtonTone::Secondary,
                 actions_ready,
-                "Install from a .hpk bundle or unpacked folder",
+                install_tip,
                 [show_install_menu, empty_add_anchor] {
                   show_install_menu(empty_add_anchor, AnchorAlignment::Center);
                 }
@@ -1053,7 +1078,7 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }.With(Grow(), Padding(18.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
   } else {
     View section_hdr = Row {
-      Text("INSTALLED")
+      Text(UseIdeString(s::ext_installed_header, "INSTALLED"))
           .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = pal.muted_text})
           .With(Grow()),
@@ -1139,19 +1164,20 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
     }
   }
 
+  namespace s = ::huxerui_ide::strings;
   if (!found) {
     const auto blocks_icon = ResolveIdeIcon("extensions", 28.0F);
     return Column {
       Spacer(),
       blocks_icon ? View(Image(*blocks_icon).Tint(pal.muted_text).With(Frame{.width = 28.0F, .height = 28.0F}))
                   : View{},
-      Text("Extension Not Installed")
+      Text(UseIdeString(s::ext_not_installed_title, "Extension Not Installed"))
           .Style(TextStyle{.font = Font::System(15.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
       Text(plugin_id.empty() ? uri : plugin_id)
           .Style(TextStyle{.font = Font::Monospace(12.0F), .foreground = pal.muted_text}),
       ExtActionButton(
-          "Close Tab",
+          UseIdeString(s::cmd_close_tab, "Close Tab"),
           "close",
           ExtButtonTone::Secondary,
           true,
@@ -1164,9 +1190,11 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
 
   const IdePluginRecord plugin = *found;
   const Color status_dot_color = RuntimeStateColor(plugin.enabled, plugin.runtime_state, theme, pal);
-  const std::string status_label = RuntimeStateLabel(plugin.enabled, plugin.runtime_state, plugin.worker_pid);
+  const std::string status_label = RuntimeStateLabel(runtime.get(), plugin.enabled, plugin.runtime_state, plugin.worker_pid);
   const std::string mode_label =
-      plugin.mode == PluginExecutionMode::WorkerProcess ? std::string("Worker Process") : std::string("In-Process");
+      plugin.mode == PluginExecutionMode::WorkerProcess
+          ? UseIdeString(s::ext_mode_worker, "Worker Process (Isolated)")
+          : UseIdeString(s::ext_mode_inprocess, "In-Process");
 
   // Collect inline settings contributed by this plugin.
   std::vector<SettingDescriptor> plugin_settings;
@@ -1251,7 +1279,7 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
           Spacing(5.0F),
           CrossAlign(CrossAxisAlignment::Center),
           PointerCursor(PointerCursorKind::Hand),
-          Tooltip("Copy Extension ID")
+          Tooltip(UseIdeString(s::ext_copy_id, "Copy Extension ID"))
       ).OnClick([runtime, clipboard, pid = plugin.id] {
         CopyTextWithFeedback(runtime, clipboard, pid, "extension ID");
       }),
@@ -1266,11 +1294,11 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
       // Spacious primary action bar
       Row {
         ExtActionButton(
-            plugin.enabled ? "Disable" : "Enable",
+            plugin.enabled ? UseIdeString(s::ext_disable, "Disable") : UseIdeString(s::ext_enable, "Enable"),
             plugin.enabled ? "pause" : "play",
             plugin.enabled ? ExtButtonTone::Secondary : ExtButtonTone::Primary,
             !snap.busy,
-            plugin.enabled ? "Disable this extension and stop its worker" : "Enable and activate this extension",
+            {},
             [runtime, tasks, pid = plugin.id, dname = plugin.display_name, next_enabled] {
               tasks.Launch([runtime, pid, dname, next_enabled]() -> Task<void> {
                 auto res = co_await runtime->Plugins()->SetPluginEnabledAsync(pid, next_enabled);
@@ -1284,11 +1312,11 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
         ).Key("ext-detail-toggle"),
         plugin.enabled
             ? ExtActionButton(
-                  "Reload",
+                  UseIdeString(s::common_reload, "Reload"),
                   "refresh",
                   ExtButtonTone::Secondary,
                   !snap.busy,
-                  "Restart plugin activation and apply updated settings",
+                  {},
                   [runtime, tasks, pid = plugin.id, dname = plugin.display_name] {
                     tasks.Launch([runtime, pid, dname]() -> Task<void> {
                       auto res = co_await runtime->Plugins()->ReloadPluginAsync(pid);
@@ -1302,11 +1330,11 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
               ).Key("ext-detail-reload")
             : View{},
         ExtActionButton(
-            "Uninstall",
+            UseIdeString(s::common_remove, "Remove"),
             "trash",
             ExtButtonTone::Danger,
             !snap.busy,
-            "Uninstall this extension from the active profile",
+            {},
             [dialog, runtime, tasks, plugin] {
               PromptUninstallPlugin(dialog, runtime, tasks, plugin);
             }
@@ -1320,7 +1348,8 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
   if (plugin.restart_required || plugin.has_pending_upgrade) {
     restart_banner = Row {
       warn_icon ? View(Image(*warn_icon).Tint(pal.git_warning).With(Frame{.width = 14.0F, .height = 14.0F})) : View{},
-      Text("Restart the host application to finish applying the staged update for this extension.")
+      Text(UseIdeString(s::ext_pending_restart,
+                        "Restart the host application to finish applying the staged update for this extension."))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.git_warning})
           .With(Grow()),
     }.With(
@@ -1358,14 +1387,14 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
   // Runtime & Package Overview Card
   View overview_card = Column {
     make_kv_row(
-        "Execution",
+        UseIdeString(s::ext_execution_mode, "Execution Mode"),
         Text(plugin.worker_pid ? (mode_label + " · PID " + std::to_string(*plugin.worker_pid)) : mode_label)
             .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface})
             .LineLimit(1)
             .With(Grow())
     ),
     make_kv_row(
-        "Package SHA-256",
+        "SHA-256",
         Row {
           Text(plugin.digest.empty() ? "—" : plugin.digest)
               .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = theme.colors.on_surface_variant})
@@ -1373,7 +1402,7 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
               .Overflow(TextOverflow::Ellipsis)
               .With(Tooltip(plugin.digest), Grow()),
           !plugin.digest.empty()
-              ? IdeIconToggle("copy", false, "Copy SHA-256 Digest",
+              ? IdeIconToggle("copy", false, UseIdeString(s::common_copy, "Copy"),
                               [runtime, clipboard, digest = plugin.digest] {
                                 CopyTextWithFeedback(runtime, clipboard, digest, "SHA-256 digest");
                               },
@@ -1382,7 +1411,8 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Grow())
     ),
     !contrib_badges.empty()
-        ? make_kv_row("Contributions", Flow(std::move(contrib_badges)).With(Spacing(6.0F), Grow()))
+        ? make_kv_row(UseIdeString(s::ext_approve_capabilities, "Capabilities"),
+                      Flow(std::move(contrib_badges)).With(Spacing(6.0F), Grow()))
         : View{},
   }.With(
       Padding(EdgeInsets::Symmetric(16.0F, 13.0F)),
@@ -1406,7 +1436,7 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
       Row {
         Column {
           Row {
-            Text("Settings")
+            Text(UseIdeString(s::common_settings, "Settings"))
                 .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
                                  .foreground = theme.colors.on_surface}),
             Text(std::to_string(plugin_settings.size()))
@@ -1415,17 +1445,18 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
                       Background{pal.hover_bg},
                       CornerRadius(7.0F)),
           }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
-          Text("Changes save automatically. Reload the extension to apply immediately.")
+          Text(UseIdeString(s::ext_settings_hint,
+                            "Changes save automatically. Reload the extension to apply immediately."))
               .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
               .LineLimit(2),
         }.With(Spacing(3.0F), Grow()),
         modified_settings_count > 0
             ? ExtActionButton(
-                  "Reset Defaults",
+                  UseIdeString(s::settings_reset_all, "Reset All"),
                   "rotate_ccw",
                   ExtButtonTone::Secondary,
                   true,
-                  "Restore all settings for this extension back to defaults",
+                  UseIdeString(s::settings_reset_all_tooltip, "Reset All Modified Settings"),
                   [settings, plugin_settings] {
                     for (const auto& d : plugin_settings) {
                       (void)settings->Reset(d.id);

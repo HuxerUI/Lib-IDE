@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -277,6 +278,12 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     });
   };
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string close_term_label = UseIdeString(s::terminal_close, "Close Terminal");
+  const std::string new_term_label = UseIdeString(s::terminal_new, "New Terminal");
+  const std::string kill_term_label = UseIdeString(s::terminal_kill, "Kill Terminal");
+  const std::string kill_active_label = UseIdeString(s::terminal_kill_active, "Kill Active Terminal");
+
   std::shared_ptr<TerminalTab> active_tab;
   std::vector<View> tab_buttons;
   for (const auto& tab : state->tabs) {
@@ -303,7 +310,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
           CrossAlign(CrossAxisAlignment::Center),
           CornerRadius(is_m3 ? 9.0F : 4.0F),
           PointerCursor(PointerCursorKind::Hand),
-          Tooltip("Close Terminal")
+          Tooltip(close_term_label)
       ).OnClick([close_tab, tab] { close_tab(tab); });
     }
     tab_buttons.push_back(
@@ -332,26 +339,26 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
               state->active_id = tid;
               revision = static_cast<std::uint64_t>(revision) + 1;
             })
-            .On<ViewEvents::ContextMenuRequested>([menu, spawn_new, close_tab, tab](Point pt) {
+            .On<ViewEvents::ContextMenuRequested>([menu, spawn_new, close_tab, tab, new_term_label, kill_term_label](Point pt) {
               menu.ShowAt(pt, {
-                  MakeIdeMenuItem("plus", "New Terminal", spawn_new),
+                  MakeIdeMenuItem("plus", new_term_label, spawn_new),
                   MenuSection{},
-                  MakeIdeMenuItem("trash", "Kill Terminal", [close_tab, tab] { close_tab(tab); }),
+                  MakeIdeMenuItem("trash", kill_term_label, [close_tab, tab] { close_tab(tab); }),
               });
             })
             .Key("term-tab-" + std::to_string(tid))
     );
   }
 
-  View add_btn = plus_icon ? View(IconButton(*plus_icon, "New Terminal")
-                                      .With(Tooltip("New Terminal"))
+  View add_btn = plus_icon ? View(IconButton(*plus_icon, new_term_label)
+                                      .With(Tooltip(new_term_label))
                                       .OnClick(spawn_new))
                            : View(Button("+").OnClick(spawn_new));
 
   View kill_btn;
   if (active_tab && trash_icon) {
-    kill_btn = IconButton(*trash_icon, "Kill Active Terminal")
-                   .With(Tooltip("Kill Active Terminal"))
+    kill_btn = IconButton(*trash_icon, kill_active_label)
+                   .With(Tooltip(kill_active_label))
                    .OnClick([close_tab, active_tab] { close_tab(active_tab); });
   }
 
@@ -366,9 +373,9 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
   } else {
     body = Column {
       Spacer(),
-      Text(state->last_error.empty() ? "No active terminal session" : state->last_error)
+      Text(state->last_error.empty() ? UseIdeString(s::terminal_no_session, "No active terminal session") : state->last_error)
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
-      Button("New Terminal")
+      Button(new_term_label)
           .With(Frame{.height = 28.0F},
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),
@@ -397,7 +404,8 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
 #else
   return Column {
     Spacer(),
-    Text("Terminal requires HUXERUI_IDE_ENABLE_TERMINAL=ON.")
+    Text(UseIdeString(::huxerui_ide::strings::terminal_unavailable,
+                      "Terminal requires HUXERUI_IDE_ENABLE_TERMINAL=ON."))
         .With(Foreground(theme.colors.on_surface_variant)),
     Spacer(),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));

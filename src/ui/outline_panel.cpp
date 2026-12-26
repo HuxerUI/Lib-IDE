@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 
@@ -227,11 +228,12 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto roots = FilterOutlineNodes(BuildOutlineTree(raw_symbols), lower_query);
   const auto refresh_icon = ResolveIdeIcon("refresh", 13.0F);
 
+  namespace s = ::huxerui_ide::strings;
   View body;
   if (active_uri.empty()) {
     body = Column {
       Spacer(),
-      Text("Open a source file to inspect its symbols.")
+      Text(UseIdeString(s::outline_open_file, "Open a source file to inspect its symbols."))
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
       Spacer(),
@@ -239,14 +241,15 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
   } else if (static_cast<bool>(loading) && raw_symbols.empty()) {
     body = Column {
       Spacer(),
-      Text("Loading symbols...")
+      Text(UseIdeString(s::outline_loading, "Loading symbols..."))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
       Spacer(),
     }.With(Grow(), Padding(16.0F), CrossAlign(CrossAxisAlignment::Center));
   } else if (roots.empty()) {
     body = Column {
       Spacer(),
-      Text(raw_symbols.empty() ? "No outline symbols available for this file." : "No matching symbols.")
+      Text(raw_symbols.empty() ? UseIdeString(s::outline_empty, "No outline symbols available for this file.")
+                               : UseIdeString(s::outline_no_matches, "No matching symbols."))
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
       Spacer(),
@@ -304,7 +307,7 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
                .ShowFocusIndicator(false)
                .ShowIndentGuides(true)
                .ExpandOnSingleClick(true)
-               .Label("Document Outline")
+               .Label(UseIdeString(s::outline_tree_label, "Document Outline"))
                .With(Grow())
                .Key("outline-tree");
   }
@@ -312,12 +315,12 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
   return Column {
     Row {
       TextField(filter_val)
-          .Placeholder("Filter symbols...")
+          .Placeholder(UseIdeString(s::outline_filter_placeholder, "Filter symbols..."))
           .OnChanged([filter_val](const TextEditingValue& v) { filter_val = v; })
           .With(Frame{.height = 24.0F}, Grow()),
       refresh_icon
-          ? View(IconButton(*refresh_icon, "Refresh Outline")
-                     .With(Tooltip("Refresh Outline"))
+          ? View(IconButton(*refresh_icon, UseIdeString(s::outline_refresh, "Refresh Outline"))
+                     .With(Tooltip(UseIdeString(s::outline_refresh, "Refresh Outline")))
                      .OnClick([refresh_epoch] { refresh_epoch = static_cast<std::uint64_t>(refresh_epoch) + 1; })
                      .Key("outline-refresh-btn"))
           : View{},

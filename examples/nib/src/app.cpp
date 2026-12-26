@@ -3,7 +3,6 @@
 
 #include <app_resources.h>
 #include "debug/lldb_dap_provider.h"
-#include "nib_icon.h"
 #include "nib_themes.h"
 #include "projects/cmake_project_system.h"
 #include "projects/huxerui_project_system.h"
@@ -25,8 +24,45 @@ namespace {
 struct NibCppLanguageBridge final {
   ide::IdeSubscription settings_sub;
   ide::IdeSubscription override_sub;
+  ide::IdeSubscription lang_sub;
   std::atomic<bool> syncing{false};
 };
+
+std::string ResolveNibString(const ide::SettingsRegistry* settings,
+                             StringResource resource,
+                             std::string_view fallback) {
+  try {
+    if (const auto resources = UseService<Resources>()) {
+      const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
+      if (!lang.empty() && lang != "auto") {
+        ResourceConfiguration cfg = resources->Configuration();
+        cfg.locale = Locale::FromLanguageTag(lang);
+        return resources->GetString(resource, cfg);
+      }
+      return resources->GetString(resource);
+    }
+  } catch (...) {
+  }
+  return std::string(fallback);
+}
+
+std::string ResolveNibFormat(const ide::SettingsRegistry* settings,
+                             StringVariant value,
+                             std::string_view fallback) {
+  try {
+    if (const auto resources = UseService<Resources>()) {
+      const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
+      if (!lang.empty() && lang != "auto") {
+        ResourceConfiguration cfg = resources->Configuration();
+        cfg.locale = Locale::FromLanguageTag(lang);
+        return resources->GetString(value, cfg);
+      }
+      return resources->GetString(value);
+    }
+  } catch (...) {
+  }
+  return std::string(fallback);
+}
 
 /// Builds clangd `initializationOptions` JSON (`fallbackFlags`) from synchronized project
 /// workspace properties so unbuilt projects and newly added files resolve SDK/project headers.
@@ -94,45 +130,96 @@ void RegisterNibLanguageServers(ide::IdeRuntime& runtime) {
   auto wb = runtime.Workbench();
   auto bridge = std::make_shared<NibCppLanguageBridge>();
 
-  settings->Register(ide::SettingDescriptor{
-      .id = "language.cpp.server",
-      .category = "Language",
-      .subcategory = "C / C++",
-      .title = "C/C++ Language Server",
-      .description = "Select the primary C/C++ language server. Auto prefers clice when installed and falls back to clangd.",
-      .keywords = {"cpp", "c++", "lsp", "clice", "clangd"},
-      .kind = ide::SettingKind::Enum,
-      .default_value = std::string("auto"),
-      .enum_options = {
-          {.value = "auto", .label = "Auto (clice / clangd)"},
-          {.value = "nib.lsp.clice", .label = "clice"},
-          {.value = "nib.lsp.clangd", .label = "clangd"},
-          {.value = "disabled", .label = "Disabled"},
-      },
-      .order = 10,
-  });
-  settings->Register(ide::SettingDescriptor{
-      .id = "language.cpp.clicePath",
-      .category = "Language",
-      .subcategory = "C / C++",
-      .title = "clice Executable Path",
-      .description = "Optional custom path to the clice binary (searches PATH when empty).",
-      .keywords = {"clice", "path", "binary", "lsp"},
-      .kind = ide::SettingKind::String,
-      .default_value = std::string{},
-      .order = 20,
-  });
-  settings->Register(ide::SettingDescriptor{
-      .id = "language.cpp.clangdPath",
-      .category = "Language",
-      .subcategory = "C / C++",
-      .title = "clangd Executable Path",
-      .description = "Optional custom path to the clangd binary (searches PATH when empty).",
-      .keywords = {"clangd", "path", "binary", "lsp"},
-      .kind = ide::SettingKind::String,
-      .default_value = std::string{},
-      .order = 30,
-  });
+  auto register_localized_nib_settings = [settings, cmds = runtime.Commands(), wb,
+                                          caps = runtime.Capabilities(), syn = runtime.Syntaxes()] {
+    const auto* sptr = settings.get();
+    settings->Register(ide::SettingDescriptor{
+        .id = "language.cpp.server",
+        .category = "Language",
+        .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
+        .title = ResolveNibString(sptr, app::strings::cpp_server_title, "C/C++ Language Server"),
+        .description = ResolveNibString(
+            sptr, app::strings::cpp_server_desc,
+            "Select the primary C/C++ language server. Auto prefers clice when installed and falls back to clangd."),
+        .keywords = {"cpp", "c++", "lsp", "clice", "clangd"},
+        .kind = ide::SettingKind::Enum,
+        .default_value = std::string("auto"),
+        .enum_options = {
+            {.value = "auto", .label = ResolveNibString(sptr, app::strings::cpp_server_auto, "Auto (clice / clangd)")},
+            {.value = "nib.lsp.clice", .label = "clice"},
+            {.value = "nib.lsp.clangd", .label = "clangd"},
+            {.value = "disabled", .label = ResolveNibString(sptr, app::strings::cpp_server_disabled, "Disabled")},
+        },
+        .order = 10,
+    });
+    settings->Register(ide::SettingDescriptor{
+        .id = "language.cpp.clicePath",
+        .category = "Language",
+        .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
+        .title = ResolveNibString(sptr, app::strings::cpp_clice_path_title, "clice Executable Path"),
+        .description = ResolveNibString(
+            sptr, app::strings::cpp_clice_path_desc,
+            "Optional custom path to the clice binary (searches PATH when empty)."),
+        .keywords = {"clice", "path", "binary", "lsp"},
+        .kind = ide::SettingKind::String,
+        .default_value = std::string{},
+        .order = 20,
+    });
+    settings->Register(ide::SettingDescriptor{
+        .id = "language.cpp.clangdPath",
+        .category = "Language",
+        .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
+        .title = ResolveNibString(sptr, app::strings::cpp_clangd_path_title, "clangd Executable Path"),
+        .description = ResolveNibString(
+            sptr, app::strings::cpp_clangd_path_desc,
+            "Optional custom path to the clangd binary (searches PATH when empty)."),
+        .keywords = {"clangd", "path", "binary", "lsp"},
+        .kind = ide::SettingKind::String,
+        .default_value = std::string{},
+        .order = 30,
+    });
+    if (settings->FindDescriptor("debug.lldbDapPath").has_value()) {
+      settings->Register(ide::SettingDescriptor{
+          .id = "debug.lldbDapPath",
+          .category = "Debug",
+          .subcategory = ResolveNibString(sptr, app::strings::cpp_subcat, "C / C++"),
+          .title = ResolveNibString(sptr, app::strings::debug_lldb_dap_title, "lldb-dap Executable Path"),
+          .description = ResolveNibString(
+              sptr, app::strings::debug_lldb_dap_desc,
+              "Optional custom path to lldb-dap (auto-detects PATH, Xcode, and LLVM when empty)."),
+          .keywords = {"lldb", "lldb-dap", "dap", "debugger", "path", "cpp"},
+          .kind = ide::SettingKind::String,
+          .default_value = std::string{},
+          .order = 10,
+      });
+    }
+    (void)cmds->UnregisterCommand("nib.about");
+    cmds->RegisterCommand(
+        ide::CommandDescriptor{
+            .id = "nib.about",
+            .title = ResolveNibString(sptr, app::strings::about_title, "About Nib"),
+            .category = "Nib",
+        },
+        [settings, wb, caps, syn](std::string_view) {
+          const auto count = syn->RegisteredLanguages().size();
+          wb->SetStatusMessage(
+              ResolveNibFormat(
+                  settings.get(),
+                  StringVariant::Format(app::strings::about_status_fmt, caps.platform_name, count),
+                  "Nib IDE · Platform: " + caps.platform_name + " · " + std::to_string(count) + " grammars"),
+              false
+          );
+        }
+    );
+  };
+
+  register_localized_nib_settings();
+  bridge->lang_sub = settings->Subscribe(
+      "appearance.language",
+      [register_localized_nib_settings](const std::string&, const ide::SettingValue&) {
+        register_localized_nib_settings();
+      }
+  );
 
   constexpr std::uint64_t kCppCaps =
       ide::sdk::LanguageCapabilities::kDiagnostics |
@@ -327,8 +414,8 @@ void RegisterBundledSyntaxes(ide::IdeRuntime& runtime) {
 void RegisterNibModules(ide::IdeRuntime& runtime) {
   nib::RegisterNibThemes(runtime);
   RegisterBundledSyntaxes(runtime);
-  RegisterNibLanguageServers(runtime);
   nib::debug::RegisterNibDebugProviders(runtime);
+  RegisterNibLanguageServers(runtime);
 
   // Register Nib's built-in ProjectSystems strictly through Lib-IDE's public ProjectManager API.
   const std::weak_ptr<ide::ProjectManager> projects = runtime.Projects();
@@ -362,21 +449,6 @@ void RegisterNibModules(ide::IdeRuntime& runtime) {
       },
       std::make_shared<nib::projects::MakefileProjectSystem>(projects)
   );
-
-  runtime.Commands()->RegisterCommand(
-      ide::CommandDescriptor{
-          .id = "nib.about",
-          .title = "About Nib",
-          .category = "Nib",
-      },
-      [wb = runtime.Workbench(), caps = runtime.Capabilities(), syn = runtime.Syntaxes()](std::string_view) {
-        const auto count = syn->RegisteredLanguages().size();
-        wb->SetStatusMessage(
-            "Nib IDE · Platform: " + caps.platform_name + " · " + std::to_string(count) + " grammars",
-            false
-        );
-      }
-  );
 }
 
 } // namespace
@@ -408,7 +480,7 @@ const Application application{
             .app_name = "Nib",
             .url_scheme = "nib",
             .default_theme_id = "nib.light",
-            .app_icon_factory = nib::MakeNibBrandIcon,
+            .app_icon = app::images::nib_logo,
             .builtin_features = ide::IdeBuiltinFeatures::All(),
             .fallback_git_author_name = "Nib User",
             .fallback_git_author_email = "nib@huxerui.local",

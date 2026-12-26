@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -339,16 +340,19 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto collapse_icon = ResolveIdeIcon("collapse_all", 13.5F);
   const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
 
+  namespace s = ::huxerui_ide::strings;
   const std::string err = error_text;
   std::string summary;
   if (static_cast<bool>(searching)) {
-    summary = "Searching…";
+    summary = UseIdeString(s::search_summary_searching, "Searching...");
   } else if (!err.empty()) {
     summary = err;
   } else if (!active_pattern.empty()) {
-    summary = std::to_string(match_count) + " results in " + std::to_string(visible_files) + " files";
+    summary = UseIdeFormat(
+        StringVariant::Format(s::search_summary_results_fmt, std::to_string(match_count), std::to_string(visible_files)),
+        std::to_string(match_count) + " results in " + std::to_string(visible_files) + " files");
   } else {
-    summary = "Search across workspace files";
+    summary = UseIdeString(s::search_summary_idle, "Search across workspace files");
   }
 
   View replace_row;
@@ -359,16 +363,22 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
       if (pattern.empty() || match_count == 0) {
         return;
       }
+      namespace s = ::huxerui_ide::strings;
       const std::string repl = replace_val->text;
       dialog.Show(
-          "Replace All Across Files?",
-          "Replace " + std::to_string(match_count) + " occurrence(s) across " + std::to_string(visible_files) +
-              " file(s) with \"" + repl + "\"?",
-          "Replace All",
-          "Cancel",
+          GetIdeString(runtime.get(), s::search_replace_all_title, "Replace All Across Files?"),
+          GetIdeFormat(
+              runtime.get(),
+              StringVariant::Format(s::search_replace_all_body_fmt, std::to_string(match_count),
+                           std::to_string(visible_files), repl),
+              "Replace " + std::to_string(match_count) + " occurrence(s) across " + std::to_string(visible_files) +
+                  " file(s) with \"" + repl + "\"?"),
+          GetIdeString(runtime.get(), s::common_replace_all, "Replace All"),
+          GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
           [runtime, tasks, pattern, repl, cs = static_cast<bool>(case_sensitive), ww = static_cast<bool>(whole_word),
            rx = static_cast<bool>(use_regex), inc = include_val->text, exc = exclude_val->text, rerun_current] {
             tasks.Launch([runtime, pattern, repl, cs, ww, rx, inc, exc, rerun_current]() -> Task<void> {
+              namespace s = ::huxerui_ide::strings;
               auto res = co_await runtime->Search()->ReplaceInFilesAsync(
                   runtime->Paths()->AllFiles(),
                   TextSearchQuery{
@@ -383,8 +393,12 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
               );
               if (res.Succeeded()) {
                 runtime->Workbench()->SetStatusMessage(
-                    "Replaced " + std::to_string(res->replacements) + " match(es) in " +
-                        std::to_string(res->files_modified) + " file(s)",
+                    GetIdeFormat(
+                        runtime.get(),
+                        StringVariant::Format(s::search_replaced_fmt, std::to_string(res->replacements),
+                                     std::to_string(res->files_modified)),
+                        "Replaced " + std::to_string(res->replacements) + " match(es) in " +
+                            std::to_string(res->files_modified) + " file(s)"),
                     false
                 );
                 if (IdeGitService::IsSupported()) {
@@ -392,7 +406,11 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
                 }
                 rerun_current();
               } else {
-                runtime->Workbench()->SetStatusMessage("Replace failed: " + res.Error().message, true);
+                runtime->Workbench()->SetStatusMessage(
+                    GetIdeFormat(runtime.get(),
+                                 StringVariant::Format(s::search_replace_failed_fmt, res.Error().message),
+                                 "Replace failed: " + res.Error().message),
+                    true);
               }
             });
           },
@@ -400,16 +418,20 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
       );
     };
 
+    const std::string replace_all_label = UseIdeString(s::common_replace_all, "Replace All");
+    const std::string replace_all_tip = UseIdeString(s::search_replace_all_tooltip, "Replace All Across Files");
     replace_row = Row {
       Column {}.With(Frame{.width = 22.0F, .height = 1.0F}),
       TextField(replace_val)
-          .Placeholder("Replace")
+          .Placeholder(UseIdeString(s::search_replace_placeholder, "Replace"))
           .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
           .With(Grow()),
-      rep_all_icon ? View(IconButton(*rep_all_icon, "Replace All")
-                              .With(Enabled(match_count > 0), Tooltip("Replace All Across Files"))
+      rep_all_icon ? View(IconButton(*rep_all_icon, replace_all_label)
+                              .With(Enabled(match_count > 0), Tooltip(replace_all_tip))
                               .OnClick(prompt_replace_all))
-                   : View(Button("All").With(Enabled(match_count > 0)).OnClick(prompt_replace_all)),
+                   : View(Button(UseIdeString(s::common_all, "All"))
+                              .With(Enabled(match_count > 0))
+                              .OnClick(prompt_replace_all)),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
   }
 
@@ -417,7 +439,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
   if (static_cast<bool>(show_filters)) {
     filter_rows = Column {
       TextField(include_val)
-          .Placeholder("Files to include (e.g. *.cpp, *.h)")
+          .Placeholder(UseIdeString(s::search_include_placeholder, "Files to include (e.g. *.cpp, *.h)"))
           .OnChanged([include_val, query, case_sensitive, whole_word, use_regex, exclude_val,
                       trigger_search](const TextEditingValue& v) {
             include_val = v;
@@ -425,7 +447,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
                            static_cast<bool>(use_regex), v.text, exclude_val->text);
           }),
       TextField(exclude_val)
-          .Placeholder("Files to exclude (e.g. tests/, *.md)")
+          .Placeholder(UseIdeString(s::search_exclude_placeholder, "Files to exclude (e.g. tests/, *.md)"))
           .OnChanged([exclude_val, query, case_sensitive, whole_word, use_regex, include_val,
                       trigger_search](const TextEditingValue& v) {
             exclude_val = v;
@@ -435,16 +457,23 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
+  const std::string toggle_replace_label = UseIdeString(s::search_toggle_replace, "Toggle Replace");
+  const std::string refresh_search_label = UseIdeString(s::search_refresh, "Refresh Search");
+  const std::string collapse_results_label = UseIdeString(s::search_collapse_all, "Collapse All Results");
+  const std::string collapse_expand_tip = UseIdeString(s::search_collapse_expand_tooltip, "Collapse / Expand All");
+  const std::string clear_search_label = UseIdeString(s::search_clear, "Clear Search");
+  const std::string clear_search_tip = UseIdeString(s::search_clear_tooltip, "Clear Search Results");
+
   return Column {
     Column {
       Row {
         chev_icon
-            ? View(IconButton(*chev_icon, "Toggle Replace")
-                       .With(Tooltip("Toggle Replace"))
+            ? View(IconButton(*chev_icon, toggle_replace_label)
+                       .With(Tooltip(toggle_replace_label))
                        .OnClick([show_replace] { show_replace = !static_cast<bool>(show_replace); }))
             : View{},
         TextField(query)
-            .Placeholder("Search")
+            .Placeholder(UseIdeString(s::search_placeholder, "Search"))
             .OnChanged([query, case_sensitive, whole_word, use_regex, include_val, exclude_val,
                         trigger_search](const TextEditingValue& next) {
               query = next;
@@ -459,7 +488,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         IdeIconToggle(
             "case_sensitive",
             static_cast<bool>(case_sensitive),
-            "Match Case",
+            UseIdeString(s::search_match_case, "Match Case"),
             [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
               const bool v = !static_cast<bool>(case_sensitive);
               case_sensitive = v;
@@ -471,7 +500,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         IdeIconToggle(
             "whole_word",
             static_cast<bool>(whole_word),
-            "Match Whole Word",
+            UseIdeString(s::search_whole_word, "Match Whole Word"),
             [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
               const bool v = !static_cast<bool>(whole_word);
               whole_word = v;
@@ -483,7 +512,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         IdeIconToggle(
             "regex",
             static_cast<bool>(use_regex),
-            "Use Regular Expression",
+            UseIdeString(s::search_use_regex, "Use Regular Expression"),
             [query, case_sensitive, whole_word, use_regex, include_val, exclude_val, trigger_search] {
               const bool v = !static_cast<bool>(use_regex);
               use_regex = v;
@@ -496,16 +525,16 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         IdeIconToggle(
             "funnel",
             static_cast<bool>(show_filters),
-            "Include / Exclude Files",
+            UseIdeString(s::search_filters_tooltip, "Include / Exclude Files"),
             [show_filters] { show_filters = !static_cast<bool>(show_filters); },
             13.5F
         ),
-        refresh_icon ? View(IconButton(*refresh_icon, "Refresh Search")
-                                .With(Tooltip("Refresh Search"))
+        refresh_icon ? View(IconButton(*refresh_icon, refresh_search_label)
+                                .With(Tooltip(refresh_search_label))
                                 .OnClick(rerun_current))
                      : View{},
-        collapse_icon ? View(IconButton(*collapse_icon, "Collapse All Results")
-                                 .With(Tooltip("Collapse / Expand All"))
+        collapse_icon ? View(IconButton(*collapse_icon, collapse_results_label)
+                                 .With(Tooltip(collapse_expand_tip))
                                  .OnClick([state, current_results, ui_rev] {
                                    if (state->collapsed_uris.size() < current_results.size()) {
                                      for (const auto& f : current_results) {
@@ -517,8 +546,8 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
                                    ui_rev = static_cast<std::uint64_t>(ui_rev) + 1;
                                  }))
                       : View{},
-        clear_icon ? View(IconButton(*clear_icon, "Clear Search")
-                              .With(Tooltip("Clear Search Results"))
+        clear_icon ? View(IconButton(*clear_icon, clear_search_label)
+                              .With(Tooltip(clear_search_tip))
                               .OnClick([query, results, error_text, state] {
                                 state->active_job.Cancel();
                                 query = TextEditingValue{};
@@ -613,7 +642,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         .ShowIndentGuides(true)
         .ExpandOnSingleClick(true)
         .ItemExtent(24.0F)
-        .Label("Search Results")
+        .Label(UseIdeString(s::search_tree_label, "Search Results"))
         .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }

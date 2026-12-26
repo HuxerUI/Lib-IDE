@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 
@@ -170,9 +171,10 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
 
   std::vector<KeyChord> bound_chords;
   auto build_entry = [runtime, &bound_chords](const MenuItemContribution& contrib) -> MenuEntry {
+    const std::string label = UseIdeMenuItemLabel(contrib.id, contrib.command_id, contrib.label);
     if (!contrib.command_id.empty()) {
       const std::string cmd_id = contrib.command_id;
-      MenuItem item(contrib.label, [runtime, cmd_id] { (void)runtime->Commands()->Execute(cmd_id); });
+      MenuItem item(label, [runtime, cmd_id] { (void)runtime->Commands()->Execute(cmd_id); });
       if (const auto desc = runtime->Commands()->Find(cmd_id); desc && desc->default_shortcut) {
         const KeyChord chord = *desc->default_shortcut;
         if (std::find(bound_chords.begin(), bound_chords.end(), chord) == bound_chords.end()) {
@@ -182,7 +184,7 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
       }
       return item;
     }
-    return MenuItem(contrib.label, contrib.action);
+    return MenuItem(label, contrib.action);
   };
 
   const auto cmd_ctx = runtime->Commands()->ContextSnapshot();
@@ -204,7 +206,7 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
       has_any = true;
     }
     if (!entries.empty()) {
-      menus.push_back(MenuItem(menu_desc.title, std::move(entries)));
+      menus.push_back(MenuItem(UseIdeMenuTitle(menu_desc.id, menu_desc.title), std::move(entries)));
     }
   }
 
@@ -244,7 +246,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
   std::vector<View> items;
   items.reserve(kSymbols.size() + 2);
   items.push_back(
-      Button("Undo")
+      Button(UseIdeString(::huxerui_ide::strings::cmd_undo, "Undo"))
           .With(
               Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
               Background{theme.colors.surface_container_high},
@@ -254,7 +256,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
           .OnClick([runtime] { (void)runtime->UndoActiveEditor(); })
   );
   items.push_back(
-      Button("Redo")
+      Button(UseIdeString(::huxerui_ide::strings::cmd_redo, "Redo"))
           .With(
               Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
               Background{theme.colors.surface_container_high},
@@ -397,7 +399,9 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
       IdeIconToggle(
           "arrow_down",
           follow_on,
-          follow_on ? "Auto-Scroll to End (On)" : "Auto-Scroll to End (Paused — Click to Resume)",
+          follow_on ? UseIdeString(::huxerui_ide::strings::output_auto_follow_on, "Auto-Scroll to End (On)")
+                    : UseIdeString(::huxerui_ide::strings::output_auto_follow_off,
+                                   "Auto-Scroll to End (Paused — Click to Resume)"),
           [auto_follow, tracker, scroll_ctrl, row_count] {
             const bool next = !static_cast<bool>(auto_follow);
             tracker->paused_by_user_scroll = false;
@@ -409,13 +413,14 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
           },
           13.0F
       ).Key("output-auto-follow"),
-      Chip("Errors", static_cast<bool>(only_errors))
+      Chip(UseIdeString(::huxerui_ide::strings::output_only_errors, "Errors"), static_cast<bool>(only_errors))
           .OnChanged([only_errors](bool v) { only_errors = v; })
-          .With(Tooltip("Show Errors Only")),
-      clear_icon ? View(IconButton(*clear_icon, "Clear Output")
-                            .With(Tooltip("Clear Output"))
+          .With(Tooltip(UseIdeString(::huxerui_ide::strings::output_only_errors, "Show Errors Only"))),
+      clear_icon ? View(IconButton(*clear_icon, UseIdeString(::huxerui_ide::strings::output_clear, "Clear Output"))
+                            .With(Tooltip(UseIdeString(::huxerui_ide::strings::output_clear, "Clear Output")))
                             .OnClick([wb] { wb->ClearOutput(); }))
-                 : View(Button("Clear").OnClick([wb] { wb->ClearOutput(); })),
+                 : View(Button(UseIdeString(::huxerui_ide::strings::common_clear, "Clear"))
+                            .OnClick([wb] { wb->ClearOutput(); })),
     }.With(
         Frame{.height = 28.0F},
         Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
@@ -427,7 +432,10 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
     visible->empty()
         ? View(Column {
             Spacer(),
-            Text(static_cast<bool>(only_errors) ? "No error events recorded." : "Workbench activity output will appear here.")
+            Text(static_cast<bool>(only_errors)
+                     ? UseIdeString(::huxerui_ide::strings::output_empty_errors, "No error events recorded.")
+                     : UseIdeString(::huxerui_ide::strings::output_empty,
+                                    "Workbench activity output will appear here."))
                 .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
             Spacer(),
           }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg}))

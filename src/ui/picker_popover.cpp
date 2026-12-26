@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -822,6 +823,10 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
   const auto current_page = static_cast<RunPopoverPage>(static_cast<int>(page_state));
   const int saved_main_tab = static_cast<int>(main_tab_state);
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string back_label = UseIdeString(s::common_back, "Back");
+  const std::string refresh_devices_label = UseIdeString(s::cmd_refresh_devices, "Refresh Target Devices");
+
   // -- Sub-view: Target Devices (in-place drill-down, vertical VirtualList + auto search + Refresh) --
   if (current_page == RunPopoverPage::Devices) {
     std::vector<PickerItem> device_items;
@@ -845,20 +850,20 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     const auto refresh_icon = ResolveIdeIcon("refresh", 13.0F);
     View sub_header = Column {
       Row {
-        back_icon ? View(IconButton(*back_icon, "Back")
-                             .With(Tooltip("Back"))
+        back_icon ? View(IconButton(*back_icon, back_label)
+                             .With(Tooltip(back_label))
                              .OnClick([page_state, saved_main_tab] { page_state = saved_main_tab; })
                              .Key("run-config-back"))
-                  : View(Button("Back")
+                  : View(Button(back_label)
                              .OnClick([page_state, saved_main_tab] { page_state = saved_main_tab; })
                              .Key("run-config-back")),
-        Text("Target Device")
+        Text(UseIdeString(s::picker_target_device, "Target Device"))
             .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
                              .foreground = theme.colors.on_surface})
             .LineLimit(1)
             .With(Grow()),
-        refresh_icon ? View(IconButton(*refresh_icon, "Refresh Devices")
-                                .With(Tooltip("Refresh Target Devices"))
+        refresh_icon ? View(IconButton(*refresh_icon, refresh_devices_label)
+                                .With(Tooltip(refresh_devices_label))
                                 .OnClick([runtime] {
                                   (void)runtime->Commands()->Execute("ide.project.refreshDevices");
                                 })
@@ -879,8 +884,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
         ctx,
         popover_w,
         max_list_h,
-        "Filter devices...",
-        "No target devices detected.",
+        UseIdeString(s::picker_filter_devices, "Filter devices..."),
+        UseIdeString(s::picker_no_devices, "No target devices detected."),
         "run-config-popover",
         static_cast<int>(RunPopoverPage::Devices),
         false,
@@ -918,14 +923,14 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     const auto back_icon = ResolveIdeIcon("chevron_left", 14.0F);
     View sub_header = Column {
       Row {
-        back_icon ? View(IconButton(*back_icon, "Back")
-                             .With(Tooltip("Back"))
+        back_icon ? View(IconButton(*back_icon, back_label)
+                             .With(Tooltip(back_label))
                              .OnClick([page_state, saved_main_tab] { page_state = saved_main_tab; })
                              .Key("run-config-back"))
-                  : View(Button("Back")
+                  : View(Button(back_label)
                              .OnClick([page_state, saved_main_tab] { page_state = saved_main_tab; })
                              .Key("run-config-back")),
-        Text("Build Variant")
+        Text(UseIdeString(s::picker_build_variant, "Build Variant"))
             .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
                              .foreground = theme.colors.on_surface})
             .LineLimit(1)
@@ -945,8 +950,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
         ctx,
         popover_w,
         max_list_h,
-        "Filter variants...",
-        "No build variants available.",
+        UseIdeString(s::picker_filter_variants, "Filter variants..."),
+        UseIdeString(s::picker_no_variants, "No build variants available."),
         "run-config-popover",
         static_cast<int>(RunPopoverPage::Variants),
         false,
@@ -1039,7 +1044,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
   if (has_tasks) {
     std::vector<View> seg_items;
     seg_items.push_back(SegmentedTrackItem(
-        "Targets",
+        UseIdeString(s::picker_targets, "Targets"),
         target_count,
         cur_tab == 0,
         24.0F,
@@ -1050,7 +1055,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
         "run-config-tab-targets"
     ));
     seg_items.push_back(SegmentedTrackItem(
-        "Tasks",
+        UseIdeString(s::common_tasks, "Tasks"),
         task_items.size(),
         cur_tab == 1,
         24.0F,
@@ -1077,6 +1082,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
   // Pinned footer: Adaptive Variant row + Drill-down Device row + Project summary & Sync.
   std::vector<View> footer_rows;
   footer_rows.push_back(Divider());
+  const std::string variant_label = UseIdeString(s::picker_variant, "Variant");
+  const std::string device_label = UseIdeString(s::picker_device, "Device");
 
   if (sel_proj && !sel_proj->variants.empty()) {
     bool use_inline_segments = sel_proj->variants.size() <= 2;
@@ -1111,7 +1118,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
       }
       footer_rows.push_back(
           Row {
-            Text("Variant")
+            Text(variant_label)
                 .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
                                  .foreground = pal.muted_text})
                 .LineLimit(1),
@@ -1136,10 +1143,10 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
       footer_rows.push_back(
           Column {
             DrilldownFooterRow(
-                "Variant",
+                variant_label,
                 std::move(active_var_label),
                 "layers",
-                "Choose Build Variant (" + std::to_string(sel_proj->variants.size()) + " available)",
+                UseIdeString(s::picker_build_variant, "Build Variant"),
                 [page_state, main_tab_state, cur_tab] {
                   main_tab_state = cur_tab;
                   page_state = static_cast<int>(RunPopoverPage::Variants);
@@ -1163,10 +1170,10 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     footer_rows.push_back(
         Column {
           DrilldownFooterRow(
-              "Device",
+              device_label,
               dev_label,
               DeviceIconForPlatform(active_dev->platform),
-              "Choose Target Device (" + std::to_string(snap.devices.size()) + " available)",
+              UseIdeString(s::picker_target_device, "Target Device"),
               [page_state, main_tab_state, cur_tab] {
                 main_tab_state = cur_tab;
                 page_state = static_cast<int>(RunPopoverPage::Devices);
@@ -1178,7 +1185,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
   }
 
   const bool is_stale = !snap.stale_project_keys.empty();
-  const std::string proj_meta = sel_proj ? (sel_proj->name + " · " + sel_proj->system_id) : std::string("Workspace");
+  const std::string proj_meta =
+      sel_proj ? (sel_proj->name + " · " + sel_proj->system_id) : UseIdeString(s::common_workspace, "Workspace");
   footer_rows.push_back(Divider());
   footer_rows.push_back(
       Row {
@@ -1188,10 +1196,10 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
             .Overflow(TextOverflow::Ellipsis)
             .With(Grow()),
         CompactActionPill(
-            is_stale ? "Sync Needed" : "Sync",
+            UseIdeString(s::common_sync, "Sync"),
             "refresh",
             is_stale,
-            "Sync All Projects",
+            UseIdeString(s::cmd_sync_projects, "Sync Projects"),
             [runtime, ctx] {
               (void)ctx.Dismiss();
               (void)runtime->Commands()->Execute("ide.project.sync");
@@ -1214,7 +1222,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
       ctx,
       popover_w,
       max_list_h,
-      cur_tab == 0 ? "Filter targets..." : "Filter tasks...",
+      cur_tab == 0 ? UseIdeString(s::picker_filter_targets, "Filter targets...")
+                   : UseIdeString(s::picker_filter_tasks, "Filter tasks..."),
       cur_tab == 0 ? "No run configurations available." : "No tasks defined for this project.",
       "run-config-popover",
       cur_tab,
@@ -1275,13 +1284,14 @@ View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime,
     }.With(CrossAlign(CrossAxisAlignment::Stretch));
   }
 
+  namespace s = ::huxerui_ide::strings;
   return IdePickerCard(
       std::move(items),
       ctx,
       compact ? 256.0F : 276.0F,
       compact ? 184.0F : 284.0F,
-      "Filter branches...",
-      "No local branches found.",
+      UseIdeString(s::picker_filter_branches, "Filter branches..."),
+      UseIdeString(s::picker_no_branches, "No Git branches available."),
       "git-branch-popover",
       0,
       true,

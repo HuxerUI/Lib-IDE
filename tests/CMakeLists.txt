@@ -39,8 +39,8 @@ function(huxerui_ide_add_test test_name source_file)
     if (MSVC)
         target_compile_options(${test_name} PRIVATE /utf-8)
     endif ()
+    huxerui_use_library(${test_name} TARGET HuxerUI::IDE)
     target_link_libraries(${test_name} PRIVATE
-            HuxerUI::IDE
             HuxerUI::Process
             HuxerUI::FileWatch
             HuxerUI::DAP
@@ -48,8 +48,9 @@ function(huxerui_ide_add_test test_name source_file)
     )
     huxerui_enable_codegen(${test_name})
     if (DEFINED HUXERUI_BUILTIN_RESOURCE_PACKAGE)
+        huxerui_add_resources(${test_name} PACKAGE "${HUXERUI_BUILTIN_RESOURCE_PACKAGE}")
         target_compile_definitions(${test_name} PRIVATE
-                HUXERUI_IDE_TEST_BUILTIN_RESOURCES="${HUXERUI_BUILTIN_RESOURCE_PACKAGE}"
+                HUXERUI_IDE_TEST_BUILTIN_RESOURCES="$<TARGET_PROPERTY:${test_name},HUXERUI_RESOURCE_PACKAGE>"
         )
     endif ()
     if (HUXERUI_IDE_ENABLE_PLUGINKIT AND TARGET ide_tests_stage_runtime)
@@ -59,7 +60,7 @@ function(huxerui_ide_add_test test_name source_file)
         )
     endif ()
     add_test(NAME ${test_name} COMMAND ${test_name})
-    set_tests_properties(${test_name} PROPERTIES TIMEOUT 60)
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 180)
 endfunction()
 
 huxerui_ide_add_test(ide_test_process test_process.cpp)

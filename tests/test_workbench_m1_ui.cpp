@@ -643,6 +643,79 @@ int main() {
     EXPECT(minimal_rt->Menus()->ItemsInMenu("run").empty());
   }
 
+  // 12. Packaged SVG icon resolution & live bilingual i18n (`appearance.language` + host Locale).
+  {
+    ui.SetWindowMetrics({.viewport = {1280.0F, 800.0F}});
+    ui.PumpAndSettle();
+
+    // Every migrated SVG icon resolves from HuxerUI's packaged resource bundle (no hand-drawn VectorAsset).
+    for (const char* icon_id : {
+             "ide_default",
+             "extensions",
+             "panel_left",
+             "panel_left_active",
+             "panel_right",
+             "panel_right_active",
+             "panel_bottom",
+             "panel_bottom_active",
+             "view_split",
+             "diff_side_by_side",
+             "diff_unified",
+             "diff_align",
+             "debug_step_over",
+             "debug_step_into",
+             "debug_step_out",
+         }) {
+      EXPECT(runtime->ResolveIcon(icon_id, 16.0F).has_value());
+    }
+
+    // Default English locale renders canonical English Settings & Explorer chrome.
+    runtime->Workbench()->ShowPanel("ide.explorer", false);
+    runtime->OpenSettingsTab();
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("All Settings")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("Display Language")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("Explorer")).Exists());
+    if (runtime->Capabilities().platform_name != "macos") {
+      EXPECT(ui.Find(testing::UiSelector::Text("File")).Exists());
+    }
+
+    // Switch `appearance.language` to Simplified Chinese live — zero restart required.
+    EXPECT(runtime->Settings()->Set("appearance.language", std::string("zh-Hans")));
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("全部设置")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("界面语言")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("资源管理器")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("设置")).Exists());
+    if (runtime->Capabilities().platform_name != "macos") {
+      EXPECT(ui.Find(testing::UiSelector::Text("文件")).Exists());
+    }
+
+    // Switch explicitly back to English live.
+    EXPECT(runtime->Settings()->Set("appearance.language", std::string("en")));
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("All Settings")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("Display Language")).Exists());
+
+    // Switch to `"auto"` and verify it tracks host `Locale` overrides dynamically.
+    EXPECT(runtime->Settings()->Set("appearance.language", std::string("auto")));
+    ui.UpdateResourceConfiguration(ResourceConfiguration{.locale = Locale::FromLanguageTag("zh-CN")});
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("全部设置")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("界面语言")).Exists());
+
+    ui.UpdateResourceConfiguration(ResourceConfiguration{.locale = Locale::Default()});
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("All Settings")).Exists());
+    EXPECT(runtime->Documents()->Close("settings://preferences"));
+    ui.Pump();
+  }
+
   std::error_code ec;
   std::filesystem::remove_all(temp_dir, ec);
 

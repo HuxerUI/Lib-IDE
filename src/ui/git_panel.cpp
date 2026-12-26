@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -180,6 +181,12 @@ View GitSectionRow(std::string title,
   const auto minus_icon = ResolveIdeIcon("minus", 13.0F);
   const auto discard_icon = ResolveIdeIcon("discard", 12.5F);
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string discard_all_label = UseIdeString(s::git_discard_all, "Discard All Changes");
+  const std::string stage_label =
+      staged_section ? UseIdeString(s::git_unstage_all, "Unstage All Changes")
+                     : UseIdeString(s::git_stage_all, "Stage All Changes");
+
   return Row {
     Text(std::move(title))
         .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
@@ -187,14 +194,13 @@ View GitSectionRow(std::string title,
         .LineLimit(1)
         .With(Grow()),
     !staged_section && count > 0 && discard_icon && on_discard_all
-        ? View(IconButton(*discard_icon, "Discard All Changes")
-                   .With(Tooltip("Discard All Changes"))
+        ? View(IconButton(*discard_icon, discard_all_label)
+                   .With(Tooltip(discard_all_label))
                    .OnClick(std::move(on_discard_all)))
         : View{},
     count > 0 && on_stage_all && (staged_section ? minus_icon.has_value() : plus_icon.has_value())
-        ? View(IconButton(staged_section ? *minus_icon : *plus_icon,
-                          staged_section ? "Unstage All" : "Stage All")
-                   .With(Tooltip(staged_section ? "Unstage All Changes" : "Stage All Changes"))
+        ? View(IconButton(staged_section ? *minus_icon : *plus_icon, stage_label)
+                   .With(Tooltip(stage_label))
                    .OnClick(std::move(on_stage_all)))
         : View{},
     show_count
@@ -241,6 +247,12 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
   }
   file_uri += rel_path;
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string open_file_label = UseIdeString(s::common_open_file, "Open File");
+  const std::string discard_label = UseIdeString(s::git_discard_changes, "Discard Changes");
+  const std::string toggle_stage_label =
+      staged ? UseIdeString(s::git_unstage, "Unstage Changes") : UseIdeString(s::git_stage, "Stage Changes");
+
   return Row {
     file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
     Text(fname)
@@ -255,16 +267,16 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
                    .Overflow(TextOverflow::StartEllipsis)
                    .With(Grow())),
     static_cast<bool>(hovered) && open_icon
-        ? View(IconButton(*open_icon, "Open File").With(Tooltip("Open File")).OnClick(on_open_file))
+        ? View(IconButton(*open_icon, open_file_label).With(Tooltip(open_file_label)).OnClick(on_open_file))
         : View{},
     static_cast<bool>(hovered) && !staged && discard_icon && on_discard
-        ? View(IconButton(*discard_icon, "Discard Changes")
-                   .With(Tooltip("Discard Changes"))
+        ? View(IconButton(*discard_icon, discard_label)
+                   .With(Tooltip(discard_label))
                    .OnClick(on_discard))
         : View{},
     static_cast<bool>(hovered) && stage_icon
-        ? View(IconButton(*stage_icon, staged ? "Unstage File" : "Stage File")
-                   .With(Tooltip(staged ? "Unstage Changes" : "Stage Changes"))
+        ? View(IconButton(*stage_icon, toggle_stage_label)
+                   .With(Tooltip(toggle_stage_label))
                    .OnClick(on_toggle_stage))
         : View{},
     Text(std::move(letter))
@@ -278,20 +290,23 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
       .On<ViewEvents::ContextMenuRequested>(
           [runtime, menu, clipboard, file_uri, rel_path, staged, on_open_diff, on_open_file, on_toggle_stage,
            on_discard](Point pt) {
+            namespace s = ::huxerui_ide::strings;
             std::vector<MenuEntry> entries;
-            entries.push_back(MakeIdeMenuItem("file_diff", "Open Changes (Diff)", on_open_diff));
-            entries.push_back(MakeIdeMenuItem("external_link", "Open File", on_open_file));
+            entries.push_back(MakeIdeMenuItem("file_diff", GetIdeString(runtime.get(), s::git_open_diff, "Open Changes (Diff)"), on_open_diff));
+            entries.push_back(MakeIdeMenuItem("external_link", GetIdeString(runtime.get(), s::common_open_file, "Open File"), on_open_file));
             entries.push_back(MenuSection{});
             entries.push_back(MakeIdeMenuItem(staged ? "minus" : "plus",
-                                              staged ? "Unstage Changes" : "Stage Changes", on_toggle_stage));
+                                              staged ? GetIdeString(runtime.get(), s::git_unstage, "Unstage Changes")
+                                                     : GetIdeString(runtime.get(), s::git_stage, "Stage Changes"),
+                                              on_toggle_stage));
             if (!staged && on_discard) {
-              entries.push_back(MakeIdeMenuItem("discard", "Discard Changes...", on_discard));
+              entries.push_back(MakeIdeMenuItem("discard", GetIdeString(runtime.get(), s::git_discard_changes_ellipsis, "Discard Changes..."), on_discard));
             }
             entries.push_back(MenuSection{});
-            entries.push_back(MakeIdeMenuItem("copy", "Copy Relative Path", [runtime, clipboard, rel_path] {
+            entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::git_copy_rel_path, "Copy Relative Path"), [runtime, clipboard, rel_path] {
               CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
             }));
-            entries.push_back(MakeIdeMenuItem("folder_tree", "Reveal in Explorer", [runtime, file_uri] {
+            entries.push_back(MakeIdeMenuItem("folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer"), [runtime, file_uri] {
               runtime->Workbench()->RevealInExplorer(file_uri);
             }));
             menu.ShowAt(pt, std::move(entries));
@@ -322,6 +337,12 @@ View GitFolderRow(std::string folder_label,
   const auto stage_icon = ResolveIdeIcon(staged ? "minus" : "plus", 12.5F);
   const auto discard_icon = ResolveIdeIcon("discard", 12.0F);
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string discard_folder_label = UseIdeString(s::git_discard_folder, "Discard Changes in Folder");
+  const std::string discard_folder_ellipsis = UseIdeString(s::git_discard_folder_ellipsis, "Discard All in Folder...");
+  const std::string stage_folder_label =
+      staged ? UseIdeString(s::git_unstage, "Unstage Changes") : UseIdeString(s::git_stage, "Stage Changes");
+
   return Row {
     folder_icon ? View(Image(*folder_icon).Tint(theme.colors.on_surface_variant).With(Frame{.width = 13.5F, .height = 13.5F}))
                 : View{},
@@ -332,13 +353,13 @@ View GitFolderRow(std::string folder_label,
         .Overflow(TextOverflow::MiddleEllipsis)
         .With(Grow()),
     static_cast<bool>(hovered) && !staged && discard_icon && on_discard_folder
-        ? View(IconButton(*discard_icon, "Discard Folder Changes")
-                   .With(Tooltip("Discard Changes in Folder"))
+        ? View(IconButton(*discard_icon, discard_folder_label)
+                   .With(Tooltip(discard_folder_label))
                    .OnClick(on_discard_folder))
         : View{},
     static_cast<bool>(hovered) && stage_icon && on_toggle_stage_folder
-        ? View(IconButton(*stage_icon, staged ? "Unstage Folder" : "Stage Folder")
-                   .With(Tooltip(staged ? "Unstage Folder" : "Stage Folder"))
+        ? View(IconButton(*stage_icon, stage_folder_label)
+                   .With(Tooltip(stage_folder_label))
                    .OnClick(on_toggle_stage_folder))
         : View{},
     file_count > 0
@@ -352,15 +373,15 @@ View GitFolderRow(std::string folder_label,
       Tooltip(full_dir_path)
   )
       .On<ViewEvents::ContextMenuRequested>(
-          [menu, staged, on_toggle_stage_folder, on_discard_folder](Point pt) {
+          [menu, staged, on_toggle_stage_folder, on_discard_folder, stage_folder_label, discard_folder_ellipsis](Point pt) {
             std::vector<MenuEntry> entries;
             if (on_toggle_stage_folder) {
               entries.push_back(MakeIdeMenuItem(staged ? "minus" : "plus",
-                                                staged ? "Unstage All in Folder" : "Stage All in Folder",
+                                                stage_folder_label,
                                                 on_toggle_stage_folder));
             }
             if (!staged && on_discard_folder) {
-              entries.push_back(MakeIdeMenuItem("discard", "Discard All in Folder...", on_discard_folder));
+              entries.push_back(MakeIdeMenuItem("discard", discard_folder_ellipsis, on_discard_folder));
             }
             if (!entries.empty()) {
               menu.ShowAt(pt, std::move(entries));
@@ -454,8 +475,9 @@ View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
                        : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
   const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
+  namespace s = ::huxerui_ide::strings;
   return Row {
-    Text("Amend")
+    Text(UseIdeString(s::git_amend, "Amend"))
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium), .foreground = fg})
         .LineLimit(1),
   }.With(
@@ -466,7 +488,7 @@ View GitAmendToggleButton(bool active, std::function<void()> on_toggle) {
       Border(border_c, (is_m3 && active) ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
-      Tooltip("Amend Previous Commit")
+      Tooltip(UseIdeString(s::git_amend_tooltip, "Amend Previous Commit"))
   )
       .OnClick(std::move(on_toggle))
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
@@ -560,10 +582,11 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto expanded_commit_files = UseState<std::vector<GitCommitFileDelta>>({});
   auto selected_key = UseState<std::string>(std::string{});
 
+  namespace s = ::huxerui_ide::strings;
   if (!IdeGitService::IsSupported()) {
     return Column {
       Spacer(),
-      Text("Git is unavailable on this platform.")
+      Text(UseIdeString(s::git_unavailable, "Git is unavailable on this platform."))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
       Spacer(),
     }.With(Grow(), Padding(theme.spacing.medium), CrossAlign(CrossAxisAlignment::Center));
@@ -574,7 +597,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       return Column {
         Spacer(),
         ProgressCircle().Key("git-initial-scan-spinner"),
-        Text("Scanning Git repository...")
+        Text(UseIdeString(s::git_scanning, "Scanning Git repository..."))
             .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
         Spacer(),
       }.With(
@@ -589,15 +612,15 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       Spacer(),
       git_icon ? View(Image(*git_icon).Tint(theme.colors.on_surface_variant).With(Frame{.width = 24.0F, .height = 24.0F}))
                : View{},
-      Text("Not a Git Repository")
+      Text(UseIdeString(s::git_not_repo, "Not a Git Repository"))
           .Style(TextStyle{.font = Font::System(13.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
       ws.active_folder_uri.empty()
-          ? View(Text("Open a folder to inspect changes or initialize Git.")
+          ? View(Text(UseIdeString(s::git_not_repo_no_folder, "Open a folder to inspect changes or initialize Git."))
                      .Align(TextAlign::Center)
                      .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}))
           : GitPrimaryActionButton(
-                "Initialize Repository",
+                UseIdeString(s::git_init_repo, "Initialize Repository"),
                 [runtime, tasks, folder_uri = ws.active_folder_uri] {
                   tasks.Launch([runtime, folder_uri]() -> Task<void> {
                     auto resolved = co_await runtime->Vfs()->ResolveAsync(folder_uri);
@@ -670,14 +693,15 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     tasks.Launch([runtime, file_uri]() -> Task<void> { (void)co_await runtime->Documents()->OpenUriAsync(file_uri); });
   };
 
-  auto confirm_discard_paths = [runtime, tasks, dialog](std::vector<std::string> paths, std::string title) {
+  auto confirm_discard_paths = [runtime, tasks, dialog](std::vector<std::string> paths, std::string target_label) {
     if (paths.empty()) return;
+    namespace s = ::huxerui_ide::strings;
     dialog.Show(
-        std::move(title),
-        "This permanently reverts working-tree edits or removes untracked files for " +
-            std::to_string(paths.size()) + " path(s).",
-        "Discard",
-        "Cancel",
+        GetIdeString(runtime.get(), s::git_discard_title, "Discard Changes?"),
+        GetIdeFormat(runtime.get(), StringVariant::Format(s::git_discard_body_fmt, target_label),
+                     "Discard all uncommitted changes in \"" + target_label + "\"? This cannot be undone."),
+        GetIdeString(runtime.get(), s::git_discard_changes, "Discard Changes"),
+        GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
         [runtime, tasks, list = std::move(paths)]() mutable {
           tasks.Launch([runtime, targets = std::move(list)]() mutable -> Task<void> {
             auto res = co_await runtime->Git()->DiscardFilesAsync(std::move(targets));
@@ -854,13 +878,13 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     };
     create_branch_bar = Row {
       TextField(new_branch_name)
-          .Placeholder("New branch name...")
+          .Placeholder(UseIdeString(s::git_new_branch_placeholder, "New branch name..."))
           .OnChanged([new_branch_name](const TextEditingValue& v) { new_branch_name = v; })
           .OnSubmitted(do_create_branch)
           .With(Grow()),
-      check_icon ? View(IconButton(*check_icon, "Create Branch").OnClick(do_create_branch))
-                 : View(Button("Create").OnClick(do_create_branch)),
-      close_icon ? View(IconButton(*close_icon, "Cancel").OnClick([creating_branch, new_branch_name] {
+      check_icon ? View(IconButton(*check_icon, UseIdeString(s::common_create, "Create")).OnClick(do_create_branch))
+                 : View(Button(UseIdeString(s::common_create, "Create")).OnClick(do_create_branch)),
+      close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel")).OnClick([creating_branch, new_branch_name] {
                      creating_branch = false;
                      new_branch_name = TextEditingValue{};
                    }))
@@ -877,10 +901,10 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   if (static_cast<bool>(filter_open)) {
     filter_bar = Row {
       TextField(filter_query)
-          .Placeholder("Filter changed files...")
+          .Placeholder(UseIdeString(s::git_filter_placeholder, "Filter changed files..."))
           .OnChanged([filter_query](const TextEditingValue& v) { filter_query = v; })
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close Filter").OnClick([filter_open, filter_query] {
+      close_icon ? View(IconButton(*close_icon, UseIdeString(s::explorer_close_filter, "Close Filter")).OnClick([filter_open, filter_query] {
                      filter_open = false;
                      filter_query = TextEditingValue{};
                    }))
@@ -899,7 +923,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     auto sec = std::make_shared<GitScmItem>();
     sec->kind = GitScmItemKind::Section;
     sec->key = "sec:staged";
-    sec->label = "Staged Changes";
+    sec->label = UseIdeString(s::git_staged_changes, "Staged Changes");
     sec->staged = true;
     sec->count = staged_count;
     sec->children = build_change_children(staged_leaves, true);
@@ -909,7 +933,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     auto sec = std::make_shared<GitScmItem>();
     sec->kind = GitScmItemKind::Section;
     sec->key = "sec:changes";
-    sec->label = "Changes";
+    sec->label = UseIdeString(s::git_changes, "Changes");
     sec->staged = false;
     sec->count = unstaged_count;
     sec->batch_paths = all_unstaged_paths;
@@ -918,7 +942,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       auto hint = std::make_shared<GitScmItem>();
       hint->kind = GitScmItemKind::EmptyHint;
       hint->key = "hint:changes";
-      hint->label = filter_lower.empty() ? "Working tree clean" : "No matching changed files";
+      hint->label = UseIdeString(s::git_clean_working_tree, "Working tree is clean.");
       sec->children.push_back(std::move(hint));
     }
     scm_roots.push_back(std::move(sec));
@@ -930,7 +954,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     auto sec = std::make_shared<GitScmItem>();
     sec->kind = GitScmItemKind::Section;
     sec->key = "sec:commits";
-    sec->label = "Commits";
+    sec->label = UseIdeString(s::git_commits, "Commits");
     sec->count = commit_list.size();
     for (const auto& c : commit_list) {
       auto c_item = std::make_shared<GitScmItem>();
@@ -1005,14 +1029,21 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     scm_roots.push_back(std::move(sec));
   }
 
-  std::string commit_btn_label = is_amend ? "Amend Commit" : "Commit";
+  std::string commit_btn_label =
+      is_amend ? UseIdeString(s::git_amend_commit, "Amend Commit") : UseIdeString(s::git_commit, "Commit");
   if (!is_amend) {
     if (staged_count > 0) {
-      commit_btn_label = "Commit (" + std::to_string(staged_count) + " Staged)";
+      commit_btn_label = UseIdeString(s::git_commit, "Commit") + " (" + std::to_string(staged_count) + ")";
     } else if (unstaged_count > 0) {
-      commit_btn_label = "Stage All & Commit";
+      commit_btn_label = UseIdeString(s::git_stage_all_commit, "Stage All & Commit");
     }
   }
+
+  const std::string switch_branch_tip = UseIdeString(s::git_switch_branch, "Switch Branch");
+  const std::string create_branch_label = UseIdeString(s::git_create_branch, "Create New Branch...");
+  const std::string refresh_git_tip = UseIdeString(s::git_refresh_tooltip, "Refresh Git Status");
+  const std::string scanning_git_tip = UseIdeString(s::status_scanning_git_tooltip, "Scanning Git status...");
+  const std::string more_git_label = UseIdeString(s::git_more_actions, "More Git Actions");
 
   return Column {
     // Interactive Branch Switcher & View-Mode / Stash / Refresh Toolbar
@@ -1034,9 +1065,9 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           CrossAlign(CrossAxisAlignment::Center),
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand),
-          Tooltip("Switch Branch")
-      ).OnClick([runtime, tasks, popup, branch_anchor, creating_branch, commits_open, load_commits] {
-        tasks.Launch([runtime, popup, branch_anchor, creating_branch, commits_open, load_commits]() -> Task<void> {
+          Tooltip(switch_branch_tip)
+      ).OnClick([runtime, tasks, popup, branch_anchor, creating_branch, commits_open, load_commits, create_branch_label] {
+        tasks.Launch([runtime, popup, branch_anchor, creating_branch, commits_open, load_commits, create_branch_label]() -> Task<void> {
           auto res = co_await runtime->Git()->ListBranchesAsync();
           std::vector<GitBranchInfo> branches;
           if (res.Succeeded()) {
@@ -1050,7 +1081,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
               AnchorPlacement{AnchorSide::Below, AnchorAlignment::Start},
               PickerFooterAction{
                   .icon_id = "plus",
-                  .label = "Create New Branch...",
+                  .label = create_branch_label,
                   .on_click = [creating_branch] { creating_branch = true; },
               },
               [commits_open, load_commits](const std::string&) {
@@ -1066,14 +1097,14 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       IdeIconToggle(
           is_tree ? "tree_view" : "list_view",
           is_tree,
-          is_tree ? "View as Flat List" : "View as Directory Tree",
+          is_tree ? UseIdeString(s::git_view_list, "List View") : UseIdeString(s::git_view_tree, "Tree View"),
           [tree_view] { tree_view = !static_cast<bool>(tree_view); },
           13.5F
       ).Key("git-toggle-tree"),
       IdeIconToggle(
           "filter",
           static_cast<bool>(filter_open),
-          "Filter Changed Files",
+          UseIdeString(s::git_filter_placeholder, "Filter changed files..."),
           [filter_open, filter_query] {
             const bool next = !static_cast<bool>(filter_open);
             filter_open = next;
@@ -1081,9 +1112,9 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           },
           13.5F
       ),
-      refresh_icon ? View(IconButton(*refresh_icon, "Refresh Git Status")
+      refresh_icon ? View(IconButton(*refresh_icon, refresh_git_tip)
                               .With(Enabled(!is_busy),
-                                    Tooltip(is_busy ? "Scanning Git status..." : "Refresh Status"))
+                                    Tooltip(is_busy ? scanning_git_tip : refresh_git_tip))
                               .OnClick([runtime, tasks, commits_open, load_commits] {
                                 tasks.Launch([runtime]() -> Task<void> {
                                   (void)co_await runtime->Git()->RefreshStatusAsync();
@@ -1094,15 +1125,16 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                               }))
                    : View{},
       more_icon
-          ? View(IconButton(*more_icon, "More Git Actions")
-                     .With(more_anchor, Tooltip("More Git Actions"))
+          ? View(IconButton(*more_icon, more_git_label)
+                     .With(more_anchor, Tooltip(more_git_label))
                      .OnClick([runtime, tasks, menu, more_anchor, creating_branch, tree_view, collapsed_dirs] {
+                       namespace s = ::huxerui_ide::strings;
                        std::vector<MenuEntry> entries;
-                       entries.push_back(MakeIdeMenuItem("plus", "Create New Branch...", [creating_branch] {
+                       entries.push_back(MakeIdeMenuItem("plus", GetIdeString(runtime.get(), s::git_create_branch, "Create New Branch..."), [creating_branch] {
                          creating_branch = true;
                        }));
                        entries.push_back(MenuSection{});
-                       entries.push_back(MakeIdeMenuItem("stash_save", "Stash Changes", [runtime, tasks] {
+                       entries.push_back(MakeIdeMenuItem("stash_save", GetIdeString(runtime.get(), s::git_stash_changes, "Stash Changes"), [runtime, tasks] {
                          tasks.Launch([runtime]() -> Task<void> {
                            auto res = co_await runtime->Git()->SaveStashAsync("WIP", false);
                            if (res.Succeeded()) {
@@ -1112,7 +1144,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                            }
                          });
                        }));
-                       entries.push_back(MakeIdeMenuItem("stash_save", "Stash (Include Untracked)", [runtime, tasks] {
+                       entries.push_back(MakeIdeMenuItem("stash_save", GetIdeString(runtime.get(), s::git_stash_untracked, "Stash (Include Untracked)"), [runtime, tasks] {
                          tasks.Launch([runtime]() -> Task<void> {
                            auto res = co_await runtime->Git()->SaveStashAsync("WIP (untracked)", true);
                            if (res.Succeeded()) {
@@ -1122,7 +1154,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                            }
                          });
                        }));
-                       entries.push_back(MakeIdeMenuItem("stash_pop", "Pop Latest Stash", [runtime, tasks] {
+                       entries.push_back(MakeIdeMenuItem("stash_pop", GetIdeString(runtime.get(), s::git_pop_stash, "Pop Latest Stash"), [runtime, tasks] {
                          tasks.Launch([runtime]() -> Task<void> {
                            auto res = co_await runtime->Git()->PopLatestStashAsync();
                            if (res.Succeeded()) {
@@ -1133,19 +1165,19 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                          });
                        }));
                        entries.push_back(MenuSection{});
-                       entries.push_back(MakeIdeMenuItem("plus", "Stage All Changes", [runtime, tasks] {
+                       entries.push_back(MakeIdeMenuItem("plus", GetIdeString(runtime.get(), s::git_stage_all, "Stage All Changes"), [runtime, tasks] {
                          tasks.Launch([runtime]() -> Task<void> {
                            (void)co_await runtime->Git()->StageAllAsync();
                          });
                        }));
-                       entries.push_back(MakeIdeMenuItem("minus", "Unstage All Changes", [runtime, tasks] {
+                       entries.push_back(MakeIdeMenuItem("minus", GetIdeString(runtime.get(), s::git_unstage_all, "Unstage All Changes"), [runtime, tasks] {
                          tasks.Launch([runtime]() -> Task<void> {
                            (void)co_await runtime->Git()->UnstageAllAsync();
                          });
                        }));
                        if (static_cast<bool>(tree_view)) {
                          entries.push_back(MenuSection{});
-                         entries.push_back(MakeIdeMenuItem("expand_all", "Expand All Folders", [collapsed_dirs] {
+                         entries.push_back(MakeIdeMenuItem("expand_all", GetIdeString(runtime.get(), s::git_expand_all, "Expand All Folders"), [collapsed_dirs] {
                            collapsed_dirs = {};
                          }));
                        }
@@ -1168,7 +1200,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     Column {
       TextField(commit_message)
           .LineLimits(TextFieldLineLimits::MultiLine(2, 5))
-          .Placeholder("Message (Cmd/Ctrl+Enter to commit)")
+          .Placeholder(UseIdeString(s::git_commit_placeholder, "Message (Cmd/Ctrl+Enter to commit)"))
           .OnChanged([commit_message](const TextEditingValue& v) { commit_message = v; })
           .On<ViewEvents::KeyIntercept>([run_commit](const KeyEvent& ev) {
             if (ev.type == KeyEventType::Down && ev.key == Key::Enter &&
@@ -1396,7 +1428,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         .ShowIndentGuides(is_tree)
         .ExpandOnSingleClick(true)
         .ItemExtent(25.0F)
-        .Label("Source Control")
+        .Label(UseIdeString(s::panel_git, "Source Control"))
         .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }

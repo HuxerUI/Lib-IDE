@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -255,28 +256,32 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto err_icon = ResolveIdeIcon("circle_x", 13.0F);
   const auto warn_icon = ResolveIdeIcon("warning", 13.0F);
 
-  std::string status_label = "Ready";
+  namespace s = ::huxerui_ide::strings;
+  std::string status_label = UseIdeString(s::common_ready, "Ready");
   Color status_color = pal.muted_text;
   std::optional<VectorAsset> status_icon;
   switch (snap.execution.status) {
     case ProjectExecutionStatus::Running:
       status_label = snap.execution.kind == ProjectExecutionKind::Sync
-                         ? "Syncing..."
-                         : (snap.execution.kind == ProjectExecutionKind::Run ? "Running..." : "Building...");
+                         ? UseIdeString(s::build_status_syncing, "Syncing...")
+                         : (snap.execution.kind == ProjectExecutionKind::Run
+                                ? UseIdeString(s::build_status_running, "Running...")
+                                : UseIdeString(s::build_status_building, "Building..."));
       status_color = theme.colors.primary;
       break;
     case ProjectExecutionStatus::Succeeded:
-      status_label = "Succeeded";
+      status_label = UseIdeString(s::build_status_succeeded, "Succeeded");
       status_color = pal.git_added;
       status_icon = ok_icon;
       break;
     case ProjectExecutionStatus::Failed:
-      status_label = "Failed (exit " + std::to_string(snap.execution.exit_code) + ")";
+      status_label = UseIdeFormat(StringVariant::Format(s::build_status_failed_fmt, snap.execution.exit_code),
+                                  "Failed (exit " + std::to_string(snap.execution.exit_code) + ")");
       status_color = pal.git_deleted;
       status_icon = err_icon;
       break;
     case ProjectExecutionStatus::Stopped:
-      status_label = "Stopped";
+      status_label = UseIdeString(s::build_status_stopped, "Stopped");
       status_color = pal.git_warning;
       status_icon = warn_icon;
       break;
@@ -322,15 +327,20 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
     body = Column {
       Spacer(),
       Text(has_projects
-               ? (static_cast<bool>(problems_only) ? "No errors or warnings in current log."
-                                                   : "Select Build, Run, or Sync to stream live project output here.")
-               : "No recognized project in this workspace.")
+               ? (static_cast<bool>(problems_only)
+                      ? UseIdeString(s::build_empty_no_problems, "No errors or warnings in current log.")
+                      : UseIdeString(s::build_empty_prompt,
+                                     "Select Build, Run, or Sync to stream live project output here."))
+               : UseIdeString(s::build_empty_no_projects, "No recognized project in this workspace."))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
       has_projects && can_spawn && !is_busy && !static_cast<bool>(problems_only)
           ? View(Row {
-                Button("Build").OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); }),
-                Button("Run").OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); }),
-                Button("Sync").OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); }),
+                Button(UseIdeString(s::common_build, "Build"))
+                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); }),
+                Button(UseIdeString(s::common_run, "Run"))
+                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); }),
+                Button(UseIdeString(s::common_sync, "Sync"))
+                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); }),
             }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)))
           : View{},
       Spacer(),
@@ -360,7 +370,8 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
                      .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(4.0F)))
           : View{},
       snap.execution.error_count > 0
-          ? View(Text(std::to_string(snap.execution.error_count) + " err")
+          ? View(Text(UseIdeFormat(StringVariant::Format(s::build_err_badge_fmt, snap.execution.error_count),
+                                   std::to_string(snap.execution.error_count) + " err"))
                      .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
                                       .foreground = pal.git_deleted})
                      .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
@@ -368,7 +379,8 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
                            CornerRadius(4.0F)))
           : View{},
       snap.execution.warning_count > 0
-          ? View(Text(std::to_string(snap.execution.warning_count) + " warn")
+          ? View(Text(UseIdeFormat(StringVariant::Format(s::build_warn_badge_fmt, snap.execution.warning_count),
+                                   std::to_string(snap.execution.warning_count) + " warn"))
                      .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
                                       .foreground = pal.git_warning})
                      .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
@@ -379,7 +391,8 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
       IdeIconToggle(
           "arrow_down",
           follow_on,
-          follow_on ? "Auto-Scroll to End (On)" : "Auto-Scroll to End (Paused — Click to Resume)",
+          follow_on ? UseIdeString(s::output_auto_follow_on, "Auto-Scroll to End (On)")
+                    : UseIdeString(s::output_auto_follow_off, "Auto-Scroll to End (Paused — Click to Resume)"),
           [auto_follow, tracker, scroll_ctrl, line_count] {
             const bool next = !static_cast<bool>(auto_follow);
             tracker->paused_by_user_scroll = false;
@@ -394,7 +407,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
       IdeIconToggle(
           "filter",
           static_cast<bool>(problems_only),
-          "Filter Errors & Warnings Only",
+          UseIdeString(s::build_filter_problems, "Filter Errors & Warnings Only"),
           [problems_only] { problems_only = !static_cast<bool>(problems_only); },
           13.0F
       ).Key("build-filter-problems"),
@@ -405,7 +418,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
                                .Tint(static_cast<bool>(tasks_hovered) ? theme.colors.on_surface : pal.muted_text)
                                .With(Frame{.width = 12.0F, .height = 12.0F}))
                     : View{},
-                Text("Tasks")
+                Text(UseIdeString(s::common_tasks, "Tasks"))
                     .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium),
                                      .foreground = static_cast<bool>(tasks_hovered) ? theme.colors.on_surface
                                                                                     : theme.colors.on_surface_variant})
@@ -426,7 +439,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
                          Border(pal.hairline, 1.0F),
                          CornerRadius(5.0F),
                          PointerCursor(PointerCursorKind::Hand),
-                         Tooltip("Run Project Task")
+                         Tooltip(UseIdeString(s::build_run_task_tooltip, "Run Project Task"))
                      )
                      .OnClick([runtime, app_tasks, tasks_menu, tasks_anchor, active_project_key,
                                active_project_tasks] {
@@ -500,29 +513,29 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
                      .Key("build-panel-tasks"))
           : View{},
       has_projects && can_spawn && !is_busy && build_icon
-          ? View(IconButton(*build_icon, "Build Active Target")
-                     .With(Tooltip("Build Active Target"))
+          ? View(IconButton(*build_icon, UseIdeString(s::cmd_build_active, "Build Active Target"))
+                     .With(Tooltip(UseIdeString(s::cmd_build_active, "Build Active Target")))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); }))
           : View{},
       has_projects && can_spawn && !is_busy && play_icon
-          ? View(IconButton(*play_icon, "Run Active Configuration")
-                     .With(Foreground(pal.git_added), Tooltip("Run Active Configuration"))
+          ? View(IconButton(*play_icon, UseIdeString(s::cmd_run_active, "Run Active Configuration"))
+                     .With(Foreground(pal.git_added), Tooltip(UseIdeString(s::cmd_run_active, "Run Active Configuration")))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); }))
           : View{},
       is_busy && stop_icon
-          ? View(IconButton(*stop_icon, "Stop")
-                     .With(Foreground(pal.git_deleted), Tooltip("Stop Running Process"))
+          ? View(IconButton(*stop_icon, UseIdeString(s::common_stop, "Stop"))
+                     .With(Foreground(pal.git_deleted), Tooltip(UseIdeString(s::build_stop_tooltip, "Stop Running Process")))
                      .OnClick([runtime] { runtime->Projects()->StopActive(); })
                      .Key("build-panel-stop"))
           : View{},
       has_projects && !is_busy && refresh_icon
-          ? View(IconButton(*refresh_icon, "Sync Projects")
-                     .With(Tooltip("Sync Projects"))
+          ? View(IconButton(*refresh_icon, UseIdeString(s::cmd_sync_projects, "Sync Projects"))
+                     .With(Tooltip(UseIdeString(s::cmd_sync_projects, "Sync Projects")))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); }))
           : View{},
       clear_icon
-          ? View(IconButton(*clear_icon, "Clear Output")
-                     .With(Tooltip("Clear Build Output"))
+          ? View(IconButton(*clear_icon, UseIdeString(s::output_clear, "Clear Output"))
+                     .With(Tooltip(UseIdeString(s::build_clear_tooltip, "Clear Build Output")))
                      .OnClick([runtime] { runtime->Projects()->ClearLogs(); }))
           : View{},
     }.With(

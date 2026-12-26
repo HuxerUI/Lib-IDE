@@ -1,5 +1,6 @@
 #include "ui/internal_ui.h"
 #include "ui/debug_gutter_icons.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -1753,8 +1754,12 @@ View EditorHoverCard(
 
   std::vector<View> sections;
 
+  namespace s = ::huxerui_ide::strings;
   if (hover_state->debug_eval) {
     const auto& ev = *hover_state->debug_eval;
+    const std::string add_watch_tip = UseIdeFormat(
+        StringVariant::Format(s::editor_add_watch_fmt, ev.expression),
+        "Add '" + ev.expression + "' to Watch");
     sections.push_back(
         Column {
           Row {
@@ -1771,8 +1776,8 @@ View EditorHoverCard(
                            .Overflow(TextOverflow::Ellipsis))
                 : View{},
             on_add_watch && plus_icon
-                ? View(IconButton(*plus_icon, "Add to Watch")
-                           .With(Tooltip("Add '" + ev.expression + "' to Watch"))
+                ? View(IconButton(*plus_icon, UseIdeString(s::debug_add_watch, "Add to Watch"))
+                           .With(Tooltip(add_watch_tip))
                            .OnClick([on_add_watch, expr = ev.expression] { on_add_watch(expr); }))
                 : View{},
           }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -1849,7 +1854,7 @@ View EditorHoverCard(
               spark_icon
                   ? View(Image(*spark_icon).Tint(theme.colors.primary).With(Frame{.width = 11.5F, .height = 11.5F}))
                   : View{},
-              Text("Quick Fix...")
+              Text(UseIdeString(s::editor_quick_fix_ellipsis, "Quick Fix..."))
                   .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium),
                                    .foreground = theme.colors.primary}),
             }.With(
@@ -2189,14 +2194,16 @@ View EditorCodeActionsCard(
     );
   }
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string close_label = UseIdeString(s::common_close, "Close");
   return Column {
     Row {
-      Text("Quick Fix")
+      Text(UseIdeString(s::editor_quick_fix, "Quick Fix"))
           .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface})
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close").OnClick(on_close))
-                 : View(Button("Close").OnClick(on_close)),
+      close_icon ? View(IconButton(*close_icon, close_label).OnClick(on_close))
+                 : View(Button(close_label).OnClick(on_close)),
     }.With(CrossAlign(CrossAxisAlignment::Center)),
     Divider(),
     ScrollView(Column(std::move(rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
@@ -2259,17 +2266,18 @@ View EditorRenameBar(
     });
   };
 
+  namespace s = ::huxerui_ide::strings;
   return Row {
-    Text("Rename")
+    Text(UseIdeString(s::common_rename, "Rename"))
         .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
                          .foreground = theme.colors.primary}),
     TextField(input_state)
-        .Placeholder("New symbol name...")
+        .Placeholder(UseIdeString(s::editor_rename_placeholder, "New symbol name..."))
         .OnChanged([input_state](const TextEditingValue& v) { input_state = v; })
         .OnSubmitted(commit)
         .With(focus, Frame{.width = 200.0F}, Grow()),
-    Button("Apply").OnClick(commit),
-    close_icon ? View(IconButton(*close_icon, "Cancel Rename").OnClick([open_state] { open_state = false; }))
+    Button(UseIdeString(s::common_apply, "Apply")).OnClick(commit),
+    close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel")).OnClick([open_state] { open_state = false; }))
                : View{},
   }.With(
       Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
@@ -2422,35 +2430,43 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   const std::string badge_text = match_label;
   const bool has_err = match_error;
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string replace_label = UseIdeString(s::common_replace, "Replace");
+  const std::string replace_all_label = UseIdeString(s::common_replace_all, "Replace All");
+  const std::string toggle_replace_label = UseIdeString(s::search_toggle_replace, "Toggle Replace");
+  const std::string prev_match_tip = UseIdeString(s::editor_prev_match, "Previous Match (Shift+Enter)");
+  const std::string next_match_tip = UseIdeString(s::editor_next_match, "Next Match (Enter)");
+  const std::string close_find_tip = UseIdeString(s::editor_close_find, "Close (Esc)");
+
   View replace_row;
   if (replace_mode && !read_only) {
     replace_row = Row {
       Column {}.With(Frame{.width = 24.0F, .height = 1.0F}),
       TextField(replace_val)
-          .Placeholder("Replace")
+          .Placeholder(replace_label)
           .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
           .OnSubmitted([controller, replace_val, find_val, update_match_summary] {
             (void)controller.ReplaceCurrentSearchMatch(replace_val->text);
             update_match_summary(find_val->text);
           })
           .With(Grow()),
-      rep_icon ? View(IconButton(*rep_icon, "Replace")
-                          .With(Tooltip("Replace"))
+      rep_icon ? View(IconButton(*rep_icon, replace_label)
+                          .With(Tooltip(replace_label))
                           .OnClick([controller, replace_val, find_val, update_match_summary] {
                             (void)controller.ReplaceCurrentSearchMatch(replace_val->text);
                             update_match_summary(find_val->text);
                           }))
-               : View(Button("Replace").OnClick([controller, replace_val, find_val, update_match_summary] {
+               : View(Button(replace_label).OnClick([controller, replace_val, find_val, update_match_summary] {
                    (void)controller.ReplaceCurrentSearchMatch(replace_val->text);
                    update_match_summary(find_val->text);
                  })),
-      rep_all_icon ? View(IconButton(*rep_all_icon, "Replace All")
-                              .With(Tooltip("Replace All"))
+      rep_all_icon ? View(IconButton(*rep_all_icon, replace_all_label)
+                              .With(Tooltip(replace_all_label))
                               .OnClick([controller, replace_val, find_val, update_match_summary] {
                                 (void)controller.ReplaceAllSearchMatches(replace_val->text);
                                 update_match_summary(find_val->text);
                               }))
-                   : View(Button("All").OnClick([controller, replace_val, find_val, update_match_summary] {
+                   : View(Button(UseIdeString(s::common_all, "All")).OnClick([controller, replace_val, find_val, update_match_summary] {
                        (void)controller.ReplaceAllSearchMatches(replace_val->text);
                        update_match_summary(find_val->text);
                      })),
@@ -2460,12 +2476,12 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   return Column {
     Row {
       !read_only && chev_icon
-          ? View(IconButton(*chev_icon, "Toggle Replace")
-                     .With(Tooltip("Toggle Replace"))
+          ? View(IconButton(*chev_icon, toggle_replace_label)
+                     .With(Tooltip(toggle_replace_label))
                      .OnClick([wb, replace_mode] { wb->SetFindBarVisible(true, !replace_mode); }))
           : View{},
       TextField(find_val)
-          .Placeholder("Find")
+          .Placeholder(UseIdeString(s::editor_find_placeholder, "Find"))
           .OnChanged([find_val, case_sensitive, whole_word, use_regex, run_search](const TextEditingValue& v) {
             find_val = v;
             run_search(v.text, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
@@ -2479,7 +2495,7 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       IdeIconToggle(
           "case_sensitive",
           static_cast<bool>(case_sensitive),
-          "Match Case",
+          UseIdeString(s::search_match_case, "Match Case"),
           [find_val, case_sensitive, whole_word, use_regex, run_search] {
             const bool v = !static_cast<bool>(case_sensitive);
             case_sensitive = v;
@@ -2490,7 +2506,7 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       IdeIconToggle(
           "whole_word",
           static_cast<bool>(whole_word),
-          "Match Whole Word",
+          UseIdeString(s::search_whole_word, "Match Whole Word"),
           [find_val, case_sensitive, whole_word, use_regex, run_search] {
             const bool v = !static_cast<bool>(whole_word);
             whole_word = v;
@@ -2501,7 +2517,7 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       IdeIconToggle(
           "regex",
           static_cast<bool>(use_regex),
-          "Use Regular Expression",
+          UseIdeString(s::search_use_regex, "Use Regular Expression"),
           [find_val, case_sensitive, whole_word, use_regex, run_search] {
             const bool v = !static_cast<bool>(use_regex);
             use_regex = v;
@@ -2516,22 +2532,22 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
                                       .foreground = has_err ? theme.colors.error : theme.colors.on_surface_variant})
                      .LineLimit(1)
                      .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F)))),
-      prev_icon ? View(IconButton(*prev_icon, "Previous Match")
-                           .With(Tooltip("Previous Match (Shift+Enter)"))
+      prev_icon ? View(IconButton(*prev_icon, prev_match_tip)
+                           .With(Tooltip(prev_match_tip))
                            .OnClick([controller, find_val, update_match_summary] {
                              (void)controller.FindPreviousSearchMatch();
                              update_match_summary(find_val->text);
                            }))
                 : View{},
-      next_icon ? View(IconButton(*next_icon, "Next Match")
-                           .With(Tooltip("Next Match (Enter)"))
+      next_icon ? View(IconButton(*next_icon, next_match_tip)
+                           .With(Tooltip(next_match_tip))
                            .OnClick([controller, find_val, update_match_summary] {
                              (void)controller.FindNextSearchMatch();
                              update_match_summary(find_val->text);
                            }))
                 : View{},
-      close_icon ? View(IconButton(*close_icon, "Close Find Bar")
-                            .With(Tooltip("Close (Esc)"))
+      close_icon ? View(IconButton(*close_icon, close_find_tip)
+                            .With(Tooltip(close_find_tip))
                             .OnClick([wb, controller] {
                               (void)controller.ClearSearch();
                               wb->SetFindBarVisible(false);
@@ -2575,10 +2591,12 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
 View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   const auto doc = runtime->Documents()->Find(uri);
   const ThemeSpec& theme = UseTheme();
+  namespace s = ::huxerui_ide::strings;
   if (!doc) {
     return Column {
       Spacer(),
-      Text("Document not loaded.").With(Foreground(theme.colors.on_surface_variant)),
+      Text(UseIdeString(s::editor_doc_not_loaded, "Document not loaded."))
+          .With(Foreground(theme.colors.on_surface_variant)),
       Spacer(),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
   }
@@ -2591,7 +2609,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       file_icon
           ? View(Image(*file_icon).Tint(pal.muted_text).With(Frame{.width = 28.0F, .height = 28.0F}))
           : View{},
-      Text("Binary file cannot be displayed in the text editor")
+      Text(UseIdeString(s::editor_binary_file, "Binary file cannot be displayed in the text editor"))
           .Style(TextStyle{.font = Font::System(13.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
       Text(doc->display_name + " · " + FormatByteSize(doc->text.size()))
@@ -3186,6 +3204,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                       // Install streamlined high-frequency IDE right-click context menu on the mounted editor session.
                       (void)controller.SetContextMenuItemProvider(
                           [runtime, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
+                            namespace s = ::huxerui_ide::strings;
                             std::vector<ce::ContextMenuSection> sections;
                             if (!req.link_target.empty()) {
                               sections.push_back(ce::ContextMenuSection{
@@ -3198,21 +3217,21 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
                                     {.id = "ide.lang.def",
-                                     .label = "Go to Definition",
+                                     .label = GetIdeString(runtime.get(), s::cmd_lang_definition, "Go to Definition"),
                                      .secondary_label = "F12"},
                                     {.id = "ide.lang.refs",
-                                     .label = "Find All References",
+                                     .label = GetIdeString(runtime.get(), s::cmd_lang_references, "Find All References"),
                                      .secondary_label = "⇧F12"},
                                     {.id = "ide.lang.rename",
-                                     .label = "Rename Symbol",
+                                     .label = GetIdeString(runtime.get(), s::cmd_lang_rename, "Rename Symbol"),
                                      .secondary_label = "F2",
                                      .enabled = !is_read_only},
                                     {.id = "ide.lang.fix",
-                                     .label = "Quick Fix...",
+                                     .label = GetIdeString(runtime.get(), s::editor_quick_fix_ellipsis, "Quick Fix..."),
                                      .secondary_label = ShortcutText("⌥↵", "Alt+Enter"),
                                      .enabled = !is_read_only},
                                     {.id = "ide.lang.format",
-                                     .label = req.has_selection ? "Format Selection" : "Format Document",
+                                     .label = GetIdeString(runtime.get(), s::cmd_lang_format, "Format Document"),
                                      .secondary_label = ShortcutText("⇧⌥F", "Shift+Alt+F"),
                                      .enabled = !is_read_only},
                                 },
@@ -3220,25 +3239,26 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                             if (!is_synthetic) {
                               std::vector<ce::ContextMenuItem> dbg_items;
                               dbg_items.push_back({.id = "ide.debug.toggle_bp",
-                                                   .label = "Toggle Breakpoint",
+                                                   .label = GetIdeString(runtime.get(), s::cmd_debug_toggle_bp, "Toggle Breakpoint"),
                                                    .secondary_label = "F9"});
                               if (req.has_selection) {
-                                dbg_items.push_back({.id = "ide.debug.add_watch", .label = "Add Selection to Watch"});
+                                dbg_items.push_back({.id = "ide.debug.add_watch",
+                                                     .label = GetIdeString(runtime.get(), s::debug_add_watch, "Add to Watch")});
                               }
                               sections.push_back(ce::ContextMenuSection{.items = std::move(dbg_items)});
                             }
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
                                     {.id = "cut",
-                                     .label = "Cut",
+                                     .label = GetIdeString(runtime.get(), s::editor_ctx_cut, "Cut"),
                                      .secondary_label = ShortcutText("⌘X", "Ctrl+X"),
                                      .enabled = req.has_selection && !is_read_only},
                                     {.id = "copy",
-                                     .label = "Copy",
+                                     .label = GetIdeString(runtime.get(), s::editor_ctx_copy, "Copy"),
                                      .secondary_label = ShortcutText("⌘C", "Ctrl+C"),
                                      .enabled = req.has_selection},
                                     {.id = "paste",
-                                     .label = "Paste",
+                                     .label = GetIdeString(runtime.get(), s::editor_ctx_paste, "Paste"),
                                      .secondary_label = ShortcutText("⌘V", "Ctrl+V"),
                                      .enabled = !is_read_only},
                                 },
@@ -3246,10 +3266,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                             const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
-                                    {.id = "ide.copy_path", .label = "Copy Path"},
-                                    {.id = "ide.reveal", .label = "Reveal in Explorer", .enabled = has_ws},
+                                    {.id = "ide.copy_path", .label = GetIdeString(runtime.get(), s::tab_copy_path, "Copy Path")},
+                                    {.id = "ide.reveal", .label = GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer"), .enabled = has_ws},
                                     {.id = "ide.cmd_palette",
-                                     .label = "Command Palette...",
+                                     .label = GetIdeString(runtime.get(), s::cmd_command_palette, "Command Palette..."),
                                      .secondary_label = ShortcutText("⇧⌘P", "Ctrl+Shift+P")},
                                 },
                             });
@@ -3567,7 +3587,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     TextField(editing)
         .LineLimits(TextFieldLineLimits::MultiLine(12))
         .ReadOnly(doc->is_read_only)
-        .Placeholder("Start typing...")
+        .Placeholder(UseIdeString(s::editor_start_typing, "Start typing..."))
         .OnChanged([runtime, uri, editing](const TextEditingValue& next) {
           editing = next;
           (void)runtime->Documents()->UpdateDocumentText(uri, next.text);

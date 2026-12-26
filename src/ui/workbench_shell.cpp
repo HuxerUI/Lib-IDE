@@ -1,6 +1,7 @@
 #include <huxerui/ide/workbench.h>
 #include <huxerui/ide/app.h>
 #include "core/runtime_internal.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -204,23 +205,29 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
   } catch (...) {
   }
 
-  std::string label = "Single File";
+  namespace s = ::huxerui_ide::strings;
+  std::string label = ui::UseIdeString(s::common_single_file, "Single File");
   if (ws.mode != WorkspaceMode::L0_SingleFile) {
-    label = ws.folders.empty() ? "Workspace" : ws.folders.front().name;
+    label = ws.folders.empty() ? ui::UseIdeString(s::common_workspace, "Workspace") : ws.folders.front().name;
   }
   const bool has_folder = !ws.active_folder_uri.empty();
+  const std::string tip_ws_opts = ui::UseIdeString(s::status_workspace_options, "Workspace Options");
+  const std::string lbl_focus_exp = ui::UseIdeString(s::cmd_focus_explorer, "Focus Explorer");
+  const std::string lbl_open_folder = ui::UseIdeString(s::common_open_folder_ellipsis, "Open Folder...");
+  const std::string lbl_open_file = ui::UseIdeString(s::common_open_file_ellipsis, "Open File...");
+  const std::string lbl_close_ws = ui::UseIdeString(s::status_close_workspace, "Close Workspace Folder");
 
   return StatusActionItem(
       std::move(label),
       ui::ResolveIdeIcon("folder", 12.0F),
       theme.colors.on_surface,
-      "Workspace Options",
-      [runtime, menu, anchor, tasks, picker, has_folder] {
+      tip_ws_opts,
+      [runtime, menu, anchor, tasks, picker, has_folder, lbl_focus_exp, lbl_open_folder, lbl_open_file, lbl_close_ws] {
         std::vector<MenuEntry> entries;
-        entries.push_back(ui::MakeIdeMenuItem("explorer", "Focus Explorer",
+        entries.push_back(ui::MakeIdeMenuItem("explorer", lbl_focus_exp,
                                               [runtime] { runtime->Workbench()->ShowPanel("ide.explorer", false); }));
         if (picker) {
-          entries.push_back(ui::MakeIdeMenuItem("folder_plus", "Open Folder...", [runtime, tasks, picker] {
+          entries.push_back(ui::MakeIdeMenuItem("folder_plus", lbl_open_folder, [runtime, tasks, picker] {
             tasks.Launch([runtime, picker]() -> Task<void> {
               auto picked = co_await picker->OpenDirectoryAsync(false);
               if (picked.has_value()) {
@@ -228,7 +235,7 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
               }
             });
           }));
-          entries.push_back(ui::MakeIdeMenuItem("folder_open", "Open File...", [runtime, tasks, picker] {
+          entries.push_back(ui::MakeIdeMenuItem("folder_open", lbl_open_file, [runtime, tasks, picker] {
             tasks.Launch([runtime, picker]() -> Task<void> {
               auto picked = co_await picker->OpenFilesAsync();
               if (!picked.empty()) {
@@ -239,7 +246,7 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
         }
         if (has_folder) {
           entries.push_back(MenuSection{});
-          entries.push_back(ui::MakeIdeMenuItem("close", "Close Workspace Folder", [runtime, tasks] {
+          entries.push_back(ui::MakeIdeMenuItem("close", lbl_close_ws, [runtime, tasks] {
             runtime->Workspace()->ResetToSingleFileMode();
             runtime->Projects()->ResetForWorkspaceChange();
             runtime->Languages()->ResetForWorkspaceChange();
@@ -284,12 +291,13 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
     spinner = View(Theme(std::move(spinner_theme), ProgressCircle()));
   }
 
+  namespace s = ::huxerui_ide::strings;
   if (branch.empty()) {
     return StatusActionItem(
-               "Scanning Git...",
+               ui::UseIdeString(s::status_scanning_git, "Scanning Git..."),
                std::nullopt,
                theme.colors.on_surface_variant,
-               "Scanning Git repository...",
+               ui::UseIdeString(s::status_scanning_git_tooltip, "Scanning Git status..."),
                {},
                false,
                std::nullopt,
@@ -298,13 +306,15 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
         .Key("status-git-scanning");
   }
 
+  const std::string open_sc_label = ui::UseIdeString(s::status_open_source_control, "Open Source Control");
   return StatusActionItem(
       branch,
       ui::ResolveIdeIcon("git_branch", 12.0F),
       theme.colors.on_surface_variant,
-      busy ? "Scanning Git status..." : "Switch Git Branch",
-      [runtime, popup, anchor, tasks] {
-        tasks.Launch([runtime, popup, anchor]() -> Task<void> {
+      busy ? ui::UseIdeString(s::status_scanning_git_tooltip, "Scanning Git status...")
+           : ui::UseIdeString(s::status_switch_git_branch, "Switch Git Branch"),
+      [runtime, popup, anchor, tasks, open_sc_label] {
+        tasks.Launch([runtime, popup, anchor, open_sc_label]() -> Task<void> {
           auto res = co_await runtime->Git()->ListBranchesAsync();
           std::vector<GitBranchInfo> branches;
           if (res.Succeeded()) {
@@ -318,7 +328,7 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
               AnchorPlacement{AnchorSide::Above, AnchorAlignment::Start},
               ui::PickerFooterAction{
                   .icon_id = "git",
-                  .label = "Open Source Control",
+                  .label = open_sc_label,
                   .on_click = [runtime] { runtime->Workbench()->ShowPanel("ide.git", false); },
               }
           );
@@ -332,15 +342,18 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
 
 [[huxerui::composable]]
 View StatusCursorIndicator(std::shared_ptr<IdeRuntime> runtime, State<TextPosition> cursor_state) {
+  namespace s = ::huxerui_ide::strings;
   const TextPosition pos = cursor_state;
   const ThemeSpec& theme = UseTheme();
-  const std::string label =
-      "Ln " + std::to_string(pos.line + 1) + ", Col " + std::to_string(pos.column + 1);
+  const std::string label = ui::UseIdeFormat(
+      StringVariant::Format(s::status_ln_col_fmt, pos.line + 1, pos.column + 1),
+      "Ln " + std::to_string(pos.line + 1) + ", Col " + std::to_string(pos.column + 1)
+  );
   return StatusActionItem(
       label,
       std::nullopt,
       theme.colors.on_surface_variant,
-      "Go to Line (Ctrl+G)",
+      ui::UseIdeString(s::status_goto_line_tooltip, "Go to Line (Ctrl+G)"),
       [runtime] {
         if (!runtime->Documents()->ActiveUri().empty()) {
           runtime->Workbench()->SetGotoLineVisible(true);
@@ -368,7 +381,18 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
   const auto indent_anchor = UseViewHandle();
   const auto eol_anchor = UseViewHandle();
 
-  const std::string indent_label = (insert_spaces ? "Spaces: " : "Tabs: ") + std::to_string(tab_size);
+  namespace s = ::huxerui_ide::strings;
+  const std::string indent_label =
+      insert_spaces ? ui::UseIdeFormat(StringVariant::Format(s::status_spaces_fmt, tab_size),
+                                       "Spaces: " + std::to_string(tab_size))
+                    : ui::UseIdeFormat(StringVariant::Format(s::status_tabs_fmt, tab_size),
+                                       "Tabs: " + std::to_string(tab_size));
+  const std::string sp2 = ui::UseIdeFormat(StringVariant::Format(s::status_spaces_fmt, 2), "Spaces: 2");
+  const std::string sp4 = ui::UseIdeFormat(StringVariant::Format(s::status_spaces_fmt, 4), "Spaces: 4");
+  const std::string tb2 = ui::UseIdeFormat(StringVariant::Format(s::status_tab_size_fmt, 2), "Tab Size: 2");
+  const std::string tb4 = ui::UseIdeFormat(StringVariant::Format(s::status_tab_size_fmt, 4), "Tab Size: 4");
+  const std::string eol_lf = ui::UseIdeString(s::status_eol_lf, "LF (Unix / macOS)");
+  const std::string eol_crlf = ui::UseIdeString(s::status_eol_crlf, "CRLF (Windows)");
 
   for (const auto& tab : tabs) {
     if (tab.uri == active_uri) {
@@ -378,7 +402,7 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
       const LineEnding eol = tab.line_ending;
       return Row {
         tab.is_large_file
-            ? View(Text("Large")
+            ? View(Text(ui::UseIdeString(s::status_large_file, "Large"))
                        .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::Medium),
                                         .foreground = pal.git_warning})
                        .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
@@ -389,23 +413,23 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
             indent_label,
             std::nullopt,
             theme.colors.on_surface_variant,
-            "Select Indentation",
-            [reg, menu, indent_anchor, tab_size, insert_spaces] {
+            ui::UseIdeString(s::status_select_indentation, "Select Indentation"),
+            [reg, menu, indent_anchor, tab_size, insert_spaces, sp2, sp4, tb2, tb4] {
               std::vector<MenuEntry> entries;
-              entries.push_back(MenuItem("Spaces: 2", [reg] {
+              entries.push_back(MenuItem(sp2, [reg] {
                                   (void)reg->Set("editor.insertSpaces", true);
                                   (void)reg->Set("editor.tabSize", std::int64_t{2});
                                 }).Checked(insert_spaces && tab_size == 2));
-              entries.push_back(MenuItem("Spaces: 4", [reg] {
+              entries.push_back(MenuItem(sp4, [reg] {
                                   (void)reg->Set("editor.insertSpaces", true);
                                   (void)reg->Set("editor.tabSize", std::int64_t{4});
                                 }).Checked(insert_spaces && tab_size == 4));
               entries.push_back(MenuSection{});
-              entries.push_back(MenuItem("Tab Size: 2", [reg] {
+              entries.push_back(MenuItem(tb2, [reg] {
                                   (void)reg->Set("editor.insertSpaces", false);
                                   (void)reg->Set("editor.tabSize", std::int64_t{2});
                                 }).Checked(!insert_spaces && tab_size == 2));
-              entries.push_back(MenuItem("Tab Size: 4", [reg] {
+              entries.push_back(MenuItem(tb4, [reg] {
                                   (void)reg->Set("editor.insertSpaces", false);
                                   (void)reg->Set("editor.tabSize", std::int64_t{4});
                                 }).Checked(!insert_spaces && tab_size == 4));
@@ -416,10 +440,10 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
             indent_anchor
         ),
         StatusActionItem(
-            word_wrap ? "Wrap" : "No Wrap",
+            word_wrap ? ui::UseIdeString(s::status_wrap, "Wrap") : ui::UseIdeString(s::status_no_wrap, "No Wrap"),
             std::nullopt,
             word_wrap ? theme.colors.primary : theme.colors.on_surface_variant,
-            "Toggle Word Wrap (Alt+Z)",
+            ui::UseIdeString(s::status_toggle_wrap_tooltip, "Toggle Word Wrap (Alt+Z)"),
             [runtime] { (void)runtime->Commands()->Execute("ide.view.toggleWordWrap"); }
         ),
         Text("UTF-8").Style(TextStyle{.font = Font::System(11.0F), .foreground = theme.colors.on_surface_variant}),
@@ -427,13 +451,13 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
             std::string(DocumentManager::LineEndingLabel(eol)),
             std::nullopt,
             theme.colors.on_surface_variant,
-            "Select End of Line Sequence",
-            [runtime, active_uri, menu, eol_anchor, eol] {
+            ui::UseIdeString(s::status_select_eol, "Select End of Line Sequence"),
+            [runtime, active_uri, menu, eol_anchor, eol, eol_lf, eol_crlf] {
               std::vector<MenuEntry> entries;
-              entries.push_back(MenuItem("LF (Unix / macOS)", [runtime, active_uri] {
+              entries.push_back(MenuItem(eol_lf, [runtime, active_uri] {
                                   runtime->Documents()->SetLineEnding(active_uri, LineEnding::Lf);
                                 }).Checked(eol == LineEnding::Lf));
-              entries.push_back(MenuItem("CRLF (Windows)", [runtime, active_uri] {
+              entries.push_back(MenuItem(eol_crlf, [runtime, active_uri] {
                                   runtime->Documents()->SetLineEnding(active_uri, LineEnding::Crlf);
                                 }).Checked(eol == LineEnding::Crlf));
               menu.Show(eol_anchor, std::move(entries),
@@ -495,12 +519,15 @@ View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
       break;
     }
   }
+  namespace s = ::huxerui_ide::strings;
   if (busy) {
-    label += snap.activity == ProjectActivity::Running
-                 ? " · Running"
-                 : (snap.activity == ProjectActivity::Building ? " · Building" : " · Syncing");
+    label += " · " + (snap.activity == ProjectActivity::Running
+                          ? ui::UseIdeString(s::status_project_running, "Running")
+                          : (snap.activity == ProjectActivity::Building
+                                 ? ui::UseIdeString(s::status_project_building, "Building")
+                                 : ui::UseIdeString(s::status_project_syncing, "Syncing")));
   } else if (stale) {
-    label += " · Sync";
+    label += " · " + ui::UseIdeString(s::common_sync, "Sync");
   }
 
   const auto icon = ui::ResolveIdeIcon(busy ? "refresh" : "layers", 12.0F);
@@ -509,7 +536,8 @@ View StatusProjectBadge(std::shared_ptr<IdeRuntime> runtime) {
       std::move(label),
       icon,
       fg,
-      stale ? "Build files changed — Click to Sync Projects" : "Show Build & Run Output",
+      stale ? ui::UseIdeString(s::status_project_stale_tooltip, "Build files changed — Click to Sync Projects")
+            : ui::UseIdeString(s::status_project_show_output, "Show Build & Run Output"),
       [runtime, stale] {
         if (stale) {
           (void)runtime->Commands()->Execute("ide.project.sync");
@@ -549,8 +577,7 @@ View StatusProblemsBadge(std::shared_ptr<IdeRuntime> runtime) {
       CrossAlign(CrossAxisAlignment::Center),
       CornerRadius(4.0F),
       PointerCursor(PointerCursorKind::Hand),
-      Tooltip("Problems (" + std::to_string(snap.error_count) + " errors, " +
-              std::to_string(snap.warning_count) + " warnings)")
+      Tooltip(ui::UseIdeString(::huxerui_ide::strings::status_problems_tooltip, "Toggle Problems Panel"))
   )
       .Key("status-problems-badge")
       .OnClick([runtime] { runtime->Workbench()->ShowPanel("ide.problems", true); });
@@ -593,17 +620,20 @@ View StatusLanguageServerBadge(std::shared_ptr<IdeRuntime> runtime) {
     return View{};
   }
 
-  std::string label = active_status ? active_status->display_name : std::string("LSP Off");
+  namespace s = ::huxerui_ide::strings;
+  std::string label = active_status ? active_status->display_name
+                                    : ui::UseIdeString(s::status_lsp_disabled, "Disabled");
   const bool indexing = active_status && active_status->indexing;
   const bool has_err = active_status && !active_status->last_error.empty();
   if (indexing) {
-    label += " · Indexing";
+    label += " · " + ui::UseIdeString(s::status_lsp_indexing, "Indexing");
   }
   const Color fg = has_err ? pal.git_deleted
                            : (indexing ? theme.colors.primary : theme.colors.on_surface_variant);
   const auto icon = ui::ResolveIdeIcon(indexing ? "refresh" : "sparkles", 11.5F);
-  std::string tip = active_status ? ("Language Server: " + active_status->display_name)
-                                  : ("Language server disabled for " + lang_id);
+  std::string tip = active_status ? (ui::UseIdeString(s::status_lsp_tooltip, "Language Server Status") + ": " +
+                                     active_status->display_name)
+                                  : ui::UseIdeString(s::status_lsp_disabled, "Disabled");
   if (active_status && !active_status->progress_message.empty()) {
     tip += " (" + active_status->progress_message + ")";
   } else if (has_err) {
@@ -616,43 +646,50 @@ View StatusLanguageServerBadge(std::shared_ptr<IdeRuntime> runtime) {
       fg,
       std::move(tip),
       [runtime, tasks, menu, anchor, lang_id] {
+        namespace s = ::huxerui_ide::strings;
         runtime->Languages()->RefreshAvailability();
         const LanguageServiceSnapshot fresh_snap = runtime->Languages()->Snapshot();
         const std::string current_override = runtime->Languages()->PrimaryOverrideForLanguage(lang_id);
         std::vector<MenuEntry> entries;
-        entries.push_back(ui::MakeIdeMenuItem("refresh", "Restart Language Server", [runtime, tasks, lang_id] {
-          tasks.Launch([runtime, lang_id]() -> Task<void> {
-            co_await runtime->Languages()->RestartLanguageAsync(lang_id);
-          });
-        }));
+        entries.push_back(ui::MakeIdeMenuItem(
+            "refresh", ui::GetIdeString(runtime.get(), s::status_lsp_restart, "Restart Language Server"),
+            [runtime, tasks, lang_id] {
+              tasks.Launch([runtime, lang_id]() -> Task<void> {
+                co_await runtime->Languages()->RestartLanguageAsync(lang_id);
+              });
+            }));
         entries.push_back(MenuSection{});
-        entries.push_back(MenuItem("Auto (Highest Priority Available)", [runtime, lang_id] {
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::status_lsp_auto, "Auto"), [runtime, lang_id] {
                             runtime->Languages()->SetPrimaryOverride(lang_id, "auto");
                           }).Checked(current_override == "auto" || current_override.empty()));
-        for (const auto& s : fresh_snap.servers) {
-          if (s.role != sdk::ProviderRole::Primary) {
+        for (const auto& sv : fresh_snap.servers) {
+          if (sv.role != sdk::ProviderRole::Primary) {
             continue;
           }
           const bool handles =
-              std::find(s.language_ids.begin(), s.language_ids.end(), lang_id) != s.language_ids.end();
+              std::find(sv.language_ids.begin(), sv.language_ids.end(), lang_id) != sv.language_ids.end();
           if (!handles) {
             continue;
           }
-          const std::string pid = s.provider_id;
-          const std::string item_label = s.available ? s.display_name : (s.display_name + " (not installed)");
+          const std::string pid = sv.provider_id;
+          const std::string item_label = sv.available ? sv.display_name : (sv.display_name + " (not installed)");
           entries.push_back(MenuItem(item_label, [runtime, lang_id, pid] {
                               runtime->Languages()->SetPrimaryOverride(lang_id, pid);
                             })
                                 .Checked(current_override == pid)
-                                .Enabled(s.available));
+                                .Enabled(sv.available));
         }
-        entries.push_back(MenuItem("Disable for " + ui::FormatLanguageLabel(lang_id), [runtime, lang_id] {
-                            runtime->Languages()->SetPrimaryOverride(lang_id, "disabled");
-                          }).Checked(current_override == "disabled"));
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::status_lsp_disabled, "Disabled") + " (" +
+                                       ui::FormatLanguageLabel(lang_id) + ")",
+                                   [runtime, lang_id] {
+                                     runtime->Languages()->SetPrimaryOverride(lang_id, "disabled");
+                                   })
+                              .Checked(current_override == "disabled"));
         entries.push_back(MenuSection{});
-        entries.push_back(ui::MakeIdeMenuItem("settings", "Language Settings...", [runtime] {
-          runtime->OpenSettingsTab("Language");
-        }));
+        entries.push_back(ui::MakeIdeMenuItem(
+            "settings", ui::GetIdeString(runtime.get(), s::status_lsp_settings, "Language Settings..."), [runtime] {
+              runtime->OpenSettingsTab("Language");
+            }));
         menu.Show(anchor, std::move(entries),
                   MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::End}});
       },
@@ -928,6 +965,11 @@ View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
 }
 
 std::optional<VectorAsset> ResolveHostAppIcon(const std::shared_ptr<IdeRuntime>& runtime, float size_dp) {
+  if (runtime && runtime->Options().app_icon) {
+    if (auto icon = ui::ResolvePackagedVectorIcon(*runtime->Options().app_icon)) {
+      return icon;
+    }
+  }
   if (runtime && runtime->Options().app_icon_factory) {
     return runtime->Options().app_icon_factory(size_dp);
   }
@@ -1003,28 +1045,35 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
                           }).Key("recent-" + entry.uri));
   }
 
+  namespace s = ::huxerui_ide::strings;
   View quick_cards;
   if (compact) {
     quick_cards = Column {
-      WelcomeSecondaryLink("Open Folder...", "folder_plus", {}, open_folder),
-      WelcomeSecondaryLink("New File", "file_plus", PrimaryShortcutHint("N"),
+      WelcomeSecondaryLink(ui::UseIdeString(s::common_open_folder_ellipsis, "Open Folder..."), "folder_plus", {}, open_folder),
+      WelcomeSecondaryLink(ui::UseIdeString(s::common_new_file, "New File"), "file_plus", PrimaryShortcutHint("N"),
                            [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
-      WelcomeSecondaryLink("Quick Open...", "search", PrimaryShortcutHint("P"),
+      WelcomeSecondaryLink(ui::UseIdeString(s::cmd_quick_open, "Quick Open..."), "search", PrimaryShortcutHint("P"),
                            [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
   } else {
     quick_cards = Row {
-      WelcomeQuickCard("Open Folder", "Browse workspace", "folder_plus", {}, open_folder),
-      WelcomeQuickCard("New File", "Start clean draft", "file_plus", PrimaryShortcutHint("N"),
+      WelcomeQuickCard(ui::UseIdeString(s::common_open_folder, "Open Folder"),
+                       ui::UseIdeString(s::welcome_open_folder_desc, "Browse workspace"), "folder_plus", {}, open_folder),
+      WelcomeQuickCard(ui::UseIdeString(s::common_new_file, "New File"),
+                       ui::UseIdeString(s::welcome_new_file_desc, "Start clean draft"), "file_plus",
+                       PrimaryShortcutHint("N"),
                        [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
-      WelcomeQuickCard("Quick Open", "Jump to any file", "search", PrimaryShortcutHint("P"),
+      WelcomeQuickCard(ui::UseIdeString(s::cmd_quick_open, "Quick Open"),
+                       ui::UseIdeString(s::welcome_quick_open_desc, "Jump to any file"), "search",
+                       PrimaryShortcutHint("P"),
                        [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
     }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
   View secondary_row = Row {
-    WelcomeSecondaryLink("Open File...", "folder_open", {}, open_file),
-    WelcomeSecondaryLink("Command Palette...", "command", ShiftPrimaryShortcutHint("P"),
+    WelcomeSecondaryLink(ui::UseIdeString(s::common_open_file_ellipsis, "Open File..."), "folder_open", {}, open_file),
+    WelcomeSecondaryLink(ui::UseIdeString(s::cmd_command_palette, "Command Palette..."), "command",
+                         ShiftPrimaryShortcutHint("P"),
                          [runtime] { (void)runtime->Commands()->Execute("ide.commandPalette"); }),
     Spacer().With(Grow()),
   }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
@@ -1032,7 +1081,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   View recents_block;
   if (!recent_rows.empty()) {
     recents_block = Column {
-      Text("Recent")
+      Text(ui::UseIdeString(s::welcome_recent, "Recent"))
           .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface_variant})
           .With(Padding(EdgeInsets{.top = 0.0F, .right = 4.0F, .bottom = 4.0F, .left = 4.0F})),
@@ -1046,6 +1095,15 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
       ),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
   }
+
+  const std::string footer_text =
+      grammar_count > 0
+          ? ui::UseIdeFormat(StringVariant::Format(s::welcome_footer_grammars_fmt,
+                                                   runtime->Capabilities().platform_name, grammar_count),
+                             "Drop any file or folder here · " + runtime->Capabilities().platform_name + " · " +
+                                 std::to_string(grammar_count) + " grammars")
+          : ui::UseIdeFormat(StringVariant::Format(s::welcome_footer_fmt, runtime->Capabilities().platform_name),
+                             "Drop any file or folder here · " + runtime->Capabilities().platform_name);
 
   return Column {
     Spacer(),
@@ -1067,15 +1125,14 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
           Text(runtime->Options().app_name)
               .Style(TextStyle{.font = Font::System(24.0F).WithWeight(FontWeight::SemiBold),
                                .foreground = theme.colors.on_surface}),
-          Text("Fast, native cross-platform code editor")
+          Text(ui::UseIdeString(s::welcome_subtitle, "Fast, native cross-platform code editor"))
               .Style(TextStyle{.font = Font::System(13.0F), .foreground = theme.colors.on_surface_variant}),
         }.With(Spacing(2.0F)),
       }.With(Spacing(14.0F), CrossAlign(CrossAxisAlignment::Center)),
       std::move(quick_cards),
       std::move(secondary_row),
       std::move(recents_block),
-      Text("Drop any file or folder here · " + runtime->Capabilities().platform_name +
-           (grammar_count > 0 ? (" · " + std::to_string(grammar_count) + " grammars") : std::string{}))
+      Text(footer_text)
           .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
           .With(Padding(EdgeInsets{.top = 2.0F, .right = 4.0F, .bottom = 0.0F, .left = 4.0F})),
     }.With(
@@ -1168,7 +1225,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         Background{static_cast<bool>(close_hovered) ? pal.hover_bg : Color::Transparent()},
         CornerRadius(wb_style.tab_chrome == IdeTabChrome::MaterialIndicator ? 8.0F : 4.0F),
         PointerCursor(PointerCursorKind::Hand),
-        Tooltip(tab.is_pinned ? "Unpin Tab" : "Close Tab")
+        Tooltip(tab.is_pinned ? ui::UseIdeString(::huxerui_ide::strings::tab_unpin, "Unpin Tab")
+                              : ui::UseIdeString(::huxerui_ide::strings::tab_close_tab, "Close Tab"))
     )
         .OnClick([runtime, uri, pinned = tab.is_pinned] {
           if (pinned) {
@@ -1188,11 +1246,16 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     trailing = Column {}.With(Frame{.width = 16.0F, .height = 16.0F});
   }
 
-  std::string tab_tooltip = tab.is_synthetic ? tab.display_name : ui::DisplayPathForUri(tab.uri);
+  namespace s = ::huxerui_ide::strings;
+  const std::string tab_display_title =
+      (tab.uri == "settings://preferences")
+          ? ui::UseIdeString(s::common_settings, tab.display_name)
+          : tab.display_name;
+  std::string tab_tooltip = tab.is_synthetic ? tab_display_title : ui::DisplayPathForUri(tab.uri);
 
   View content_row = Row {
     file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
-    Text(tab.display_name)
+    Text(tab_display_title)
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
                          .foreground = label_color})
         .LineLimit(1)
@@ -1285,18 +1348,22 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   return std::move(tab_root)
       .OnClick([runtime, uri] { (void)runtime->Documents()->SetActive(uri); })
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, tab](Point pt) {
+        namespace s = ::huxerui_ide::strings;
         const std::string u = tab.uri;
         const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
         std::vector<MenuEntry> entries;
-        entries.push_back(ui::MakeIdeMenuItem("close", "Close", [runtime, u] { (void)runtime->Documents()->Close(u); }));
-        entries.push_back(MenuItem("Close Others", [runtime, u] { (void)runtime->Documents()->CloseOthers(u); }));
-        entries.push_back(MenuItem("Close to the Right", [runtime, u] { (void)runtime->Documents()->CloseToRight(u); }));
-        entries.push_back(MenuItem("Close Saved", [runtime] { (void)runtime->Documents()->CloseSaved(); }));
-        entries.push_back(MenuItem("Close All", [runtime] { (void)runtime->Documents()->CloseAll(true); }));
+        entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::common_close, "Close"),
+                                              [runtime, u] { (void)runtime->Documents()->Close(u); }));
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"),
+                                   [runtime, u] { (void)runtime->Documents()->CloseOthers(u); }));
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"),
+                                   [runtime] { (void)runtime->Documents()->CloseSaved(); }));
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"),
+                                   [runtime] { (void)runtime->Documents()->CloseAll(true); }));
         entries.push_back(MenuSection{});
         entries.push_back(ui::MakeIdeMenuItem(
             "save",
-            "Save",
+            ui::GetIdeString(runtime.get(), s::common_save, "Save"),
             [runtime, tasks, u] {
               tasks.Launch([runtime, u]() -> Task<void> {
                 (void)runtime->Documents()->SetActive(u);
@@ -1308,23 +1375,27 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         ));
         entries.push_back(ui::MakeIdeMenuItem(
             tab.is_pinned ? "pin_off" : "pin",
-            tab.is_pinned ? "Unpin Tab" : "Pin Tab",
+            tab.is_pinned ? ui::GetIdeString(runtime.get(), s::tab_unpin, "Unpin Tab")
+                          : ui::GetIdeString(runtime.get(), s::tab_pin, "Pin Tab"),
             [runtime, u, next = !tab.is_pinned] { (void)runtime->Documents()->SetPinned(u, next); }
         ));
         entries.push_back(MenuSection{});
         entries.push_back(ui::MakeIdeMenuItem(
             "copy",
-            "Copy Path",
+            ui::GetIdeString(runtime.get(), s::tab_copy_path, "Copy Path"),
             [runtime, clipboard, u] {
               ui::CopyTextWithFeedback(runtime, clipboard, ui::DisplayPathForUri(u), "file path");
             },
             !tab.is_synthetic
         ));
-        entries.push_back(MenuItem("Copy Relative Path", [runtime, clipboard, u] {
-                            ui::CopyTextWithFeedback(runtime, clipboard, ui::RelativePathForUri(runtime, u),
-                                                     "relative path");
-                          }).Enabled(!tab.is_synthetic));
-        entries.push_back(ui::MakeIdeMenuItem("folder_tree", "Reveal in Explorer",
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::explorer_ctx_copy_rel_path, "Copy Relative Path"),
+                                   [runtime, clipboard, u] {
+                                     ui::CopyTextWithFeedback(runtime, clipboard, ui::RelativePathForUri(runtime, u),
+                                                              "relative path");
+                                   })
+                              .Enabled(!tab.is_synthetic));
+        entries.push_back(ui::MakeIdeMenuItem("folder_tree",
+                                              ui::GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer"),
                                               [runtime, u] { runtime->Workbench()->RevealInExplorer(u); },
                                               has_ws && !tab.is_synthetic));
 
@@ -1334,14 +1405,15 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
           auto wb = runtime->Workbench();
           const auto cur = wb->GetDocumentViewMode(u, DocumentViewMode::Split);
           entries.push_back(MenuSection{});
-          entries.push_back(MenuItem("View Mode", std::vector<MenuEntry>{
-              MenuItem("Source Code", [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Source); })
-                  .Checked(cur == DocumentViewMode::Source),
-              MenuItem("Split Preview", [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Split); })
-                  .Checked(cur == DocumentViewMode::Split),
-              MenuItem("Preview Only", [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Preview); })
-                  .Checked(cur == DocumentViewMode::Preview),
-          }));
+          entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::tab_view_source, "Source"),
+                                     [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Source); })
+                                .Checked(cur == DocumentViewMode::Source));
+          entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::tab_view_split, "Split Preview"),
+                                     [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Split); })
+                                .Checked(cur == DocumentViewMode::Split));
+          entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::tab_view_preview, "Preview"),
+                                     [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Preview); })
+                                .Checked(cur == DocumentViewMode::Preview));
         }
 
         menu.ShowAt(pt, std::move(entries));
@@ -1377,6 +1449,11 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
     items.push_back(EditorTabItem(runtime, tab, tab.uri == active_uri).Key("editor-tab-" + tab.uri));
   }
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string src_label = ui::UseIdeString(s::tab_view_source, "Source");
+  const std::string split_label = ui::UseIdeString(s::tab_view_split, "Split Preview");
+  const std::string prev_label = ui::UseIdeString(s::tab_view_preview, "Preview");
+
   // Show sleek icon-only view mode switcher (Source / Split / Preview) when active document matches a custom viewer.
   View mode_controls;
   if (!active_uri.empty()) {
@@ -1391,9 +1468,9 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
             current == DocumentViewMode::Source ? 0U : (current == DocumentViewMode::Split ? 1U : 2U);
         mode_controls = ui::IdeIconSegmentGroup(
             {
-                {.icon_id = "view_source", .tooltip = "Source Code", .key = "view-mode-source"},
-                {.icon_id = "view_split", .tooltip = "Split Preview", .key = "view-mode-split"},
-                {.icon_id = "view_preview", .tooltip = "Preview Only", .key = "view-mode-preview"},
+                {.icon_id = "view_source", .tooltip = src_label, .key = "view-mode-source"},
+                {.icon_id = "view_split", .tooltip = split_label, .key = "view-mode-split"},
+                {.icon_id = "view_preview", .tooltip = prev_label, .key = "view-mode-preview"},
             },
             idx,
             [wb, active_uri](std::size_t next) {
@@ -1410,8 +1487,8 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
         const std::size_t idx = current == DocumentViewMode::Source ? 0U : 1U;
         mode_controls = ui::IdeIconSegmentGroup(
             {
-                {.icon_id = "view_source", .tooltip = "Source Code", .key = "view-mode-source"},
-                {.icon_id = "view_preview", .tooltip = "Preview", .key = "view-mode-preview"},
+                {.icon_id = "view_source", .tooltip = src_label, .key = "view-mode-source"},
+                {.icon_id = "view_preview", .tooltip = prev_label, .key = "view-mode-preview"},
             },
             idx,
             [wb, active_uri](std::size_t next) {
@@ -1425,38 +1502,41 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
 
   const auto plus_icon = ui::ResolveIdeIcon("plus", 14.0F);
   const auto more_icon = ui::ResolveIdeIcon("ellipsis", 14.0F);
-  View new_btn = plus_icon ? View(IconButton(*plus_icon, "New Untitled File")
-                                      .With(Tooltip("New File (" + PrimaryShortcutHint("N") + ")"))
+  const std::string new_untitled_label = ui::UseIdeString(s::tab_new_untitled, "New Untitled File");
+  const std::string more_actions_label = ui::UseIdeString(s::tab_more_actions, "More Editor Actions");
+  View new_btn = plus_icon ? View(IconButton(*plus_icon, new_untitled_label)
+                                      .With(Tooltip(new_untitled_label + " (" + PrimaryShortcutHint("N") + ")"))
                                       .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }))
                            : View(Button("+").OnClick([runtime] {
                                (void)runtime->Commands()->Execute("ide.file.newDraft");
                              }));
   View more_btn;
   if (more_icon) {
-    more_btn = IconButton(*more_icon, "More Editor Actions")
-                   .With(more_anchor, Tooltip("More Editor Actions"))
+    more_btn = IconButton(*more_icon, more_actions_label)
+                   .With(more_anchor, Tooltip(more_actions_label))
                    .OnClick([runtime, menu, more_anchor, active_uri] {
+                     namespace s = ::huxerui_ide::strings;
                      std::vector<MenuEntry> entries;
-                     entries.push_back(ui::MakeIdeMenuItem("save", "Save All", [runtime] {
+                     entries.push_back(ui::MakeIdeMenuItem("save", ui::GetIdeString(runtime.get(), s::cmd_save_all, "Save All"), [runtime] {
                        (void)runtime->Commands()->Execute("ide.file.saveAll");
                      }));
-                     entries.push_back(ui::MakeIdeMenuItem("undo", "Reopen Closed Tab",
+                     entries.push_back(ui::MakeIdeMenuItem("undo", ui::GetIdeString(runtime.get(), s::cmd_reopen_closed, "Reopen Closed Tab"),
                                                            [runtime] {
                                                              (void)runtime->Commands()->Execute("ide.file.reopenClosed");
                                                            },
                                                            runtime->Documents()->CanReopenClosedTab()));
-                     entries.push_back(ui::MakeIdeMenuItem("search", "Find in File...", [runtime] {
+                     entries.push_back(ui::MakeIdeMenuItem("search", ui::GetIdeString(runtime.get(), s::cmd_find_in_file_ellipsis, "Find in File..."), [runtime] {
                        (void)runtime->Commands()->Execute("ide.edit.find");
                      }));
-                     entries.push_back(ui::MakeIdeMenuItem("wrap", "Toggle Word Wrap", [runtime] {
+                     entries.push_back(ui::MakeIdeMenuItem("wrap", ui::GetIdeString(runtime.get(), s::cmd_toggle_word_wrap, "Toggle Word Wrap"), [runtime] {
                        (void)runtime->Commands()->Execute("ide.view.toggleWordWrap");
                      }));
                      entries.push_back(MenuSection{});
-                     entries.push_back(MenuItem("Close Others", [runtime, active_uri] {
+                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"), [runtime, active_uri] {
                        if (!active_uri.empty()) (void)runtime->Documents()->CloseOthers(active_uri);
                      }));
-                     entries.push_back(MenuItem("Close Saved", [runtime] { (void)runtime->Documents()->CloseSaved(); }));
-                     entries.push_back(ui::MakeIdeMenuItem("close", "Close All Tabs", [runtime] {
+                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"), [runtime] { (void)runtime->Documents()->CloseSaved(); }));
+                     entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"), [runtime] {
                        (void)runtime->Documents()->CloseAll(true);
                      }));
                      menu.Show(more_anchor, std::move(entries));
@@ -2070,7 +2150,7 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   ? View(Image(*search_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
                   : View{},
               TextField(query)
-                  .Placeholder("Go to file by name...")
+                  .Placeholder(ui::UseIdeString(::huxerui_ide::strings::quick_open_placeholder, "Go to file by name..."))
                   .OnChanged([query, selected_idx](const TextEditingValue& next) {
                     query = next;
                     selected_idx = 0U;
@@ -2086,7 +2166,8 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
         ),
         Divider(),
         rows.empty()
-            ? View(Text("No indexed workspace files yet. Open a folder to search files.")
+            ? View(Text(ui::UseIdeString(::huxerui_ide::strings::quick_open_empty,
+                                         "No matching files. Open a folder to index workspace files."))
                        .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant})
                        .With(Padding(EdgeInsets::Symmetric(14.0F, 16.0F))))
             : View(ScrollView(Column(std::move(rows))
@@ -2096,10 +2177,13 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                        .With(Frame{.max_height = 340.0F}, ScrollBar())),
         Divider(),
         Row {
-          Text(std::to_string(count) + " file" + (count == 1 ? "" : "s"))
+          Text(count == 1
+                   ? ui::UseIdeString(::huxerui_ide::strings::quick_open_count_one, "1 file")
+                   : ui::UseIdeFormat(StringVariant::Format(::huxerui_ide::strings::quick_open_count_fmt, count),
+                                      std::to_string(count) + " files"))
               .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
               .With(Grow()),
-          Text("↑↓ navigate · ↵ open · esc close")
+          Text(ui::UseIdeString(::huxerui_ide::strings::quick_open_hints, "↑↓ navigate · ↵ open · esc close"))
               .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 5.0F)), Background{pal.chrome_bg}),
       }.With(
@@ -2169,14 +2253,23 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
   (void)cmd_rev;
 
-  std::vector<CommandDescriptor> filtered;
+  struct LocalizedCmd {
+    CommandDescriptor cmd;
+    std::string title;
+    std::string category;
+  };
+  std::vector<LocalizedCmd> filtered;
   for (const auto& cmd : runtime->Commands()->AvailableCommands()) {
-    const std::string full = cmd.category.empty() ? cmd.title : (cmd.category + ": " + cmd.title);
-    if (!filter.empty() && LowerAscii(full).find(filter) == std::string::npos &&
+    const std::string loc_title = ui::UseIdeCommandTitle(cmd.id, cmd.title);
+    const std::string loc_cat = cmd.category.empty() ? std::string{} : ui::UseIdeCommandCategory(cmd.category, cmd.category);
+    const std::string full_en = cmd.category.empty() ? cmd.title : (cmd.category + ": " + cmd.title);
+    const std::string full_loc = loc_cat.empty() ? loc_title : (loc_cat + ": " + loc_title);
+    if (!filter.empty() && LowerAscii(full_en).find(filter) == std::string::npos &&
+        LowerAscii(full_loc).find(filter) == std::string::npos &&
         LowerAscii(cmd.id).find(filter) == std::string::npos) {
       continue;
     }
-    filtered.push_back(cmd);
+    filtered.push_back(LocalizedCmd{.cmd = cmd, .title = loc_title, .category = loc_cat});
   }
   const std::size_t count = filtered.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
@@ -2185,7 +2278,7 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
     if (filtered.empty() || active_idx >= filtered.size()) {
       return;
     }
-    const std::string id = filtered[active_idx].id;
+    const std::string id = filtered[active_idx].cmd.id;
     wb->SetCommandPaletteVisible(false);
     (void)runtime->Commands()->Execute(id);
   };
@@ -2193,14 +2286,14 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   std::vector<View> rows;
   rows.reserve(filtered.size());
   for (std::size_t i = 0; i < filtered.size(); ++i) {
-    const auto& cmd = filtered[i];
-    const std::string id = cmd.id;
+    const auto& entry = filtered[i];
+    const std::string id = entry.cmd.id;
     rows.push_back(PaletteRowItem(
-                       cmd.title,
-                       cmd.category,
+                       entry.title,
+                       entry.category,
                        cmd_icon,
                        theme.colors.on_surface_variant,
-                       cmd.shortcut_label,
+                       entry.cmd.shortcut_label,
                        i == active_idx,
                        [runtime, wb, id] {
                          wb->SetCommandPaletteVisible(false);
@@ -2223,7 +2316,7 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   ? View(Image(*cmd_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
                   : View{},
               TextField(query)
-                  .Placeholder("Type a command...")
+                  .Placeholder(ui::UseIdeString(::huxerui_ide::strings::palette_placeholder, "Type a command..."))
                   .OnChanged([query, selected_idx](const TextEditingValue& next) {
                     query = next;
                     selected_idx = 0U;
@@ -2245,10 +2338,13 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
             .With(Frame{.max_height = 360.0F}, ScrollBar()),
         Divider(),
         Row {
-          Text(std::to_string(count) + " command" + (count == 1 ? "" : "s"))
+          Text(count == 1
+                   ? ui::UseIdeString(::huxerui_ide::strings::palette_count_one, "1 command")
+                   : ui::UseIdeFormat(StringVariant::Format(::huxerui_ide::strings::palette_count_fmt, count),
+                                      std::to_string(count) + " commands"))
               .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
               .With(Grow()),
-          Text("↑↓ navigate · ↵ run · esc close")
+          Text(ui::UseIdeString(::huxerui_ide::strings::palette_hints, "↑↓ navigate · ↵ run · esc close"))
               .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 5.0F)), Background{pal.chrome_bg}),
       }.With(
@@ -2350,7 +2446,8 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   .Style(TextStyle{.font = Font::Monospace(14.0F).WithWeight(FontWeight::Bold),
                                    .foreground = theme.colors.primary}),
               TextField(input)
-                  .Placeholder("Go to line (e.g. 42 or 42:10)...")
+                  .Placeholder(ui::UseIdeString(::huxerui_ide::strings::goto_line_placeholder,
+                                                "Go to line (e.g. 42 or 42:10)..."))
                   .OnChanged([input](const TextEditingValue& v) { input = v; })
                   .OnSubmitted(commit_goto)
                   .With(focus, Grow()),
@@ -2423,7 +2520,8 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
     search_icon
         ? View(Image(*search_icon).Tint(pal.muted_text).With(Frame{.width = 13.0F, .height = 13.0F}))
         : View{},
-    Text(caption + " — Quick Open")
+    Text(ui::UseIdeFormat(StringVariant::Format(::huxerui_ide::strings::titlebar_quick_open_fmt, caption),
+                          caption + " — Quick Open"))
         .Style(TextStyle{.font = Font::System(12.0F),
                          .foreground = is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant})
         .LineLimit(1)
@@ -2481,13 +2579,15 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
   const auto menu = UseMenu();
   const auto anchor = UseViewHandle();
 
+  namespace s = ::huxerui_ide::strings;
   if (all.size() == 2) {
     const auto icon = ui::ResolveIdeIcon(dark ? "sun" : "moon", icon_size);
     if (!icon) {
       return View{};
     }
-    return IconButton(*icon, "Toggle Theme")
-        .With(Tooltip(dark ? "Switch to Light Theme" : "Switch to Dark Theme"))
+    const std::string switch_tip = ui::UseIdeString(s::titlebar_switch_theme, "Switch Theme");
+    return IconButton(*icon, switch_tip)
+        .With(Tooltip(switch_tip))
         .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.view.toggleTheme"); })
         .Key("titlebar-theme-picker");
   }
@@ -2504,9 +2604,10 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
   if (!fallback_icon) {
     return View{};
   }
+  const std::string select_theme_label = ui::UseIdeString(s::titlebar_select_theme, "Select Theme");
 
-  return IconButton(*fallback_icon, "Color Theme")
-      .With(anchor, Tooltip("Color Theme: " + active_label))
+  return IconButton(*fallback_icon, select_theme_label)
+      .With(anchor, Tooltip(select_theme_label + ": " + active_label))
       .OnClick([runtime, themes_reg, menu, anchor, all, active_id] {
         std::vector<MenuEntry> entries;
         std::string prev_family;
@@ -2669,46 +2770,63 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
         }
       });
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string build_label = ui::UseIdeString(s::common_build, "Build");
+  const std::string build_tip = ui::UseIdeString(s::titlebar_build_active, "Build Active Target");
+  const std::string run_label = ui::UseIdeString(s::common_run, "Run");
+  const std::string run_tip = ui::UseIdeString(s::titlebar_run_active, "Run Active Configuration");
+  const std::string stop_label = ui::UseIdeString(s::common_stop, "Stop");
+  const std::string stop_tip = ui::UseIdeString(s::titlebar_stop_task, "Stop Running Task");
+  const std::string debug_label = ui::UseIdeString(s::panel_debug, "Debug");
+  const std::string debug_stop_label = ui::UseIdeString(s::cmd_debug_stop, "Stop Debugging");
+  const std::string debug_tip = ui::UseIdeString(s::titlebar_debug_active, "Debug Active Configuration");
+  const std::string debug_unsupported_tip =
+      ui::UseIdeString(s::titlebar_debug_not_supported, "Debugging not supported for this run configuration");
+  const std::string sync_tip = ui::UseIdeString(s::titlebar_sync_projects, "Sync Projects");
+  const std::string sync_stale_tip = ui::UseIdeString(s::titlebar_sync_stale, "Build files changed — Sync Projects");
+  const std::string build_unavail_tip =
+      ui::UseIdeString(s::msg_local_build_unavailable, "Local build is unavailable on this platform");
+  const std::string run_unavail_tip =
+      ui::UseIdeString(s::msg_local_run_unavailable, "Local run is unavailable on this platform");
+
   return Row {
     std::move(selector_pill),
     build_icon
-        ? View(IconButton(*build_icon, "Build")
+        ? View(IconButton(*build_icon, build_label)
                    .With(Enabled(can_spawn && !is_busy),
-                         Tooltip(can_spawn ? ("Build Active Target (" + PrimaryShortcutHint("⇧B") + ")")
-                                           : "Local build unavailable on this platform"))
+                         Tooltip(can_spawn ? (build_tip + " (" + PrimaryShortcutHint("⇧B") + ")")
+                                           : build_unavail_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); })
                    .Key("titlebar-project-build"))
         : View{},
     is_busy
         ? (stop_icon
-               ? View(IconButton(*stop_icon, "Stop")
+               ? View(IconButton(*stop_icon, stop_label)
                           .With(Foreground(pal.git_deleted),
-                                Tooltip("Stop Running Process (" + PrimaryShortcutHint(".") + ")"))
+                                Tooltip(stop_tip + " (" + PrimaryShortcutHint(".") + ")"))
                           .OnClick([runtime] { runtime->Projects()->StopActive(); })
                           .Key("titlebar-project-stop"))
                : View{})
         : (play_icon
-               ? View(IconButton(*play_icon, "Run")
+               ? View(IconButton(*play_icon, run_label)
                           .With(Enabled(can_spawn && !dbg_active),
                                 Foreground((can_spawn && !dbg_active) ? pal.git_added : pal.muted_text),
-                                Tooltip(can_spawn ? ("Run Active Configuration (" + PrimaryShortcutHint("R") + ")")
-                                                  : "Local run unavailable on this platform"))
+                                Tooltip(can_spawn ? (run_tip + " (" + PrimaryShortcutHint("R") + ")")
+                                                  : run_unavail_tip))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
                           .Key("titlebar-project-run"))
                : View{}),
     debug_icon
-        ? View(IconButton(*debug_icon, dbg_active ? "Stop Debugging" : "Debug")
+        ? View(IconButton(*debug_icon, dbg_active ? debug_stop_label : debug_label)
                    .With(Enabled(dbg_active || (can_spawn && active_supports_debug && !is_busy)),
                          Foreground(dbg_active ? pal.git_warning
                                                : ((can_spawn && active_supports_debug && !is_busy) ? pal.git_added
                                                                                                    : pal.muted_text)),
                          Tooltip(dbg_active
-                                     ? "Debugging Active — Click to Show Debug Panel (Shift+F5 to Stop)"
+                                     ? debug_stop_label
                                      : (!can_spawn
-                                            ? "Local debugging unavailable on this platform"
-                                            : (active_supports_debug
-                                                   ? "Debug Active Configuration (F5)"
-                                                   : "Selected run configuration does not support debugging"))))
+                                            ? run_unavail_tip
+                                            : (active_supports_debug ? (debug_tip + " (F5)") : debug_unsupported_tip))))
                    .OnClick([runtime, dbg_active] {
                      if (dbg_active) {
                        runtime->Workbench()->ShowPanel("ide.debug", false);
@@ -2719,10 +2837,10 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                    .Key("titlebar-project-debug"))
         : View{},
     sync_icon
-        ? View(IconButton(*sync_icon, "Sync Projects")
+        ? View(IconButton(*sync_icon, sync_tip)
                    .With(Enabled(!is_busy),
                          Foreground(is_stale ? theme.colors.primary : theme.colors.on_surface_variant),
-                         Tooltip(is_stale ? "Build files changed — Click to Sync" : "Sync Projects"))
+                         Tooltip(is_stale ? sync_stale_tip : sync_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); })
                    .Key("titlebar-project-sync"))
         : View{},
@@ -2768,7 +2886,8 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto bottom_icon = ui::ResolveIdeIcon(bottom_open ? "panel_bottom_active" : "panel_bottom", 15.0F);
   const auto right_icon = ui::ResolveIdeIcon(right_open ? "panel_right_active" : "panel_right", 15.0F);
 
-  auto zone_toggle = [&](const std::optional<VectorAsset>& icon, const char* label, bool active, PanelZone zone) -> View {
+  namespace s = ::huxerui_ide::strings;
+  auto zone_toggle = [&](const std::optional<VectorAsset>& icon, std::string label, bool active, PanelZone zone) -> View {
     if (!icon) {
       return View{};
     }
@@ -2784,9 +2903,9 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   View layout_cluster;
   if (has_layout_toggles) {
     layout_cluster = Row {
-      has_left ? zone_toggle(left_icon, "Toggle Left Sidebar", left_open, PanelZone::Left) : View{},
-      has_bottom ? zone_toggle(bottom_icon, "Toggle Bottom Panel", bottom_open, PanelZone::Bottom) : View{},
-      has_right ? zone_toggle(right_icon, "Toggle Right Sidebar", right_open, PanelZone::Right) : View{},
+      has_left ? zone_toggle(left_icon, ui::UseIdeString(s::titlebar_toggle_left, "Toggle Left Sidebar"), left_open, PanelZone::Left) : View{},
+      has_bottom ? zone_toggle(bottom_icon, ui::UseIdeString(s::titlebar_toggle_bottom, "Toggle Bottom Panel"), bottom_open, PanelZone::Bottom) : View{},
+      has_right ? zone_toggle(right_icon, ui::UseIdeString(s::titlebar_toggle_right, "Toggle Right Sidebar"), right_open, PanelZone::Right) : View{},
     }.With(
         Spacing(2.0F),
         CrossAlign(CrossAxisAlignment::Center)
@@ -3157,10 +3276,11 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
       std::string sheet_title = "Panel";
       for (const auto& reg : bottom_panels) {
         if (reg.descriptor.id == active_bottom) {
-          sheet_title = reg.descriptor.title;
+          sheet_title = ui::UseIdePanelTitle(reg.descriptor.id, reg.descriptor.title);
           break;
         }
       }
+      const std::string hide_panel_label = ui::UseIdeString(::huxerui_ide::strings::dock_hide_panel, "Hide Panel");
       sheet_body = Column {
         Divider(),
         Row {
@@ -3168,8 +3288,8 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
               .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
                                .foreground = theme.colors.on_surface})
               .With(Grow()),
-          close_icon ? View(IconButton(*close_icon, "Hide Panel").OnClick([wb] { wb->SetCompactBottomSheetOpen(false); }))
-                     : View(Button("Hide").OnClick([wb] { wb->SetCompactBottomSheetOpen(false); })),
+          close_icon ? View(IconButton(*close_icon, hide_panel_label).OnClick([wb] { wb->SetCompactBottomSheetOpen(false); }))
+                     : View(Button(hide_panel_label).OnClick([wb] { wb->SetCompactBottomSheetOpen(false); })),
         }.With(Frame{.height = 30.0F},
                Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
                CrossAlign(CrossAxisAlignment::Center),
@@ -3238,13 +3358,20 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View IdeWorkbench(std::shared_ptr<IdeRuntime> runtime) {
   std::shared_ptr<IdeRuntime> resolved = runtime ? std::move(runtime) : UseService<IdeRuntime>();
+  const std::uint64_t settings_rev = resolved->Settings()->ObservableRevision();
+  (void)settings_rev;
+  const auto configured_locale = ui::ResolveConfiguredLocale(resolved.get());
   const auto wb_style = ui::UseIdeWorkbenchStyle();
-  if (!wb_style.compact_control_density) {
-    return AdaptiveWorkbenchRoot(std::move(resolved));
+
+  View root = AdaptiveWorkbenchRoot(resolved);
+  if (wb_style.compact_control_density) {
+    const ThemeSpec& theme = UseTheme();
+    root = ProvideEnvironment(ui::BuildCompactIdeControlEnvironment(theme, wb_style), std::move(root));
   }
-  const ThemeSpec& theme = UseTheme();
-  return ProvideEnvironment(ui::BuildCompactIdeControlEnvironment(theme, wb_style),
-                            AdaptiveWorkbenchRoot(std::move(resolved)));
+  if (configured_locale) {
+    root = ProvideEnvironment(*configured_locale, std::move(root));
+  }
+  return root;
 }
 
 } // namespace huxerui::ide

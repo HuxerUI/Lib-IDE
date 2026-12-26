@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -313,11 +314,33 @@ View DebugSessionToolbar(
     }
   }
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string clear_console_label = UseIdeString(s::debug_clear_console, "Clear Console");
+  const std::string clear_console_tip = UseIdeString(s::debug_clear_console_tooltip, "Clear Debug Console");
+  const std::string disable_all_bp_label = UseIdeString(s::debug_disable_all_bp, "Disable All Breakpoints");
+  const std::string enable_all_bp_label = UseIdeString(s::debug_enable_all_bp, "Enable All Breakpoints");
+  const std::string remove_all_bp_label = UseIdeString(s::debug_remove_all_bp, "Remove All Breakpoints");
+  const std::string switch_thread_tip = UseIdeString(s::debug_switch_thread, "Switch Active Thread");
+  const std::string continue_label = UseIdeString(s::debug_continue, "Continue");
+  const std::string start_debug_label = UseIdeString(s::debug_start, "Start Debugging");
+  const std::string pause_label = UseIdeString(s::debug_pause, "Pause");
+  const std::string pause_tip = UseIdeString(s::debug_pause_tooltip, "Pause (F6)");
+  const std::string step_over_label = UseIdeString(s::cmd_debug_step_over, "Step Over");
+  const std::string step_over_tip = UseIdeString(s::debug_step_over_tooltip, "Step Over (F10)");
+  const std::string step_into_label = UseIdeString(s::cmd_debug_step_into, "Step Into");
+  const std::string step_into_tip = UseIdeString(s::debug_step_into_tooltip, "Step Into (F11)");
+  const std::string step_out_label = UseIdeString(s::cmd_debug_step_out, "Step Out");
+  const std::string step_out_tip = UseIdeString(s::debug_step_out_tooltip, "Step Out (Shift+F11)");
+  const std::string restart_label = UseIdeString(s::debug_restart, "Restart");
+  const std::string restart_tip = UseIdeString(s::cmd_debug_restart, "Restart Debugging");
+  const std::string stop_label = UseIdeString(s::common_stop, "Stop");
+  const std::string stop_tip = UseIdeString(s::debug_stop_tooltip, "Stop Debugging (Shift+F5)");
+
   View tabs_control;
   if (!narrow_layout) {
     std::vector<View> seg_items;
     seg_items.push_back(DebugTabPill(
-        "Debugger",
+        UseIdeString(s::panel_debug, "Debug"),
         std::nullopt,
         false,
         active_tab == static_cast<std::size_t>(DebugPanelTab::Debugger),
@@ -325,7 +348,7 @@ View DebugSessionToolbar(
         "debug-tab-debugger"
     ));
     seg_items.push_back(DebugTabPill(
-        "Console",
+        UseIdeString(s::debug_tab_console, "Console"),
         snap.console_entries.empty() ? std::nullopt : std::optional<std::size_t>(snap.console_entries.size()),
         has_unread_console && active_tab != static_cast<std::size_t>(DebugPanelTab::Console),
         active_tab == static_cast<std::size_t>(DebugPanelTab::Console),
@@ -333,7 +356,7 @@ View DebugSessionToolbar(
         "debug-tab-console"
     ));
     seg_items.push_back(DebugTabPill(
-        "Breakpoints",
+        UseIdeString(s::debug_tab_breakpoints, "Breakpoints"),
         breakpoint_count > 0 ? std::optional<std::size_t>(breakpoint_count) : std::nullopt,
         false,
         active_tab == static_cast<std::size_t>(DebugPanelTab::Breakpoints),
@@ -346,9 +369,9 @@ View DebugSessionToolbar(
   View trailing_action;
   if (!narrow_layout && active_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
     trailing_action = clear_icon
-                          ? View(IconButton(*clear_icon, "Clear Console")
+                          ? View(IconButton(*clear_icon, clear_console_label)
                                      .With(Enabled(!snap.console_entries.empty()),
-                                           Tooltip("Clear Debug Console"))
+                                           Tooltip(clear_console_tip))
                                      .OnClick([runtime] { runtime->Debug()->ClearConsole(); })
                                      .Key("debug-console-clear"))
                           : View{};
@@ -363,13 +386,13 @@ View DebugSessionToolbar(
     }
     trailing_action = Row {
       !all_bps.empty() && check_icon
-          ? View(IconButton(*check_icon, any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints")
-                     .With(Tooltip(any_enabled ? "Disable All Breakpoints" : "Enable All Breakpoints"))
+          ? View(IconButton(*check_icon, any_enabled ? disable_all_bp_label : enable_all_bp_label)
+                     .With(Tooltip(any_enabled ? disable_all_bp_label : enable_all_bp_label))
                      .OnClick([runtime, any_enabled] { runtime->Debug()->SetAllBreakpointsEnabled(!any_enabled); }))
           : View{},
       !all_bps.empty() && trash_icon
-          ? View(IconButton(*trash_icon, "Remove All Breakpoints")
-                     .With(Tooltip("Remove All Breakpoints"))
+          ? View(IconButton(*trash_icon, remove_all_bp_label)
+                     .With(Tooltip(remove_all_bp_label))
                      .OnClick([runtime] { runtime->Debug()->ClearAllBreakpoints(); }))
           : View{},
     }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
@@ -390,7 +413,7 @@ View DebugSessionToolbar(
         Background{pal.hover_bg},
         CornerRadius(5.0F),
         PointerCursor(PointerCursorKind::Hand),
-        Tooltip("Switch Active Thread")
+        Tooltip(switch_thread_tip)
     ).OnClick([runtime, tasks, menu, thread_anchor, threads = snap.threads, active_tid = snap.active_thread_id] {
       std::vector<MenuEntry> entries;
       for (const auto& t : threads) {
@@ -427,56 +450,56 @@ View DebugSessionToolbar(
                    Background{WithAlpha(theme.colors.on_surface, dark ? 0.14F : 0.12F)}),
     !running
         ? (play_icon
-               ? View(IconButton(*play_icon, paused ? "Continue" : "Start Debugging")
+               ? View(IconButton(*play_icon, paused ? continue_label : start_debug_label)
                           .With(Enabled(paused || (idle && can_start)),
                                 Foreground((paused || (idle && can_start)) ? pal.git_added : pal.muted_text),
-                                Tooltip(paused ? "Continue (F5)" : "Start Debugging (F5)"))
+                                Tooltip((paused ? continue_label : start_debug_label) + " (F5)"))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.start"); })
                           .Key("debug-panel-continue"))
                : View{})
         : (pause_icon
-               ? View(IconButton(*pause_icon, "Pause")
-                          .With(Foreground(pal.git_warning), Tooltip("Pause (F6)"))
+               ? View(IconButton(*pause_icon, pause_label)
+                          .With(Foreground(pal.git_warning), Tooltip(pause_tip))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.pause"); })
                           .Key("debug-panel-pause"))
                : View{}),
     over_icon
-        ? View(IconButton(*over_icon, "Step Over")
+        ? View(IconButton(*over_icon, step_over_label)
                    .With(Enabled(paused),
                          Foreground(paused ? theme.colors.primary : pal.muted_text),
-                         Tooltip("Step Over (F10)"))
+                         Tooltip(step_over_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOver"); })
                    .Key("debug-panel-step-over"))
         : View{},
     into_icon
-        ? View(IconButton(*into_icon, "Step Into")
+        ? View(IconButton(*into_icon, step_into_label)
                    .With(Enabled(paused),
                          Foreground(paused ? theme.colors.primary : pal.muted_text),
-                         Tooltip("Step Into (F11)"))
+                         Tooltip(step_into_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepInto"); })
                    .Key("debug-panel-step-into"))
         : View{},
     out_icon
-        ? View(IconButton(*out_icon, "Step Out")
+        ? View(IconButton(*out_icon, step_out_label)
                    .With(Enabled(paused),
                          Foreground(paused ? theme.colors.primary : pal.muted_text),
-                         Tooltip("Step Out (Shift+F11)"))
+                         Tooltip(step_out_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOut"); })
                    .Key("debug-panel-step-out"))
         : View{},
     restart_icon
-        ? View(IconButton(*restart_icon, "Restart")
+        ? View(IconButton(*restart_icon, restart_label)
                    .With(Enabled(active && !busy_start),
                          Foreground((active && !busy_start) ? pal.git_added : pal.muted_text),
-                         Tooltip("Restart Debugging"))
+                         Tooltip(restart_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.restart"); })
                    .Key("debug-panel-restart"))
         : View{},
     stop_icon
-        ? View(IconButton(*stop_icon, "Stop")
+        ? View(IconButton(*stop_icon, stop_label)
                    .With(Enabled(active),
                          Foreground(active ? pal.git_deleted : pal.muted_text),
-                         Tooltip("Stop Debugging (Shift+F5)"))
+                         Tooltip(stop_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stop"); })
                    .Key("debug-panel-stop"))
         : View{},
@@ -588,7 +611,8 @@ View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
   }
 
   return Column {
-    DebugSubheaderBar("Frames", snap.frames.empty() ? std::nullopt : std::optional<std::size_t>(snap.frames.size())),
+    DebugSubheaderBar(UseIdeString(::huxerui_ide::strings::debug_tab_callstack, "Call Stack"),
+                      snap.frames.empty() ? std::nullopt : std::optional<std::size_t>(snap.frames.size())),
     Divider(),
     ScrollView(Column(std::move(rows))
                    .With(Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
@@ -633,19 +657,22 @@ View VariableTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<
         : View{},
   }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center))
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, node](Point pt) {
+        namespace s = ::huxerui_ide::strings;
         std::vector<MenuEntry> entries;
-        entries.push_back(MakeIdeMenuItem("copy", "Copy Value", [runtime, clipboard, val = node->value] {
-          CopyTextWithFeedback(runtime, clipboard, val, "variable value");
-        }));
+        entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_value, "Copy Value"),
+                                          [runtime, clipboard, val = node->value] {
+                                            CopyTextWithFeedback(runtime, clipboard, val, "variable value");
+                                          }));
         if (!node->evaluate_name.empty()) {
-          entries.push_back(MakeIdeMenuItem("copy", "Copy Expression",
+          entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_expression, "Copy Expression"),
                                             [runtime, clipboard, expr = node->evaluate_name] {
                                               CopyTextWithFeedback(runtime, clipboard, expr, "expression");
                                             }));
-          entries.push_back(MakeIdeMenuItem("plus", "Add to Watch", [runtime, expr = node->evaluate_name] {
-            (void)runtime->Debug()->AddWatch(expr);
-            runtime->Workbench()->SetStatusMessage("Added '" + expr + "' to Watch", false);
-          }));
+          entries.push_back(MakeIdeMenuItem("plus", GetIdeString(runtime.get(), s::debug_add_watch, "Add to Watch"),
+                                            [runtime, expr = node->evaluate_name] {
+                                              (void)runtime->Debug()->AddWatch(expr);
+                                              runtime->Workbench()->SetStatusMessage("Added '" + expr + "' to Watch", false);
+                                            }));
         }
         menu.ShowAt(pt, std::move(entries));
       });
@@ -682,11 +709,16 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
     }
   };
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string watch_label = UseIdeString(s::debug_watch, "Watch");
+  const std::string add_watch_tip = UseIdeString(s::debug_add_watch_tooltip, "Add Watch Expression");
+  const std::string remove_watch_label = UseIdeString(s::debug_remove_watch, "Remove Watch");
+
   View header_actions = Row {
     plus_icon
         ? View(Row {
                  Image(*plus_icon).Tint(pal.muted_text).With(Frame{.width = 11.5F, .height = 11.5F}),
-                 Text("Watch")
+                 Text(watch_label)
                      .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::Medium),
                                       .foreground = pal.muted_text})
                      .LineLimit(1),
@@ -698,7 +730,7 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
                    Background{static_cast<bool>(adding_watch) ? pal.active_bg : Color::Transparent()},
                    CornerRadius(4.0F),
                    PointerCursor(PointerCursorKind::Hand),
-                   Tooltip("Add Watch Expression")
+                   Tooltip(add_watch_tip)
                )
                    .OnClick([adding_watch] { adding_watch = !static_cast<bool>(adding_watch); })
                    .Key("debug-watch-add-btn"))
@@ -710,18 +742,18 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
     watch_composer = Column {
       Row {
         TextField(watch_input)
-            .Placeholder("Watch expression (Enter to add)...")
+            .Placeholder(UseIdeString(s::debug_watch_placeholder, "Watch expression (Enter to add)..."))
             .OnChanged([watch_input](const TextEditingValue& v) { watch_input = v; })
             .OnSubmitted(submit_watch)
             .With(Grow()),
         plus_icon
-            ? View(IconButton(*plus_icon, "Add Watch")
-                       .With(Tooltip("Add Watch"))
+            ? View(IconButton(*plus_icon, add_watch_tip)
+                       .With(Tooltip(add_watch_tip))
                        .OnClick(submit_watch))
             : View{},
         close_icon
-            ? View(IconButton(*close_icon, "Cancel")
-                       .With(Tooltip("Close"))
+            ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel"))
+                       .With(Tooltip(UseIdeString(s::common_close, "Close")))
                        .OnClick([adding_watch, watch_input] {
                          adding_watch = false;
                          watch_input = TextEditingValue{};
@@ -769,8 +801,8 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
                            .LineLimit(1))
                 : View{},
             close_icon
-                ? View(IconButton(*close_icon, "Remove Watch")
-                           .With(Tooltip("Remove Watch"))
+                ? View(IconButton(*close_icon, remove_watch_label)
+                           .With(Tooltip(remove_watch_label))
                            .OnClick([runtime, wid] { (void)runtime->Debug()->RemoveWatch(wid); }))
                 : View{},
           }.With(
@@ -781,13 +813,14 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
           )
               .Key("debug-watch-" + std::to_string(wid))
               .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, wid, rhs](Point pt) {
+                namespace s = ::huxerui_ide::strings;
                 std::vector<MenuEntry> entries;
-                entries.push_back(MakeIdeMenuItem("copy", "Copy Value", [runtime, clipboard, rhs] {
-                  CopyTextWithFeedback(runtime, clipboard, rhs, "watch value");
-                }));
-                entries.push_back(MakeIdeMenuItem("trash", "Remove Watch", [runtime, wid] {
-                  (void)runtime->Debug()->RemoveWatch(wid);
-                }));
+                entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_value, "Copy Value"),
+                                                  [runtime, clipboard, rhs] {
+                                                    CopyTextWithFeedback(runtime, clipboard, rhs, "watch value");
+                                                  }));
+                entries.push_back(MakeIdeMenuItem("trash", GetIdeString(runtime.get(), s::debug_remove_watch, "Remove Watch"),
+                                                  [runtime, wid] { (void)runtime->Debug()->RemoveWatch(wid); }));
                 menu.ShowAt(pt, std::move(entries));
               })
       );
@@ -882,7 +915,7 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
   }
 
   return Column {
-    DebugSubheaderBar("Variables", std::nullopt, std::move(header_actions)),
+    DebugSubheaderBar(UseIdeString(s::debug_tab_variables, "Variables"), std::nullopt, std::move(header_actions)),
     Divider(),
     std::move(watch_composer),
     std::move(watches_block),
@@ -981,13 +1014,13 @@ View BreakpointRowView(
           });
         }),
     edit_icon
-        ? View(IconButton(*edit_icon, "Edit Condition / Logpoint")
-                   .With(Tooltip("Edit Condition / Logpoint"))
+        ? View(IconButton(*edit_icon, UseIdeString(::huxerui_ide::strings::debug_edit_bp, "Edit Condition / Logpoint"))
+                   .With(Tooltip(UseIdeString(::huxerui_ide::strings::debug_edit_bp, "Edit Condition / Logpoint")))
                    .OnClick(std::move(on_edit)))
         : View{},
     close_icon
-        ? View(IconButton(*close_icon, "Remove Breakpoint")
-                   .With(Tooltip("Remove Breakpoint"))
+        ? View(IconButton(*close_icon, UseIdeString(::huxerui_ide::strings::debug_remove_bp, "Remove Breakpoint"))
+                   .With(Tooltip(UseIdeString(::huxerui_ide::strings::debug_remove_bp, "Remove Breakpoint")))
                    .OnClick(std::move(on_remove)))
         : View{},
   }.With(
@@ -1022,12 +1055,13 @@ View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnap
   auto hit_val = UseState(TextEditingValue{});
   auto log_val = UseState(TextEditingValue{});
 
+  namespace s = ::huxerui_ide::strings;
   std::vector<View> rows;
   if (all_bps.empty()) {
     rows.push_back(
         Column {
           Spacer(),
-          Text("Click an editor gutter or press F9 to add a breakpoint.")
+          Text(UseIdeString(s::debug_no_breakpoints, "Click an editor gutter or press F9 to add a breakpoint."))
               .Align(TextAlign::Center)
               .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text}),
           Spacer(),
@@ -1060,19 +1094,19 @@ View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnap
             Column {
               Row {
                 TextField(cond_val)
-                    .Placeholder("Condition (e.g. count > 10)")
+                    .Placeholder(UseIdeString(s::debug_bp_condition_placeholder, "Condition (e.g. count > 10)"))
                     .OnChanged([cond_val](const TextEditingValue& v) { cond_val = v; })
                     .With(Grow()),
                 TextField(hit_val)
-                    .Placeholder("Hit count (e.g. 5)")
+                    .Placeholder(UseIdeString(s::debug_bp_hit_placeholder, "Hit count (e.g. 5)"))
                     .OnChanged([hit_val](const TextEditingValue& v) { hit_val = v; })
                     .With(Frame{.width = 140.0F}),
                 TextField(log_val)
-                    .Placeholder("Logpoint message (optional)")
+                    .Placeholder(UseIdeString(s::debug_bp_logpoint_placeholder, "Logpoint message (optional)"))
                     .OnChanged([log_val](const TextEditingValue& v) { log_val = v; })
                     .With(Grow()),
-                Button("Cancel").OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
-                Button("Apply").OnClick([runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
+                Button(UseIdeString(s::common_cancel, "Cancel")).OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
+                Button(UseIdeString(s::common_apply, "Apply")).OnClick([runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
                   (void)runtime->Debug()->SetBreakpointCondition(id, cond_val->text, hit_val->text, log_val->text);
                   editing_bp_id = std::uint64_t{0};
                 }),
@@ -1148,10 +1182,12 @@ View DebugConsoleRowView(
       CrossAlign(CrossAxisAlignment::Start)
   ).Key("dbg-con-" + std::to_string(entry.id))
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, text = entry.text](Point pt) {
+        namespace s = ::huxerui_ide::strings;
         std::vector<MenuEntry> entries;
-        entries.push_back(MakeIdeMenuItem("copy", "Copy Line", [runtime, clipboard, text] {
-          CopyTextWithFeedback(runtime, clipboard, text, "console line");
-        }));
+        entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_line, "Copy Line"),
+                                          [runtime, clipboard, text] {
+                                            CopyTextWithFeedback(runtime, clipboard, text, "console line");
+                                          }));
         menu.ShowAt(pt, std::move(entries));
       });
 
@@ -1211,11 +1247,12 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
     });
   };
 
+  namespace s = ::huxerui_ide::strings;
   View log_view;
   if (snap.console_entries.empty()) {
     log_view = Column {
       Spacer(),
-      Text("Debug output and expression evaluation appear here.")
+      Text(UseIdeString(s::debug_console_empty, "Debug output and expression evaluation appear here."))
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text}),
       Spacer(),
@@ -1242,7 +1279,7 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
           .Style(TextStyle{.font = Font::Monospace(12.0F).WithWeight(FontWeight::Bold),
                            .foreground = can_eval ? theme.colors.primary : pal.muted_text}),
       TextField(input_val)
-          .Placeholder(can_eval ? "Evaluate expression (Enter)..." : "Start debugging to evaluate expressions")
+          .Placeholder(UseIdeString(s::debug_console_placeholder, "Evaluate expression..."))
           .OnChanged([input_val](const TextEditingValue& v) { input_val = v; })
           .OnSubmitted(submit_repl)
           .With(Grow())
@@ -1335,14 +1372,15 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   const bool has_unread_console = !viewing_console && (console_count > static_cast<std::size_t>(seen_console_count));
 
+  namespace s = ::huxerui_ide::strings;
   View content;
   if (narrow_layout) {
     const std::size_t tab = narrow_tab;
     std::vector<View> seg_items;
     seg_items.push_back(DebugTabPill(
-        "Variables", std::nullopt, false, tab == 0, [narrow_tab] { narrow_tab = 0; }, "debug-narrow-vars"));
+        UseIdeString(s::debug_tab_variables, "Variables"), std::nullopt, false, tab == 0, [narrow_tab] { narrow_tab = 0; }, "debug-narrow-vars"));
     seg_items.push_back(DebugTabPill(
-        "Frames",
+        UseIdeString(s::debug_tab_callstack, "Call Stack"),
         snap.frames.empty() ? std::nullopt : std::optional<std::size_t>(snap.frames.size()),
         false,
         tab == 1,
@@ -1350,7 +1388,7 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
         "debug-narrow-frames"
     ));
     seg_items.push_back(DebugTabPill(
-        "Console",
+        UseIdeString(s::debug_tab_console, "Console"),
         console_count > 0 ? std::optional<std::size_t>(console_count) : std::nullopt,
         has_unread_console && tab != 3,
         tab == 3,
@@ -1361,7 +1399,7 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
         "debug-narrow-console"
     ));
     seg_items.push_back(DebugTabPill(
-        "Breakpoints",
+        UseIdeString(s::debug_tab_breakpoints, "Breakpoints"),
         bp_count > 0 ? std::optional<std::size_t>(bp_count) : std::nullopt,
         false,
         tab == 2,

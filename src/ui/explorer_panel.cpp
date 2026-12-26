@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -509,14 +510,17 @@ View ExplorerTreeBody(
     if (!node || !node->file) {
       return;
     }
-    const std::string title = node->is_directory ? ("Delete Folder \"" + node->name + "\"?")
-                                                 : ("Delete File \"" + node->name + "\"?");
-    const std::string msg = "This permanently removes \"" + node->rel_path + "\" from disk.";
+    namespace s = ::huxerui_ide::strings;
+    const std::string title = GetIdeString(runtime.get(), s::explorer_delete_title, "Delete Item?");
+    const std::string msg = GetIdeFormat(
+        runtime.get(),
+        StringVariant::Format(s::explorer_delete_body_fmt, node->rel_path.empty() ? node->name : node->rel_path),
+        "Permanently delete \"" + (node->rel_path.empty() ? node->name : node->rel_path) + "\"?");
     dialog.Show(
         title,
         msg,
-        "Delete",
-        "Cancel",
+        GetIdeString(runtime.get(), s::common_delete, "Delete"),
+        GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
         [runtime, ctrl, tasks, folder_uri, revision, node] {
           tasks.Launch([runtime, ctrl, folder_uri, revision, node]() -> Task<void> {
             auto del = co_await node->file->DeleteAsync();
@@ -543,22 +547,23 @@ View ExplorerTreeBody(
     if (!node || !node->file) {
       return;
     }
+    namespace s = ::huxerui_ide::strings;
     const auto caps = node->file->Capabilities();
     std::vector<MenuEntry> entries;
     if (node->is_directory) {
       if (caps.can_create_children) {
-        entries.push_back(MakeIdeMenuItem("file_plus", "New File...",
+        entries.push_back(MakeIdeMenuItem("file_plus", GetIdeString(runtime.get(), s::explorer_ctx_new_file, "New File..."),
                                           [begin_create, u = node->uri] { begin_create(1, u); }));
-        entries.push_back(MakeIdeMenuItem("folder_plus", "New Folder...",
+        entries.push_back(MakeIdeMenuItem("folder_plus", GetIdeString(runtime.get(), s::explorer_ctx_new_folder, "New Folder..."),
                                           [begin_create, u = node->uri] { begin_create(2, u); }));
         entries.push_back(MenuSection{});
       }
     } else {
-      entries.push_back(MakeIdeMenuItem("file", "Open", [runtime, tasks, vf = node->file] {
+      entries.push_back(MakeIdeMenuItem("file", GetIdeString(runtime.get(), s::explorer_ctx_open, "Open"), [runtime, tasks, vf = node->file] {
         tasks.Launch([runtime, vf]() -> Task<void> { (void)co_await runtime->Documents()->OpenFileAsync(vf); });
       }));
       if (git_summary.is_repository && !node->rel_path.empty()) {
-        entries.push_back(MakeIdeMenuItem("file_diff", "Compare with HEAD",
+        entries.push_back(MakeIdeMenuItem("file_diff", GetIdeString(runtime.get(), s::git_open_diff, "Open Changes (Diff)"),
                                           [runtime, tasks, node] {
                                             tasks.Launch([runtime, node]() -> Task<void> {
                                               auto head = co_await runtime->Git()->ReadHeadFileTextAsync(node->rel_path);
@@ -579,26 +584,26 @@ View ExplorerTreeBody(
     }
 
     if (caps.can_mutate_tree) {
-      entries.push_back(MakeIdeMenuItem("rename", "Rename...",
+      entries.push_back(MakeIdeMenuItem("rename", GetIdeString(runtime.get(), s::explorer_ctx_rename, "Rename..."),
                                         [begin_rename, u = node->uri, n = node->name] { begin_rename(u, n); }));
-      entries.push_back(MakeIdeMenuItem("delete", "Delete", [confirm_delete, node] { confirm_delete(node); }));
+      entries.push_back(MakeIdeMenuItem("delete", GetIdeString(runtime.get(), s::explorer_ctx_delete, "Delete..."), [confirm_delete, node] { confirm_delete(node); }));
       entries.push_back(MenuSection{});
     }
 
-    entries.push_back(MakeIdeMenuItem("copy", "Copy Path", [runtime, clipboard, u = node->uri] {
+    entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_copy_path, "Copy Path"), [runtime, clipboard, u = node->uri] {
       CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(u), "path");
     }));
-    entries.push_back(MenuItem("Copy Relative Path", [runtime, clipboard, rel = node->rel_path] {
+    entries.push_back(MenuItem(GetIdeString(runtime.get(), s::explorer_ctx_copy_rel_path, "Copy Relative Path"), [runtime, clipboard, rel = node->rel_path] {
       CopyTextWithFeedback(runtime, clipboard, rel, "relative path");
     }));
 
     if (node->is_directory) {
       entries.push_back(MenuSection{});
-      entries.push_back(MakeIdeMenuItem("collapse_all", "Collapse All Folders", [ctrl, revision] {
+      entries.push_back(MakeIdeMenuItem("collapse_all", GetIdeString(runtime.get(), s::explorer_collapse_all_tooltip, "Collapse All Folders"), [ctrl, revision] {
         ctrl->expanded_uris.clear();
         revision = static_cast<std::uint64_t>(revision) + 1;
       }));
-      entries.push_back(MakeIdeMenuItem("refresh", "Refresh", [runtime, ctrl, tasks, folder_uri, revision] {
+      entries.push_back(MakeIdeMenuItem("refresh", GetIdeString(runtime.get(), s::common_refresh, "Refresh"), [runtime, ctrl, tasks, folder_uri, revision] {
         tasks.Launch([runtime, ctrl, folder_uri, revision]() -> Task<void> {
           co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
         });
@@ -619,20 +624,26 @@ View ExplorerTreeBody(
     return ctrl->root_uri;
   };
 
+  namespace s = ::huxerui_ide::strings;
   View inline_bar;
   if (static_cast<int>(inline_mode) != 0) {
     const int mode = inline_mode;
-    const char* placeholder = mode == 3 ? "New name..." : (mode == 2 ? "Folder name..." : "File name...");
+    const std::string placeholder =
+        mode == 3 ? UseIdeString(s::explorer_rename_placeholder, "New name...")
+                  : (mode == 2 ? UseIdeString(s::explorer_new_folder_placeholder, "Folder name...")
+                               : UseIdeString(s::explorer_new_file_placeholder, "File name..."));
     inline_bar = Row {
       TextField(inline_input)
           .Placeholder(placeholder)
           .OnChanged([inline_input](const TextEditingValue& v) { inline_input = v; })
           .OnSubmitted(commit_inline)
           .With(inline_focus, Grow()),
-      check_icon ? View(IconButton(*check_icon, "Confirm").With(Tooltip("Confirm (Enter)")).OnClick(commit_inline))
-                 : View(Button("OK").OnClick(commit_inline)),
-      close_icon ? View(IconButton(*close_icon, "Cancel")
-                            .With(Tooltip("Cancel (Esc)"))
+      check_icon ? View(IconButton(*check_icon, UseIdeString(s::common_confirm, "Confirm"))
+                            .With(Tooltip(UseIdeString(s::explorer_confirm_tooltip, "Confirm (Enter)")))
+                            .OnClick(commit_inline))
+                 : View(Button(UseIdeString(s::common_ok, "OK")).OnClick(commit_inline)),
+      close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel"))
+                            .With(Tooltip(UseIdeString(s::explorer_cancel_tooltip, "Cancel (Esc)")))
                             .OnClick([inline_mode, inline_input] {
                               inline_mode = 0;
                               inline_input = TextEditingValue{};
@@ -657,13 +668,14 @@ View ExplorerTreeBody(
   if (static_cast<bool>(filter_open)) {
     filter_bar = Row {
       TextField(filter_query)
-          .Placeholder("Filter files...")
+          .Placeholder(UseIdeString(s::explorer_filter_placeholder, "Filter files..."))
           .OnChanged([filter_query](const TextEditingValue& v) { filter_query = v; })
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close Filter").OnClick([filter_open, filter_query] {
-                     filter_open = false;
-                     filter_query = TextEditingValue{};
-                   }))
+      close_icon ? View(IconButton(*close_icon, UseIdeString(s::explorer_close_filter, "Close Filter"))
+                            .OnClick([filter_open, filter_query] {
+                              filter_open = false;
+                              filter_query = TextEditingValue{};
+                            }))
                  : View{},
     }.With(
         Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
@@ -685,19 +697,19 @@ View ExplorerTreeBody(
           .Overflow(TextOverflow::Ellipsis)
           .With(Grow()),
       can_create && file_plus_icon
-          ? View(IconButton(*file_plus_icon, "New File")
-                     .With(Tooltip("New File"))
+          ? View(IconButton(*file_plus_icon, UseIdeString(s::common_new_file, "New File"))
+                     .With(Tooltip(UseIdeString(s::common_new_file, "New File")))
                      .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(1, resolve_selected_dir_uri()); }))
           : View{},
       can_create && folder_plus_icon
-          ? View(IconButton(*folder_plus_icon, "New Folder")
-                     .With(Tooltip("New Folder"))
+          ? View(IconButton(*folder_plus_icon, UseIdeString(s::common_new_folder, "New Folder"))
+                     .With(Tooltip(UseIdeString(s::common_new_folder, "New Folder")))
                      .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); }))
           : View{},
       IdeIconToggle(
           "filter",
           static_cast<bool>(filter_open),
-          "Filter Explorer Files",
+          UseIdeString(s::explorer_filter_tooltip, "Filter Explorer Files"),
           [filter_open, filter_query] {
             const bool next = !static_cast<bool>(filter_open);
             filter_open = next;
@@ -708,16 +720,16 @@ View ExplorerTreeBody(
           13.5F
       ),
       collapse_icon
-          ? View(IconButton(*collapse_icon, "Collapse All")
-                     .With(Tooltip("Collapse All Folders"))
+          ? View(IconButton(*collapse_icon, UseIdeString(s::explorer_collapse_all, "Collapse All"))
+                     .With(Tooltip(UseIdeString(s::explorer_collapse_all_tooltip, "Collapse All Folders")))
                      .OnClick([ctrl, revision] {
                        ctrl->expanded_uris.clear();
                        revision = static_cast<std::uint64_t>(revision) + 1;
                      }))
           : View{},
       refresh_icon
-          ? View(IconButton(*refresh_icon, "Refresh Explorer")
-                     .With(Tooltip("Refresh Explorer"))
+          ? View(IconButton(*refresh_icon, UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer"))
+                     .With(Tooltip(UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer")))
                      .OnClick([runtime, ctrl, tasks, folder_uri, revision] {
                        tasks.Launch([runtime, ctrl, folder_uri, revision]() -> Task<void> {
                          co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
@@ -830,19 +842,20 @@ View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime) {
   } catch (const std::logic_error&) {
   }
 
+  namespace s = ::huxerui_ide::strings;
   if (ws.active_folder_uri.empty()) {
     const auto folder_icon = ResolveIdeIcon("folder_open", 24.0F);
     return Column {
       Spacer(),
       folder_icon ? View(Image(*folder_icon).Tint(theme.colors.on_surface_variant).With(Frame{.width = 24.0F, .height = 24.0F}))
                   : View{},
-      Text("No Folder Opened")
+      Text(UseIdeString(s::explorer_no_folder, "No Folder Opened"))
           .Style(TextStyle{.font = Font::System(13.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
-      Text("Open a folder to browse files, search, and manage Git.")
+      Text(UseIdeString(s::explorer_no_folder_desc, "Open a folder to browse files, search, and manage Git."))
           .Align(TextAlign::Center)
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
-      Button("Open Folder...")
+      Button(UseIdeString(s::common_open_folder_ellipsis, "Open Folder..."))
           .With(Frame{.height = 28.0F},
                 Background{theme.colors.primary},
                 Foreground(theme.colors.on_primary),

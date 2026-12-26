@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -150,9 +151,10 @@ View MarkdownCodeBlockCard(
   const auto icon = ResolveIdeIcon(is_copied ? "check" : "copy", 12.0F);
   const Color copy_fg = is_copied ? pal.git_added : (static_cast<bool>(copy_hovered) ? theme.colors.on_surface : pal.muted_text);
 
+  const std::string copy_label = UseIdeString(::huxerui_ide::strings::common_copy, "Copy");
   View copy_btn = Row {
     icon ? View(Image(*icon).Tint(copy_fg).With(Frame{.width = 12.0F, .height = 12.0F})) : View{},
-    Text(is_copied ? "Copied" : "Copy")
+    Text(is_copied ? "Copied" : copy_label)
         .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium), .foreground = copy_fg}),
   }.With(
       Frame{.height = 20.0F},
@@ -453,7 +455,8 @@ View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   if (!doc) {
     return Column {
       Spacer(),
-      Text("Markdown document not open.").With(Foreground(theme.colors.on_surface_variant)),
+      Text(UseIdeString(::huxerui_ide::strings::markdown_not_open, "Markdown document not open."))
+          .With(Foreground(theme.colors.on_surface_variant)),
       Spacer(),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg});
   }
@@ -568,7 +571,8 @@ View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
 #else
   return Column {
     Spacer(),
-    Text("Markdown preview requires HUXERUI_IDE_ENABLE_MARKDOWN=ON.")
+    Text(UseIdeString(::huxerui_ide::strings::markdown_unavailable,
+                      "Markdown preview requires HUXERUI_IDE_ENABLE_MARKDOWN=ON."))
         .With(Foreground(theme.colors.on_surface_variant)),
     Spacer(),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg});

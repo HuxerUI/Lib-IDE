@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -259,11 +260,13 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   (void)lang_snap;
 
+  namespace s = ::huxerui_ide::strings;
   View body;
   if (roots.empty()) {
     body = Column {
       Spacer(),
-      Text(all_items.empty() ? "No problems detected in the workspace." : "No problems match the current filter.")
+      Text(all_items.empty() ? UseIdeString(s::problems_empty, "No problems detected in the workspace.")
+                             : UseIdeString(s::problems_no_matches, "No problems match the current filter."))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
       Spacer(),
     }.With(Grow(), Padding(16.0F), CrossAlign(CrossAxisAlignment::Center));
@@ -322,7 +325,7 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
                .ShowFocusIndicator(false)
                .ShowIndentGuides(true)
                .ExpandOnSingleClick(true)
-               .Label("Workspace Problems")
+               .Label(UseIdeString(s::problems_tree_label, "Workspace Problems"))
                .With(Grow())
                .Key("problems-tree");
   }
@@ -330,21 +333,24 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   return Column {
     Row {
       SeverityFilterChip("problems-filter-errors", "circle_x", scoped_errors, pal.git_deleted, err_on,
-                         "Toggle Errors", [show_errors] { show_errors = !static_cast<bool>(show_errors); }),
+                         UseIdeString(s::problems_toggle_errors, "Toggle Errors"),
+                         [show_errors] { show_errors = !static_cast<bool>(show_errors); }),
       SeverityFilterChip("problems-filter-warnings", "warning", scoped_warnings, pal.git_warning, warn_on,
-                         "Toggle Warnings", [show_warnings] { show_warnings = !static_cast<bool>(show_warnings); }),
+                         UseIdeString(s::problems_toggle_warnings, "Toggle Warnings"),
+                         [show_warnings] { show_warnings = !static_cast<bool>(show_warnings); }),
       SeverityFilterChip("problems-filter-info", "info", scoped_info, theme.colors.primary, info_on,
-                         "Toggle Info & Hints", [show_info] { show_info = !static_cast<bool>(show_info); }),
+                         UseIdeString(s::problems_toggle_info, "Toggle Info & Hints"),
+                         [show_info] { show_info = !static_cast<bool>(show_info); }),
       IdeIconToggle(
           "file_text",
           cur_only,
-          "Show Current File Only",
+          UseIdeString(s::problems_current_file_only, "Show Current File Only"),
           [current_only] { current_only = !static_cast<bool>(current_only); },
           13.0F
       ).Key("problems-current-file-only"),
       Spacer().With(Grow()),
       TextField(filter_val)
-          .Placeholder("Filter problems...")
+          .Placeholder(UseIdeString(s::problems_filter_placeholder, "Filter problems..."))
           .OnChanged([filter_val](const TextEditingValue& v) { filter_val = v; })
           .With(Frame{.width = 180.0F, .height = 24.0F}),
     }.With(

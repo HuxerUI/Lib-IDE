@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -17,32 +18,50 @@ bool ZoneAllowed(const PanelDescriptor& desc, PanelZone target) {
   return std::find(desc.allowed_zones.begin(), desc.allowed_zones.end(), target) != desc.allowed_zones.end();
 }
 
+struct PanelPositionLabels {
+  std::string move_left;
+  std::string move_right;
+  std::string move_bottom;
+  std::string hide_panel;
+};
+
+PanelPositionLabels UsePanelPositionLabels() {
+  namespace s = ::huxerui_ide::strings;
+  return PanelPositionLabels{
+      .move_left = UseIdeString(s::dock_move_left, "Move to Left Sidebar"),
+      .move_right = UseIdeString(s::dock_move_right, "Move to Right Sidebar"),
+      .move_bottom = UseIdeString(s::dock_move_bottom, "Move to Bottom Panel"),
+      .hide_panel = UseIdeString(s::dock_hide_panel, "Hide Panel"),
+  };
+}
+
 std::vector<MenuEntry> BuildPanelPositionMenu(const std::shared_ptr<WorkbenchController>& wb,
                                               const PanelRegistration& reg,
-                                              PanelZone fallback_zone) {
+                                              PanelZone fallback_zone,
+                                              const PanelPositionLabels& labels) {
   std::vector<MenuEntry> entries;
   const std::string id = reg.descriptor.id;
   const PanelZone current_zone = wb ? wb->EffectiveZone(id) : fallback_zone;
   if (ZoneAllowed(reg.descriptor, PanelZone::Left)) {
-    entries.push_back(MakeIdeMenuItem("panel_left", "Move to Left Sidebar",
+    entries.push_back(MakeIdeMenuItem("panel_left", labels.move_left,
                                       [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Left); },
                                       current_zone != PanelZone::Left)
                           .Checked(current_zone == PanelZone::Left));
   }
   if (ZoneAllowed(reg.descriptor, PanelZone::Right)) {
-    entries.push_back(MakeIdeMenuItem("panel_right", "Move to Right Sidebar",
+    entries.push_back(MakeIdeMenuItem("panel_right", labels.move_right,
                                       [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Right); },
                                       current_zone != PanelZone::Right)
                           .Checked(current_zone == PanelZone::Right));
   }
   if (ZoneAllowed(reg.descriptor, PanelZone::Bottom)) {
-    entries.push_back(MakeIdeMenuItem("panel_bottom", "Move to Bottom Panel",
+    entries.push_back(MakeIdeMenuItem("panel_bottom", labels.move_bottom,
                                       [wb, id] { (void)wb->MovePanelToZone(id, PanelZone::Bottom); },
                                       current_zone != PanelZone::Bottom)
                           .Checked(current_zone == PanelZone::Bottom));
   }
   entries.push_back(MenuSection{});
-  entries.push_back(MakeIdeMenuItem("close", "Hide Panel", [wb, current_zone] { wb->HideZone(current_zone); }));
+  entries.push_back(MakeIdeMenuItem("close", labels.hide_panel, [wb, current_zone] { wb->HideZone(current_zone); }));
   return entries;
 }
 
@@ -170,6 +189,9 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
     );
   }
 
+  const std::string panel_title = UseIdePanelTitle(reg.descriptor.id, reg.descriptor.title);
+  const PanelPositionLabels pos_labels = UsePanelPositionLabels();
+
   View tile = Stack {
     std::move(tile_body),
     std::move(badge_overlay),
@@ -178,13 +200,13 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
       Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch),
       Indication{},
       PointerCursor(PointerCursorKind::Hand),
-      Tooltip(reg.descriptor.title)
+      Tooltip(panel_title)
   );
 
   return std::move(tile)
       .OnClick([wb, id] { wb->ShowPanel(id, true); })
-      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg, zone](Point pt) {
-        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, zone));
+      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg, zone, pos_labels](Point pt) {
+        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, zone, pos_labels));
       })
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
         if (ev.type == HoverEventType::Enter) {
@@ -258,7 +280,7 @@ View ActivityRailSettingsItem(std::shared_ptr<IdeRuntime> runtime, bool selected
       CrossAlign(CrossAxisAlignment::Center),
       Indication{},
       PointerCursor(PointerCursorKind::Hand),
-      Tooltip("Settings")
+      Tooltip(UseIdeString(::huxerui_ide::strings::common_settings, "Settings"))
   )
       .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.view.settings"); })
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
@@ -280,6 +302,8 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
   const auto menu = UseMenu();
   const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
+  const std::string panel_title = UseIdePanelTitle(id, reg.descriptor.title);
+  const PanelPositionLabels pos_labels = UsePanelPositionLabels();
 
   View tab_view;
   if (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator) {
@@ -287,7 +311,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
     const Color bg = is_hover ? WithAlpha(theme.colors.primary, dark ? 0.10F : 0.07F) : Color::Transparent();
     tab_view = Column {
       Row {
-        Text(reg.descriptor.title)
+        Text(panel_title)
             .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
                              .foreground = fg})
             .LineLimit(1),
@@ -317,7 +341,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
     const Color fg = (is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant;
     tab_view = Column {
       Row {
-        Text(reg.descriptor.title)
+        Text(panel_title)
             .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::SemiBold : FontWeight::Regular),
                              .foreground = fg})
             .LineLimit(1),
@@ -342,7 +366,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
     const Color pill_bg = is_active ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
     const Color pill_border = is_active ? pal.hairline : Color::Transparent();
     View pill = Row {
-      Text(reg.descriptor.title)
+      Text(panel_title)
           .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::SemiBold : FontWeight::Medium),
                            .foreground = text_color})
           .LineLimit(1),
@@ -367,8 +391,8 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
 
   return std::move(tab_view)
       .OnClick([wb, id] { wb->ShowPanel(id, false); })
-      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg](Point pt) {
-        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, PanelZone::Bottom));
+      .On<ViewEvents::ContextMenuRequested>([menu, wb, reg, pos_labels](Point pt) {
+        menu.ShowAt(pt, BuildPanelPositionMenu(wb, reg, PanelZone::Bottom, pos_labels));
       })
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
         if (ev.type == HoverEventType::Enter) {
@@ -536,10 +560,14 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const bool bottom_maximized = is_bottom && bottom_h >= 400.0F;
   const auto max_icon = ResolveIdeIcon(bottom_maximized ? "minimize" : "maximize", 13.5F);
 
+  const PanelPositionLabels pos_labels = UsePanelPositionLabels();
   View max_btn;
   if (is_bottom && max_icon) {
-    max_btn = IconButton(*max_icon, bottom_maximized ? "Restore Panel Size" : "Maximize Panel Size")
-                  .With(Tooltip(bottom_maximized ? "Restore Panel Size" : "Maximize Panel Size"))
+    const std::string max_label =
+        bottom_maximized ? UseIdeString(::huxerui_ide::strings::dock_restore_size, "Restore Panel Size")
+                         : UseIdeString(::huxerui_ide::strings::dock_maximize_size, "Maximize Panel Size");
+    max_btn = IconButton(*max_icon, max_label)
+                  .With(Tooltip(max_label))
                   .OnClick([wb, bottom_maximized] { wb->SetZoneExtentDp(PanelZone::Bottom, bottom_maximized ? 220.0F : 460.0F); });
   }
 
@@ -548,18 +576,21 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
                                    : (zone == PanelZone::Right ? "panel-more-right" : "panel-more-bottom");
   View more_btn;
   if (more_icon) {
-    more_btn = IconButton(*more_icon, "Panel Position")
-                   .With(more_anchor, Tooltip("Panel Position & Options"))
-                   .OnClick([menu, more_anchor, wb, active_copy, zone] {
-                     menu.Show(more_anchor, BuildPanelPositionMenu(wb, active_copy, zone),
+    more_btn = IconButton(*more_icon, UseIdeString(::huxerui_ide::strings::dock_panel_position, "Panel Position"))
+                   .With(more_anchor,
+                         Tooltip(UseIdeString(::huxerui_ide::strings::dock_panel_position_options,
+                                              "Panel Position & Options")))
+                   .OnClick([menu, more_anchor, wb, active_copy, zone, pos_labels] {
+                     menu.Show(more_anchor, BuildPanelPositionMenu(wb, active_copy, zone, pos_labels),
                                MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
                    })
                    .Key(more_key);
   }
 
+  const std::string hide_label = UseIdeString(::huxerui_ide::strings::dock_hide_panel, "Hide Panel");
   View close_btn = close_icon
-                       ? View(IconButton(*close_icon, "Hide Panel")
-                                  .With(Tooltip("Hide Panel"))
+                       ? View(IconButton(*close_icon, hide_label)
+                                  .With(Tooltip(hide_label))
                                   .OnClick([wb, zone] { wb->HideZone(zone); }))
                        : View(Button("×").OnClick([wb, zone] { wb->HideZone(zone); }));
 
@@ -572,7 +603,7 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
     }
     header_left = Row(std::move(tabs)).With(Spacing(4.0F), Grow(), CrossAlign(CrossAxisAlignment::Center));
   } else {
-    header_left = Text(active_copy.descriptor.title)
+    header_left = Text(UseIdePanelTitle(active_copy.descriptor.id, active_copy.descriptor.title))
                       .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
                                        .foreground = theme.colors.on_surface})
                       .LineLimit(1)
@@ -591,8 +622,8 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
         Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
         Spacing(2.0F),
         CrossAlign(CrossAxisAlignment::Center)
-    ).On<ViewEvents::ContextMenuRequested>([menu, wb, active_copy, zone](Point pt) {
-      menu.ShowAt(pt, BuildPanelPositionMenu(wb, active_copy, zone));
+    ).On<ViewEvents::ContextMenuRequested>([menu, wb, active_copy, zone, pos_labels](Point pt) {
+      menu.ShowAt(pt, BuildPanelPositionMenu(wb, active_copy, zone, pos_labels));
     }),
     Divider(),
     Column {
@@ -650,7 +681,7 @@ View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
     const std::string id = reg.descriptor.id;
     const bool selected = (id == active_id);
     selector.push_back(
-        Chip(reg.descriptor.title, selected)
+        Chip(UseIdePanelTitle(id, reg.descriptor.title), selected)
             .OnChanged([wb, id](bool) { wb->SetActivePanelInZone(PanelZone::Left, id); })
             .Key("drawer-chip-" + id)
     );
@@ -664,8 +695,10 @@ View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
           .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface})
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close Drawer").OnClick([wb] { wb->SetCompactDrawerOpen(false); }))
-                 : View(Button("Close").OnClick([wb] { wb->SetCompactDrawerOpen(false); })),
+      close_icon ? View(IconButton(*close_icon, UseIdeString(::huxerui_ide::strings::dock_close_drawer, "Close Drawer"))
+                            .OnClick([wb] { wb->SetCompactDrawerOpen(false); }))
+                 : View(Button(UseIdeString(::huxerui_ide::strings::common_close, "Close"))
+                            .OnClick([wb] { wb->SetCompactDrawerOpen(false); })),
     }.With(
         Frame{.height = 42.0F},
         Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
@@ -680,7 +713,7 @@ View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
     selector.empty() ? View{} : View(Divider()),
     active_id.empty()
         ? View(Column {
-            Text("No side panels registered yet.")
+            Text(UseIdeString(::huxerui_ide::strings::dock_no_side_panels, "No side panels registered yet."))
                 .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
           }.With(Padding(theme.spacing.medium)))
         : View(Column {

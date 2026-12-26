@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
 #include "ui/ide_ui_helpers.h"
@@ -53,6 +54,9 @@ View BinaryDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequ
     }
   }
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string open_working_label = UseIdeString(s::diff_open_working_file, "Open Working File");
+  const std::string open_file_label = UseIdeString(s::common_open_file, "Open File");
   return Column {
     Row {
       diff_icon ? View(Image(*diff_icon).Tint(theme.colors.primary).With(Frame{.width = 14.0F, .height = 14.0F}))
@@ -68,8 +72,8 @@ View BinaryDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequ
           .With(Padding(EdgeInsets::Symmetric(6.0F, 1.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
       Spacer().With(Grow()),
       !session.modified_target_uri.empty() && open_icon
-          ? View(IconButton(*open_icon, "Open Working File")
-                     .With(Tooltip("Open File"))
+          ? View(IconButton(*open_icon, open_working_label)
+                     .With(Tooltip(open_file_label))
                      .OnClick([runtime, tasks, target = session.modified_target_uri] {
                        tasks.Launch([runtime, target]() -> Task<void> {
                          (void)co_await runtime->Documents()->OpenUriAsync(target);
@@ -89,7 +93,7 @@ View BinaryDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, DiffSessionRequ
       file_icon
           ? View(Image(*file_icon).Tint(pal.muted_text).With(Frame{.width = 28.0F, .height = 28.0F}))
           : View{},
-      Text("Binary file not shown in text diff")
+      Text(UseIdeString(s::diff_binary_notice, "Binary file not shown in text diff"))
           .Style(TextStyle{.font = Font::System(13.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface}),
       Text(std::move(size_summary))
@@ -279,6 +283,19 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
     (*attempt)(4);
   };
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string sbs_label = UseIdeString(s::diff_mode_sbs, "Side-by-Side Diff");
+  const std::string unified_label = UseIdeString(s::diff_mode_unified, "Unified Diff");
+  const std::string align_on_tip = UseIdeString(s::diff_align_on, "Aligned Spacers (On) — Click for Compact Bezier");
+  const std::string align_off_tip = UseIdeString(s::diff_align_off, "Compact Bezier — Click for Aligned Spacers");
+  const std::string expand_unchanged_tip = UseIdeString(s::diff_expand_unchanged, "Expand All Unchanged Regions");
+  const std::string collapse_unchanged_tip = UseIdeString(s::diff_collapse_unchanged, "Collapse Unchanged Regions");
+  const std::string diff_options_label = UseIdeString(s::diff_options, "Diff Options");
+  const std::string prev_change_label = UseIdeString(s::diff_prev_change, "Previous Change");
+  const std::string next_change_label = UseIdeString(s::diff_next_change, "Next Change");
+  const std::string open_working_label = UseIdeString(s::diff_open_working_file, "Open Working File");
+  const std::string open_file_label = UseIdeString(s::common_open_file, "Open File");
+
   return Column {
     Row {
       diff_icon ? View(Image(*diff_icon).Tint(theme.colors.primary).With(Frame{.width = 14.0F, .height = 14.0F}))
@@ -308,8 +325,8 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
       // Pure icon layout toggle: Side-by-Side vs Unified.
       IdeIconSegmentGroup(
           {
-              {.icon_id = "diff_side_by_side", .tooltip = "Side-by-Side Diff", .key = "diff-mode-sbs"},
-              {.icon_id = "diff_unified", .tooltip = "Unified Diff", .key = "diff-mode-unified"},
+              {.icon_id = "diff_side_by_side", .tooltip = sbs_label, .key = "diff-mode-sbs"},
+              {.icon_id = "diff_unified", .tooltip = unified_label, .key = "diff-mode-unified"},
           },
           static_cast<bool>(unified) ? 1U : 0U,
           [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, diff_ctrl,
@@ -328,8 +345,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
           ? IdeIconToggle(
                 "diff_align",
                 static_cast<bool>(aligned),
-                static_cast<bool>(aligned) ? "Aligned Spacers (On) — Click for Compact Bezier"
-                                           : "Compact Bezier — Click for Aligned Spacers",
+                static_cast<bool>(aligned) ? align_on_tip : align_off_tip,
                 [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, apply_settings] {
                   const bool next = !static_cast<bool>(aligned);
                   aligned = next;
@@ -343,7 +359,7 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
       IdeIconToggle(
           "collapse_all",
           static_cast<bool>(collapse_unchanged),
-          static_cast<bool>(collapse_unchanged) ? "Expand All Unchanged Regions" : "Collapse Unchanged Regions",
+          static_cast<bool>(collapse_unchanged) ? expand_unchanged_tip : collapse_unchanged_tip,
           [unified, aligned, collapse_unchanged, inline_changes, sync_scroll, ws_mode, diff_ctrl, apply_settings] {
             const bool next = !static_cast<bool>(collapse_unchanged);
             collapse_unchanged = next;
@@ -359,10 +375,11 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
           13.5F
       ).Key("diff-toggle-collapse"),
       sliders_icon
-          ? View(IconButton(*sliders_icon, "Diff Options")
-                     .With(opts_anchor, Tooltip("Diff Options"))
-                     .OnClick([menu, dialog, opts_anchor, unified, aligned, collapse_unchanged, inline_changes,
+          ? View(IconButton(*sliders_icon, diff_options_label)
+                     .With(opts_anchor, Tooltip(diff_options_label))
+                     .OnClick([runtime, menu, dialog, opts_anchor, unified, aligned, collapse_unchanged, inline_changes,
                                sync_scroll, ws_mode, diff_ctrl, apply_settings, can_edit_modified, reg] {
+                       namespace s = ::huxerui_ide::strings;
                        const bool u = unified;
                        const bool a = aligned;
                        const bool c = collapse_unchanged;
@@ -371,49 +388,52 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
                        const ce::DiffWhitespaceMode wm = ws_mode;
 
                        std::vector<MenuEntry> entries;
-                       entries.push_back(MenuItem("Aligned Spacers", [u, aligned, c, inl, sy, wm, apply_settings, reg] {
-                                           aligned = true;
-                                           (void)reg->Set("diff.alignmentMode", std::string("aligned"));
-                                           apply_settings(u, true, c, inl, sy, wm);
-                                         }).Checked(a));
-                       entries.push_back(
-                           MenuItem("Compact Bezier (JetBrains)", [u, aligned, c, inl, sy, wm, apply_settings, reg] {
-                             aligned = false;
-                             (void)reg->Set("diff.alignmentMode", std::string("bezier"));
-                             apply_settings(u, false, c, inl, sy, wm);
-                           }).Checked(!a));
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_aligned, "Aligned Spacers"),
+                                                  [u, aligned, c, inl, sy, wm, apply_settings, reg] {
+                                                    aligned = true;
+                                                    (void)reg->Set("diff.alignmentMode", std::string("aligned"));
+                                                    apply_settings(u, true, c, inl, sy, wm);
+                                                  }).Checked(a));
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_bezier, "Compact Bezier"),
+                                                  [u, aligned, c, inl, sy, wm, apply_settings, reg] {
+                                                    aligned = false;
+                                                    (void)reg->Set("diff.alignmentMode", std::string("bezier"));
+                                                    apply_settings(u, false, c, inl, sy, wm);
+                                                  }).Checked(!a));
                        entries.push_back(MenuSection{});
-                       entries.push_back(MenuItem("Exact Whitespace", [u, a, c, inl, sy, ws_mode, apply_settings] {
-                                           ws_mode = ce::DiffWhitespaceMode::Exact;
-                                           apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::Exact);
-                                         }).Checked(wm == ce::DiffWhitespaceMode::Exact));
-                       entries.push_back(MenuItem("Ignore Trimming Whitespace",
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_ws_exact, "Exact Whitespace"),
+                                                  [u, a, c, inl, sy, ws_mode, apply_settings] {
+                                                    ws_mode = ce::DiffWhitespaceMode::Exact;
+                                                    apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::Exact);
+                                                  }).Checked(wm == ce::DiffWhitespaceMode::Exact));
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_ws_trim, "Ignore Trimming Whitespace"),
                                                   [u, a, c, inl, sy, ws_mode, apply_settings] {
                                                     ws_mode = ce::DiffWhitespaceMode::IgnoreLeadingTrailing;
                                                     apply_settings(u, a, c, inl, sy,
                                                                    ce::DiffWhitespaceMode::IgnoreLeadingTrailing);
                                                   })
                                              .Checked(wm == ce::DiffWhitespaceMode::IgnoreLeadingTrailing));
-                       entries.push_back(MenuItem("Ignore All Whitespace", [u, a, c, inl, sy, ws_mode, apply_settings] {
-                                           ws_mode = ce::DiffWhitespaceMode::IgnoreAll;
-                                           apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::IgnoreAll);
-                                         }).Checked(wm == ce::DiffWhitespaceMode::IgnoreAll));
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_ws_all, "Ignore All Whitespace"),
+                                                  [u, a, c, inl, sy, ws_mode, apply_settings] {
+                                                    ws_mode = ce::DiffWhitespaceMode::IgnoreAll;
+                                                    apply_settings(u, a, c, inl, sy, ce::DiffWhitespaceMode::IgnoreAll);
+                                                  }).Checked(wm == ce::DiffWhitespaceMode::IgnoreAll));
                        entries.push_back(MenuSection{});
-                       entries.push_back(MenuItem("Highlight Inline Word Changes",
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_inline_words, "Highlight Inline Word Changes"),
                                                   [u, a, c, inl, inline_changes, sy, wm, apply_settings] {
                                                     const bool next = !inl;
                                                     inline_changes = next;
                                                     apply_settings(u, a, c, next, sy, wm);
                                                   })
                                              .Checked(inl));
-                       entries.push_back(MenuItem("Synchronize Scrolling",
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_opt_sync_scroll, "Synchronize Scrolling"),
                                                   [u, a, c, inl, sy, sync_scroll, wm, apply_settings] {
                                                     const bool next = !sy;
                                                     sync_scroll = next;
                                                     apply_settings(u, a, c, inl, next, wm);
                                                   })
                                              .Checked(sy));
-                       entries.push_back(MenuItem("Collapse Unchanged Regions",
+                       entries.push_back(MenuItem(GetIdeString(runtime.get(), s::diff_collapse_unchanged, "Collapse Unchanged Regions"),
                                                   [u, a, c, collapse_unchanged, inl, sy, wm, diff_ctrl, apply_settings] {
                                                     const bool next = !c;
                                                     collapse_unchanged = next;
@@ -427,16 +447,21 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
                                              .Checked(c));
                        if (can_edit_modified) {
                          entries.push_back(MenuSection{});
-                         entries.push_back(MakeIdeMenuItem("discard", "Revert All Changes...", [dialog, diff_ctrl] {
-                           dialog.Show(
-                               "Revert All Changes?",
-                               "Replace the modified document with the original baseline?",
-                               "Revert All",
-                               "Cancel",
-                               [diff_ctrl] { (void)diff_ctrl.RevertAllHunks(); },
-                               [] {}
-                           );
-                         }));
+                         entries.push_back(MakeIdeMenuItem(
+                             "discard",
+                             GetIdeString(runtime.get(), s::diff_revert_all_ellipsis, "Revert All Changes..."),
+                             [runtime, dialog, diff_ctrl] {
+                               namespace s = ::huxerui_ide::strings;
+                               dialog.Show(
+                                   GetIdeString(runtime.get(), s::diff_revert_all_title, "Revert All Changes?"),
+                                   GetIdeString(runtime.get(), s::diff_revert_all_body,
+                                                "Replace the modified document with the original baseline?"),
+                                   GetIdeString(runtime.get(), s::diff_revert_all_confirm, "Revert All"),
+                                   GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
+                                   [diff_ctrl] { (void)diff_ctrl.RevertAllHunks(); },
+                                   [] {}
+                               );
+                             }));
                        }
                        menu.Show(opts_anchor, std::move(entries),
                                  MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
@@ -447,17 +472,17 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
           .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
           .LineLimit(1)
           .With(Padding(EdgeInsets::Symmetric(2.0F, 0.0F))),
-      prev_icon ? View(IconButton(*prev_icon, "Previous Change")
-                           .With(Tooltip("Previous Change"))
+      prev_icon ? View(IconButton(*prev_icon, prev_change_label)
+                           .With(Tooltip(prev_change_label))
                            .OnClick([diff_ctrl] { (void)diff_ctrl.GoToPreviousHunk(); }))
                 : View{},
-      next_icon ? View(IconButton(*next_icon, "Next Change")
-                           .With(Tooltip("Next Change"))
+      next_icon ? View(IconButton(*next_icon, next_change_label)
+                           .With(Tooltip(next_change_label))
                            .OnClick([diff_ctrl] { (void)diff_ctrl.GoToNextHunk(); }))
                 : View{},
       !session->modified_target_uri.empty() && open_icon
-          ? View(IconButton(*open_icon, "Open Working File")
-                     .With(Tooltip("Open File"))
+          ? View(IconButton(*open_icon, open_working_label)
+                     .With(Tooltip(open_file_label))
                      .OnClick([runtime, tasks, target = session->modified_target_uri] {
                        tasks.Launch([runtime, target]() -> Task<void> {
                          (void)co_await runtime->Documents()->OpenUriAsync(target);
@@ -506,7 +531,8 @@ View DiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
   if (!session) {
     return Column {
       Spacer(),
-      Text("Diff session unavailable.").With(Foreground(theme.colors.on_surface_variant)),
+      Text(UseIdeString(::huxerui_ide::strings::diff_unavailable, "Diff session unavailable."))
+          .With(Foreground(theme.colors.on_surface_variant)),
       Spacer(),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Center));
   }

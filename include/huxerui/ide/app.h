@@ -21,6 +21,7 @@
 
 #include <huxerui/app.h>
 #include <huxerui/file.h>
+#include <huxerui/resource.h>
 #include <huxerui/vector.h>
 #include <huxerui/ide/command.h>
 #include <huxerui/ide/debug.h>
@@ -160,7 +161,9 @@ struct IdeOptions {
   std::string url_scheme;
   /// Preferred theme identifier activated once registered in `IdeRuntime::Themes()` (empty = first registered theme).
   std::string default_theme_id;
-  /// Optional host brand icon factory rendered in the title bar and welcome surface (size in logical dp).
+  /// Optional host brand vector image resource rendered in the title bar and welcome surface.
+  std::optional<ImageResource> app_icon;
+  /// Optional fallback brand icon factory when programmatic synthesis is preferred over `app_icon`.
   IdeIconFactory app_icon_factory;
   /// Byte and line thresholds activating automatic large-file mode.
   LargeFilePolicy large_file_policy{};

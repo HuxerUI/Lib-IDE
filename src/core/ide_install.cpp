@@ -1,6 +1,7 @@
 #include <huxerui/ide/app.h>
 
 #include "core/runtime_internal.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/internal_ui.h"
 
@@ -177,6 +178,7 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<IdeGitService> git;
   std::shared_ptr<SettingsRegistry> settings;
   std::shared_ptr<IdeThemeRegistry> themes;
+  std::shared_ptr<Resources> resources;
   std::shared_ptr<ProjectManager> projects;
   std::shared_ptr<LanguageManager> languages;
   std::shared_ptr<DebugManager> debug;
@@ -448,7 +450,7 @@ std::optional<VectorAsset> IdeRuntime::ResolveIcon(std::string_view icon_id, flo
   if (factory) {
     return factory(size_dp);
   }
-  return ui::ResolveIdeIcon(icon_id, size_dp);
+  return ui::ResolveIdeIcon(icon_id, size_dp, impl_->resources.get());
 }
 
 void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
@@ -456,6 +458,10 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     return;
   }
   impl_->initialized = true;
+  try {
+    impl_->resources = UseService<Resources>();
+  } catch (...) {
+  }
 
   std::optional<File> base_storage_dir = impl_->options.storage_directory_override
                                              ? impl_->options.storage_directory_override
@@ -505,6 +511,22 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   // Register core categorized & hierarchical built-in settings (plugins append via runtime->Settings()->Register()).
   {
     auto& s = *impl_->settings;
+    s.Register(SettingDescriptor{
+        .id = "appearance.language",
+        .category = "Appearance",
+        .subcategory = "Interface",
+        .title = "Display Language",
+        .description = "Choose the user interface language. System Default follows your operating system locale.",
+        .keywords = {"language", "locale", "i18n", "chinese", "english", "语言", "中文"},
+        .kind = SettingKind::Enum,
+        .default_value = std::string("auto"),
+        .enum_options = {
+            {.value = "auto", .label = "System Default"},
+            {.value = "en", .label = "English"},
+            {.value = "zh-Hans", .label = "简体中文"},
+        },
+        .order = 5,
+    });
     s.Register(SettingDescriptor{
         .id = "editor.syntaxTheme",
         .category = "Editor",
@@ -1299,12 +1321,18 @@ void IdeRuntime::RegisterCoreCommands() {
             auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*self, uri);
             auto res = co_await self->Documents()->SaveAsync(uri, std::move(live_text));
             if (res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("Saved", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_saved, "Saved"), false);
               if (IdeGitService::IsSupported()) {
                 (void)co_await self->Git()->RefreshStatusAsync();
               }
             } else {
-              self->Workbench()->SetStatusMessage("Save failed: " + res.Error().message, true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_save_failed_fmt,
+                                                         res.Error().message),
+                                   "Save failed: " + res.Error().message),
+                  true);
             }
           });
         }
@@ -1428,7 +1456,10 @@ void IdeRuntime::RegisterCoreCommands() {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.wordWrap", false);
           (void)self->Settings()->Set("editor.wordWrap", next);
-          self->Workbench()->SetStatusMessage(next ? "Word Wrap: On" : "Word Wrap: Off", false);
+          self->Workbench()->SetStatusMessage(
+              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_word_wrap_on, "Word Wrap: On")
+                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_word_wrap_off, "Word Wrap: Off"),
+              false);
         }
       }
   );
@@ -1578,7 +1609,10 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Documents()->ReopenLastClosedAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("No recently closed tab to reopen", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_no_closed_tab,
+                                   "No recently closed tab to reopen"),
+                  false);
             }
           });
         }
@@ -1612,7 +1646,10 @@ void IdeRuntime::RegisterCoreCommands() {
           const double next = std::clamp(cur + 1.0, 9.0, 28.0);
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              "Font Size: " + std::to_string(static_cast<int>(next)) + " px", false);
+              ui::GetIdeFormat(self.get(),
+                               StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
+                               "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
+              false);
         }
       }
   );
@@ -1630,7 +1667,10 @@ void IdeRuntime::RegisterCoreCommands() {
           const double next = std::clamp(cur - 1.0, 9.0, 28.0);
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              "Font Size: " + std::to_string(static_cast<int>(next)) + " px", false);
+              ui::GetIdeFormat(self.get(),
+                               StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
+                               "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
+              false);
         }
       }
   );
@@ -1645,7 +1685,8 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           (void)self->Settings()->Reset("editor.fontSize");
-          self->Workbench()->SetStatusMessage("Font Size: Reset (13.5 px)", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_font_size_reset, "Font Size: Reset"), false);
         }
       }
   );
@@ -1660,7 +1701,10 @@ void IdeRuntime::RegisterCoreCommands() {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.renderWhitespace", false);
           (void)self->Settings()->Set("editor.renderWhitespace", next);
-          self->Workbench()->SetStatusMessage(next ? "Render Whitespace: On" : "Render Whitespace: Off", false);
+          self->Workbench()->SetStatusMessage(
+              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_whitespace_on, "Render Whitespace: On")
+                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_whitespace_off, "Render Whitespace: Off"),
+              false);
         }
       }
   );
@@ -1675,7 +1719,10 @@ void IdeRuntime::RegisterCoreCommands() {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.lineNumbers", true);
           (void)self->Settings()->Set("editor.lineNumbers", next);
-          self->Workbench()->SetStatusMessage(next ? "Line Numbers: On" : "Line Numbers: Off", false);
+          self->Workbench()->SetStatusMessage(
+              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_line_numbers_on, "Line Numbers: On")
+                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_line_numbers_off, "Line Numbers: Off"),
+              false);
         }
       }
   );
@@ -1696,10 +1743,15 @@ void IdeRuntime::RegisterCoreCommands() {
             const auto snap = self->Projects()->Snapshot();
             self->Commands()->SetContext("hasProjects", !snap.projects.empty());
             if (snap.execution.status == ProjectExecutionStatus::Failed) {
-              self->Workbench()->SetStatusMessage("Project sync failed", true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_sync_failed, "Project sync failed"), true);
             } else if (!snap.projects.empty()) {
               self->Workbench()->SetStatusMessage(
-                  "Synced " + std::to_string(snap.projects.size()) + " project(s)", false);
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_synced_projects_fmt,
+                                                         snap.projects.size()),
+                                   "Synced " + std::to_string(snap.projects.size()) + " project(s)"),
+                  false);
             }
           });
         }
@@ -1724,12 +1776,21 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Projects()->BuildActiveAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("Build failed: " + res.Error().message, true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_build_failed_fmt,
+                                                         res.Error().message),
+                                   "Build failed: " + res.Error().message),
+                  true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage("Build succeeded", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_build_succeeded, "Build succeeded"), false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  "Build failed (exit " + std::to_string(res.Value()) + ")", true);
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_build_exit_fmt, res.Value()),
+                                   "Build failed (exit " + std::to_string(res.Value()) + ")"),
+                  true);
             }
           });
         }
@@ -1753,12 +1814,21 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Projects()->CleanActiveAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("Clean failed: " + res.Error().message, true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_clean_failed_fmt,
+                                                         res.Error().message),
+                                   "Clean failed: " + res.Error().message),
+                  true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage("Clean succeeded", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_clean_succeeded, "Clean succeeded"), false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  "Clean failed (exit " + std::to_string(res.Value()) + ")", true);
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_clean_exit_fmt, res.Value()),
+                                   "Clean failed (exit " + std::to_string(res.Value()) + ")"),
+                  true);
             }
           });
         }
@@ -1783,12 +1853,22 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Projects()->RunActiveAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("Run failed: " + res.Error().message, true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_run_failed_fmt,
+                                                         res.Error().message),
+                                   "Run failed: " + res.Error().message),
+                  true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage("Run finished (exit 0)", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_run_finished, "Run finished (exit 0)"),
+                  false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  "Run exited with code " + std::to_string(res.Value()), true);
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_run_exit_fmt, res.Value()),
+                                   "Run exited with code " + std::to_string(res.Value())),
+                  true);
             }
           });
         }
@@ -1806,7 +1886,9 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Projects()->StopActive();
-          self->Workbench()->SetStatusMessage("Stopping active process...", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_stopping_task, "Stopping active process..."),
+              false);
         }
       }
   );
@@ -1823,7 +1905,10 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto devs = co_await self->Projects()->RefreshDevicesAsync();
             self->Workbench()->SetStatusMessage(
-                "Detected " + std::to_string(devs.size()) + " target device(s)", false);
+                ui::GetIdeFormat(self.get(),
+                                 StringVariant::Format(::huxerui_ide::strings::msg_devices_detected_fmt, devs.size()),
+                                 "Detected " + std::to_string(devs.size()) + " target device(s)"),
+                false);
           });
         }
       }
@@ -2007,10 +2092,14 @@ void IdeRuntime::RegisterCoreCommands() {
             return;
           }
           const std::string lang = doc->language_id;
-          self->Workbench()->SetStatusMessage("Restarting language server...", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_lsp_restarting, "Restarting language server..."),
+              false);
           self->impl_->app_task_scope->Launch([self, lang]() -> Task<void> {
             co_await self->Languages()->RestartLanguageAsync(lang);
-            self->Workbench()->SetStatusMessage("Language server restarted", false);
+            self->Workbench()->SetStatusMessage(
+                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_lsp_restarted, "Language server restarted"),
+                false);
           });
         }
       }
@@ -2043,13 +2132,21 @@ void IdeRuntime::RegisterCoreCommands() {
           if (self->Settings()->GetBool("debug.openPanelOnStart", true)) {
             self->Workbench()->ShowPanel("ide.debug", false);
           }
-          self->Workbench()->SetStatusMessage("Starting debug session...", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_starting, "Starting debug session..."),
+              false);
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Debug()->StartActiveProjectAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage("Debug failed: " + res.Error().message, true);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeFormat(self.get(),
+                                   StringVariant::Format(::huxerui_ide::strings::msg_debug_failed_fmt,
+                                                         res.Error().message),
+                                   "Debug failed: " + res.Error().message),
+                  true);
             } else {
-              self->Workbench()->SetStatusMessage("Debugging active", false);
+              self->Workbench()->SetStatusMessage(
+                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_active, "Debugging active"), false);
             }
           });
         }
@@ -2068,10 +2165,14 @@ void IdeRuntime::RegisterCoreCommands() {
           if (self->Debug()->Snapshot().status == DebugSessionStatus::Idle) {
             return;
           }
-          self->Workbench()->SetStatusMessage("Stopping debug session...", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_stopping, "Stopping debug session..."),
+              false);
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             co_await self->Debug()->StopAsync();
-            self->Workbench()->SetStatusMessage("Debug session stopped", false);
+            self->Workbench()->SetStatusMessage(
+                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_stopped, "Debug session stopped"),
+                false);
           });
         }
       }
@@ -2216,7 +2317,10 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Debug()->ClearAllBreakpoints();
-          self->Workbench()->SetStatusMessage("All breakpoints removed", false);
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_breakpoints_cleared,
+                               "All breakpoints removed"),
+              false);
         }
       }
   );
