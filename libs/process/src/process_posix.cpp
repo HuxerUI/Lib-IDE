@@ -77,8 +77,19 @@ public:
   ~SharedFd() { Close(); }
 
   int Get() const noexcept {
+    if (cancelled_.load(std::memory_order_acquire)) {
+      return -1;
+    }
     std::lock_guard lock(mutex_);
     return fd_;
+  }
+
+  bool IsCancelled() const noexcept {
+    return cancelled_.load(std::memory_order_acquire);
+  }
+
+  void CancelRead() noexcept {
+    cancelled_.store(true, std::memory_order_release);
   }
 
   void Close() noexcept {
@@ -88,17 +99,36 @@ public:
 
 private:
   mutable std::mutex mutex_;
+  std::atomic<bool> cancelled_{false};
   int fd_ = -1;
 };
 
-InputStream MakeFdInputStream(int raw_fd) {
-  auto fd = std::make_shared<SharedFd>(raw_fd);
-  return InputStream::FromReader([fd](std::span<std::byte> buffer) -> IoResult<std::size_t> {
-    const int handle = fd->Get();
-    if (handle < 0) {
-      return IoResult<std::size_t>::Success(0);
-    }
+InputStream MakeFdInputStream(std::shared_ptr<SharedFd> fd) {
+  return InputStream::FromReader([fd = std::move(fd)](std::span<std::byte> buffer) -> IoResult<std::size_t> {
     for (;;) {
+      const int handle = fd->Get();
+      if (handle < 0) {
+        return IoResult<std::size_t>::Success(0);
+      }
+      struct pollfd pfd{};
+      pfd.fd = handle;
+      pfd.events = POLLIN;
+      const int ready = ::poll(&pfd, 1, 50);
+      if (ready == 0) {
+        if (fd->IsCancelled()) {
+          fd->Close();
+          return IoResult<std::size_t>::Success(0);
+        }
+        continue;
+      }
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        const int err = errno;
+        fd->Close();
+        return IoResult<std::size_t>::Failure(ErrnoError(err, "Failed to poll process pipe"));
+      }
       const ssize_t n = ::read(handle, buffer.data(), buffer.size());
       if (n > 0) {
         return IoResult<std::size_t>::Success(static_cast<std::size_t>(n));
@@ -176,6 +206,8 @@ struct Process::Impl final {
   int stdin_fd = -1;
   int stdout_fd = -1;
   int stderr_fd = -1;
+  std::weak_ptr<SharedFd> stdout_pipe;
+  std::weak_ptr<SharedFd> stderr_pipe;
 
   ~Impl() {
     CloseFd(stdin_fd);
@@ -444,7 +476,9 @@ IoResult<InputStream> Process::TakeStdout() {
     return IoResult<InputStream>::Failure({IoErrorCode::NotFound, "Process stdout pipe is unavailable"});
   }
   const int fd = std::exchange(impl_->stdout_fd, -1);
-  return IoResult<InputStream>::Success(MakeFdInputStream(fd));
+  auto shared = std::make_shared<SharedFd>(fd);
+  impl_->stdout_pipe = shared;
+  return IoResult<InputStream>::Success(MakeFdInputStream(std::move(shared)));
 }
 
 IoResult<InputStream> Process::TakeStderr() {
@@ -456,7 +490,28 @@ IoResult<InputStream> Process::TakeStderr() {
     return IoResult<InputStream>::Failure({IoErrorCode::NotFound, "Process stderr pipe is unavailable"});
   }
   const int fd = std::exchange(impl_->stderr_fd, -1);
-  return IoResult<InputStream>::Success(MakeFdInputStream(fd));
+  auto shared = std::make_shared<SharedFd>(fd);
+  impl_->stderr_pipe = shared;
+  return IoResult<InputStream>::Success(MakeFdInputStream(std::move(shared)));
+}
+
+void Process::CancelOutputPipes() noexcept {
+  if (!impl_) {
+    return;
+  }
+  std::shared_ptr<SharedFd> out_pipe;
+  std::shared_ptr<SharedFd> err_pipe;
+  {
+    std::lock_guard lock(impl_->mutex);
+    out_pipe = impl_->stdout_pipe.lock();
+    err_pipe = impl_->stderr_pipe.lock();
+  }
+  if (out_pipe) {
+    out_pipe->CancelRead();
+  }
+  if (err_pipe) {
+    err_pipe->CancelRead();
+  }
 }
 
 IoResult<ProcessExit> Process::Wait(std::chrono::milliseconds timeout) {

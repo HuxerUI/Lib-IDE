@@ -200,6 +200,7 @@ public:
 private:
   struct Impl;
   explicit Process(std::shared_ptr<Impl> impl);
+  void CancelOutputPipes() noexcept;
 
   std::shared_ptr<Impl> impl_;
 };

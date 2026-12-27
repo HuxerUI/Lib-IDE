@@ -37,6 +37,8 @@ IoResult<InputStream> Process::TakeStderr() {
   return IoResult<InputStream>::Failure({IoErrorCode::Unsupported, "Local process pipes are unsupported on this platform"});
 }
 
+void Process::CancelOutputPipes() noexcept {}
+
 IoResult<ProcessExit> Process::Wait(std::chrono::milliseconds) {
   return IoResult<ProcessExit>::Failure({IoErrorCode::Unsupported, "Local process wait is unsupported on this platform"});
 }

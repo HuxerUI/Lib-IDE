@@ -4,7 +4,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -181,10 +183,28 @@ Task<IoResult<ProcessOutput>> Process::RunToCompletionAsync(
         InputStream stderr_stream = std::move(stderr_res).Value();
 
         ProcessOutput result;
+        std::atomic<int> active_readers{2};
+        std::mutex readers_mutex;
+        std::condition_variable readers_cv;
+        auto finish_reader = [&] {
+          if (active_readers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::lock_guard lk(readers_mutex);
+            readers_cv.notify_all();
+          }
+        };
+
         std::thread stdout_reader([&] {
+          struct Guard {
+            decltype(finish_reader)& fn;
+            ~Guard() { fn(); }
+          } g{finish_reader};
           DrainStreamToBuffer(stdout_stream, result.stdout_text, result.stdout_truncated, max_output_bytes);
         });
         std::thread stderr_reader([&] {
+          struct Guard {
+            decltype(finish_reader)& fn;
+            ~Guard() { fn(); }
+          } g{finish_reader};
           DrainStreamToBuffer(stderr_stream, result.stderr_text, result.stderr_truncated, max_output_bytes);
         });
 
@@ -214,6 +234,22 @@ Task<IoResult<ProcessOutput>> Process::RunToCompletionAsync(
           wait_result = proc.Wait(slice);
           if (wait_result.Succeeded() || wait_result.Error().code != IoErrorCode::Timeout) {
             break;
+          }
+        }
+
+        // Allow OS pipe buffers to flush any final bytes after child exit, then cancel stuck reads if a
+        // detached grandchild daemon (such as `adb fork-server` or `hdc`) inherited the pipe write handles.
+        {
+          std::unique_lock lk(readers_mutex);
+          if (!readers_cv.wait_for(lk, std::chrono::milliseconds{150},
+                                   [&] { return active_readers.load(std::memory_order_acquire) == 0; })) {
+            while (active_readers.load(std::memory_order_acquire) > 0) {
+              lk.unlock();
+              proc.CancelOutputPipes();
+              lk.lock();
+              readers_cv.wait_for(lk, std::chrono::milliseconds{15},
+                                  [&] { return active_readers.load(std::memory_order_acquire) == 0; });
+            }
           }
         }
 

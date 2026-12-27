@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -101,8 +102,19 @@ public:
   ~SharedHandle() { Close(); }
 
   HANDLE Get() const noexcept {
+    if (cancelled_.load(std::memory_order_acquire)) {
+      return nullptr;
+    }
     std::lock_guard lock(mutex_);
     return handle_;
+  }
+
+  void CancelRead() noexcept {
+    cancelled_.store(true, std::memory_order_release);
+    std::lock_guard lock(mutex_);
+    if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) {
+      ::CancelIoEx(handle_, nullptr);
+    }
   }
 
   void Close() noexcept {
@@ -112,12 +124,12 @@ public:
 
 private:
   mutable std::mutex mutex_;
+  std::atomic<bool> cancelled_{false};
   HANDLE handle_ = nullptr;
 };
 
-InputStream MakeHandleInputStream(HANDLE raw) {
-  auto handle = std::make_shared<SharedHandle>(raw);
-  return InputStream::FromReader([handle](std::span<std::byte> buffer) -> IoResult<std::size_t> {
+InputStream MakeHandleInputStream(std::shared_ptr<SharedHandle> handle) {
+  return InputStream::FromReader([handle = std::move(handle)](std::span<std::byte> buffer) -> IoResult<std::size_t> {
     const HANDLE h = handle->Get();
     if (h == nullptr || h == INVALID_HANDLE_VALUE) {
       return IoResult<std::size_t>::Success(0);
@@ -132,7 +144,7 @@ InputStream MakeHandleInputStream(HANDLE raw) {
     }
     const DWORD err = ::GetLastError();
     handle->Close();
-    if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+    if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF || err == ERROR_OPERATION_ABORTED) {
       return IoResult<std::size_t>::Success(0);
     }
     return IoResult<std::size_t>::Failure(Win32Error(err, "ReadFile on process pipe failed"));
@@ -182,6 +194,8 @@ struct Process::Impl final {
   HANDLE stdin_handle = nullptr;
   HANDLE stdout_handle = nullptr;
   HANDLE stderr_handle = nullptr;
+  std::weak_ptr<SharedHandle> stdout_pipe;
+  std::weak_ptr<SharedHandle> stderr_pipe;
 
   ~Impl() {
     CloseHandleSafe(stdin_handle);
@@ -446,7 +460,9 @@ IoResult<InputStream> Process::TakeStdout() {
     return IoResult<InputStream>::Failure({IoErrorCode::NotFound, "Process stdout pipe is unavailable"});
   }
   const HANDLE h = std::exchange(impl_->stdout_handle, nullptr);
-  return IoResult<InputStream>::Success(MakeHandleInputStream(h));
+  auto shared = std::make_shared<SharedHandle>(h);
+  impl_->stdout_pipe = shared;
+  return IoResult<InputStream>::Success(MakeHandleInputStream(std::move(shared)));
 }
 
 IoResult<InputStream> Process::TakeStderr() {
@@ -458,7 +474,28 @@ IoResult<InputStream> Process::TakeStderr() {
     return IoResult<InputStream>::Failure({IoErrorCode::NotFound, "Process stderr pipe is unavailable"});
   }
   const HANDLE h = std::exchange(impl_->stderr_handle, nullptr);
-  return IoResult<InputStream>::Success(MakeHandleInputStream(h));
+  auto shared = std::make_shared<SharedHandle>(h);
+  impl_->stderr_pipe = shared;
+  return IoResult<InputStream>::Success(MakeHandleInputStream(std::move(shared)));
+}
+
+void Process::CancelOutputPipes() noexcept {
+  if (!impl_) {
+    return;
+  }
+  std::shared_ptr<SharedHandle> out_pipe;
+  std::shared_ptr<SharedHandle> err_pipe;
+  {
+    std::lock_guard lock(impl_->mutex);
+    out_pipe = impl_->stdout_pipe.lock();
+    err_pipe = impl_->stderr_pipe.lock();
+  }
+  if (out_pipe) {
+    out_pipe->CancelRead();
+  }
+  if (err_pipe) {
+    err_pipe->CancelRead();
+  }
 }
 
 IoResult<ProcessExit> Process::Wait(std::chrono::milliseconds timeout) {
