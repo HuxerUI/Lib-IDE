@@ -313,11 +313,8 @@ std::uint32_t MapSemanticTokenModifierName(std::string_view name) {
   return M::kNone;
 }
 
-std::vector<sdk::SemanticToken> DecodeSemanticTokensData(
-    const Json& data,
-    const std::vector<sdk::SemanticTokenKind>& legend_types,
-    const std::vector<std::uint32_t>& legend_mods
-) {
+std::vector<sdk::SemanticToken> DecodeSemanticTokensData(const Json& data,
+    const std::vector<sdk::SemanticTokenKind>& legend_types, const std::vector<std::uint32_t>& legend_mods) {
   std::vector<sdk::SemanticToken> out;
   if (!data.is_array() || data.size() < 5) {
     return out;
@@ -506,11 +503,7 @@ std::vector<sdk::FileTextEdits> ParseWorkspaceEdit(const Json& we) {
   return out;
 }
 
-void FlattenDocumentSymbols(
-    const Json& arr,
-    std::int32_t parent_index,
-    std::vector<sdk::DocumentSymbolEntry>& out
-) {
+void FlattenDocumentSymbols(const Json& arr, std::int32_t parent_index, std::vector<sdk::DocumentSymbolEntry>& out) {
   if (!arr.is_array()) {
     return;
   }
@@ -1058,11 +1051,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
     }
   }
 
-  Task<RpcOutcome> SendRequestDetailedAsync(
-      std::string method,
-      Json params,
-      std::int64_t timeout_override_ms = 0
-  ) {
+  Task<RpcOutcome> SendRequestDetailedAsync(std::string method, Json params, std::int64_t timeout_override_ms = 0) {
     if (closed.load(std::memory_order_acquire)) {
       co_return RpcOutcome{.failed = true};
     }
@@ -1284,10 +1273,6 @@ Json BuildLspInitializeParams() {
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// LspLanguageAdapter::Impl
-// ---------------------------------------------------------------------------
-
 struct LspLanguageAdapter::Impl final : std::enable_shared_from_this<Impl> {
   LspServerConfig config;
   mutable std::mutex mutex;
@@ -1323,10 +1308,6 @@ struct LspLanguageAdapter::Impl final : std::enable_shared_from_this<Impl> {
   }
 #endif
 };
-
-// ---------------------------------------------------------------------------
-// LspLanguageAdapter Public API
-// ---------------------------------------------------------------------------
 
 LspLanguageAdapter::LspLanguageAdapter(LspServerConfig config)
     : impl_(std::make_shared<Impl>(std::move(config))) {}
@@ -1386,10 +1367,8 @@ Task<void> LspLanguageAdapter::ShutdownAsync() {
   co_return;
 }
 
-Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
-    sdk::LanguageWorkspaceEnv env,
-    std::shared_ptr<sdk::DiagnosticSink> sink
-) {
+Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(sdk::LanguageWorkspaceEnv env,
+    std::shared_ptr<sdk::DiagnosticSink> sink) {
 #if defined(__EMSCRIPTEN__)
   (void)env;
   (void)sink;
@@ -1665,12 +1644,8 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
 #endif
 }
 
-Task<sdk::DocumentSyncResult> LspLanguageAdapter::DidOpenAsync(
-    std::string uri,
-    std::string language_id,
-    std::uint64_t version,
-    std::string text
-) {
+Task<sdk::DocumentSyncResult> LspLanguageAdapter::DidOpenAsync(std::string uri, std::string language_id,
+    std::uint64_t version, std::string text) {
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
   if (!session) {
@@ -1709,11 +1684,8 @@ Task<sdk::DocumentSyncResult> LspLanguageAdapter::DidOpenAsync(
 #endif
 }
 
-Task<sdk::DocumentSyncResult> LspLanguageAdapter::DidChangeAsync(
-    std::string uri,
-    std::uint64_t version,
-    std::vector<sdk::DocumentChange> changes
-) {
+Task<sdk::DocumentSyncResult> LspLanguageAdapter::DidChangeAsync(std::string uri, std::uint64_t version,
+    std::vector<sdk::DocumentChange> changes) {
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
   if (!session || changes.empty()) {
@@ -1850,12 +1822,8 @@ Task<sdk::DiagnosticsReport> LspLanguageAdapter::PullDiagnosticsAsync(sdk::Diagn
 }
 
 Task<detail::DetailedCompletionResult> detail::LanguageInternal::TryAdapterCompleteDetailedAsync(
-    LspLanguageAdapter& adapter,
-    std::string uri,
-    sdk::TextPosition position,
-    int trigger_kind,
-    std::optional<std::string> trigger_character
-) {
+    LspLanguageAdapter& adapter, std::string uri, sdk::TextPosition position, int trigger_kind,
+    std::optional<std::string> trigger_character) {
   detail::DetailedCompletionResult out;
   out.provider_id = adapter.impl_->config.provider_id;
 #if !defined(__EMSCRIPTEN__)
@@ -1962,9 +1930,7 @@ Task<detail::DetailedCompletionResult> detail::LanguageInternal::TryAdapterCompl
 }
 
 Task<std::optional<detail::ResolvedCompletionDetails>> detail::LanguageInternal::ResolveAdapterCompletionItemAsync(
-    LspLanguageAdapter& adapter,
-    std::string raw_item_json
-) {
+    LspLanguageAdapter& adapter, std::string raw_item_json) {
 #if !defined(__EMSCRIPTEN__)
   auto session = adapter.impl_->CurrentSession();
   if (!session || raw_item_json.empty()) {
@@ -2000,14 +1966,11 @@ Task<std::optional<detail::ResolvedCompletionDetails>> detail::LanguageInternal:
 #endif
 }
 
-Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(
-    std::string uri,
-    sdk::TextPosition position,
-    std::optional<std::string> trigger_character
-) {
+Task<std::vector<sdk::CompletionItem>> LspLanguageAdapter::CompleteAsync(std::string uri, sdk::TextPosition position,
+    std::optional<std::string> trigger_character) {
   const int kind = (trigger_character && !trigger_character->empty()) ? 2 : 1;
-  auto detailed = co_await detail::LanguageInternal::TryAdapterCompleteDetailedAsync(
-      *this, std::move(uri), position, kind, std::move(trigger_character));
+  auto detailed = co_await detail::LanguageInternal::TryAdapterCompleteDetailedAsync(*this, std::move(uri), position,
+      kind, std::move(trigger_character));
   std::vector<sdk::CompletionItem> out;
   out.reserve(detailed.items.size());
   for (auto& entry : detailed.items) {
@@ -2073,11 +2036,8 @@ Task<std::vector<sdk::Location>> LspLanguageAdapter::DefinitionAsync(std::string
 #endif
 }
 
-Task<std::vector<sdk::Location>> LspLanguageAdapter::ReferencesAsync(
-    std::string uri,
-    sdk::TextPosition position,
-    bool include_declaration
-) {
+Task<std::vector<sdk::Location>> LspLanguageAdapter::ReferencesAsync(std::string uri, sdk::TextPosition position,
+    bool include_declaration) {
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
   if (!session) {
@@ -2103,11 +2063,8 @@ Task<std::vector<sdk::Location>> LspLanguageAdapter::ReferencesAsync(
 #endif
 }
 
-Task<std::vector<sdk::FileTextEdits>> LspLanguageAdapter::RenameAsync(
-    std::string uri,
-    sdk::TextPosition position,
-    std::string new_name
-) {
+Task<std::vector<sdk::FileTextEdits>> LspLanguageAdapter::RenameAsync(std::string uri, sdk::TextPosition position,
+    std::string new_name) {
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
   if (!session) {
@@ -2140,10 +2097,8 @@ Task<std::vector<sdk::DocumentSymbolEntry>> LspLanguageAdapter::DocumentSymbolsA
   if (!session) {
     co_return out;
   }
-  auto res = co_await session->SendRequestAsync(
-      "textDocument/documentSymbol",
-      Json{{"textDocument", Json{{"uri", NormalizeLspUri(uri)}}}}
-  );
+  auto res = co_await session->SendRequestAsync("textDocument/documentSymbol",
+      Json{{"textDocument", Json{{"uri", NormalizeLspUri(uri)}}}});
   if (res && res->is_array()) {
     FlattenDocumentSymbols(*res, -1, out);
   }
@@ -2153,11 +2108,8 @@ Task<std::vector<sdk::DocumentSymbolEntry>> LspLanguageAdapter::DocumentSymbolsA
   co_return out;
 }
 
-Task<std::vector<sdk::CodeAction>> LspLanguageAdapter::CodeActionsAsync(
-    std::string uri,
-    sdk::TextRange range,
-    std::vector<sdk::Diagnostic> context_diagnostics
-) {
+Task<std::vector<sdk::CodeAction>> LspLanguageAdapter::CodeActionsAsync(std::string uri, sdk::TextRange range,
+    std::vector<sdk::Diagnostic> context_diagnostics) {
   std::vector<sdk::CodeAction> out;
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
@@ -2206,10 +2158,7 @@ Task<std::vector<sdk::CodeAction>> LspLanguageAdapter::CodeActionsAsync(
 }
 
 Task<std::optional<std::vector<sdk::InlayHint>>> detail::LanguageInternal::TryAdapterInlayHintsAsync(
-    LspLanguageAdapter& adapter,
-    std::string uri,
-    sdk::TextRange range
-) {
+    LspLanguageAdapter& adapter, std::string uri, sdk::TextRange range) {
   std::vector<sdk::InlayHint> out;
 #if !defined(__EMSCRIPTEN__)
   auto session = adapter.impl_->CurrentSession();
@@ -2293,10 +2242,7 @@ Task<std::vector<sdk::InlayHint>> LspLanguageAdapter::InlayHintsAsync(std::strin
 }
 
 Task<std::optional<std::vector<sdk::SemanticToken>>> detail::LanguageInternal::TryAdapterSemanticTokensAsync(
-    LspLanguageAdapter& adapter,
-    std::string uri,
-    std::optional<sdk::TextRange> range
-) {
+    LspLanguageAdapter& adapter, std::string uri, std::optional<sdk::TextRange> range) {
   std::vector<sdk::SemanticToken> out;
 #if !defined(__EMSCRIPTEN__)
   auto session = adapter.impl_->CurrentSession();
@@ -2354,10 +2300,8 @@ Task<std::optional<std::vector<sdk::SemanticToken>>> detail::LanguageInternal::T
           }
       );
     }
-    return session->SendRequestDetailedAsync(
-        "textDocument/semanticTokens/full",
-        Json{{"textDocument", Json{{"uri", norm_uri}}}}
-    );
+    return session->SendRequestDetailedAsync("textDocument/semanticTokens/full",
+        Json{{"textDocument", Json{{"uri", norm_uri}}}});
   };
   auto outcome = co_await send_once();
   if (outcome.failed && outcome.error_code == kLspErrorContentModified) {
@@ -2403,18 +2347,14 @@ Task<std::optional<std::vector<sdk::SemanticToken>>> detail::LanguageInternal::T
 #endif
 }
 
-Task<std::vector<sdk::SemanticToken>> LspLanguageAdapter::SemanticTokensAsync(
-    std::string uri,
-    std::optional<sdk::TextRange> range
-) {
+Task<std::vector<sdk::SemanticToken>> LspLanguageAdapter::SemanticTokensAsync(std::string uri,
+    std::optional<sdk::TextRange> range) {
   auto res = co_await detail::LanguageInternal::TryAdapterSemanticTokensAsync(*this, std::move(uri), range);
   co_return res.value_or(std::vector<sdk::SemanticToken>{});
 }
 
-void detail::LanguageInternal::SetAdapterDecorationsRefreshCallback(
-    LspLanguageAdapter& adapter,
-    std::function<void(detail::LanguageDecorationRefreshKind)> callback
-) {
+void detail::LanguageInternal::SetAdapterDecorationsRefreshCallback(LspLanguageAdapter& adapter,
+    std::function<void(detail::LanguageDecorationRefreshKind)> callback) {
   std::lock_guard lock(adapter.impl_->mutex);
   adapter.impl_->on_decorations_refresh = callback;
 #if !defined(__EMSCRIPTEN__)
@@ -2425,10 +2365,8 @@ void detail::LanguageInternal::SetAdapterDecorationsRefreshCallback(
 #endif
 }
 
-Task<std::vector<sdk::DocumentHighlight>> LspLanguageAdapter::DocumentHighlightsAsync(
-    std::string uri,
-    sdk::TextPosition position
-) {
+Task<std::vector<sdk::DocumentHighlight>> LspLanguageAdapter::DocumentHighlightsAsync(std::string uri,
+    sdk::TextPosition position) {
   std::vector<sdk::DocumentHighlight> out;
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
@@ -2478,11 +2416,8 @@ Task<std::vector<sdk::DocumentHighlight>> LspLanguageAdapter::DocumentHighlights
   co_return out;
 }
 
-Task<std::optional<sdk::SignatureHelp>> LspLanguageAdapter::SignatureHelpAsync(
-    std::string uri,
-    sdk::TextPosition position,
-    std::optional<std::string> trigger_character
-) {
+Task<std::optional<sdk::SignatureHelp>> LspLanguageAdapter::SignatureHelpAsync(std::string uri,
+    sdk::TextPosition position, std::optional<std::string> trigger_character) {
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();
   if (!session) {
@@ -2520,11 +2455,8 @@ Task<std::optional<sdk::SignatureHelp>> LspLanguageAdapter::SignatureHelpAsync(
 #endif
 }
 
-Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(
-    std::string uri,
-    std::optional<sdk::TextRange> range,
-    sdk::FormattingOptions options
-) {
+Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(std::string uri,
+    std::optional<sdk::TextRange> range, sdk::FormattingOptions options) {
   std::vector<sdk::TextEdit> out;
 #if !defined(__EMSCRIPTEN__)
   auto session = impl_->CurrentSession();

@@ -179,11 +179,8 @@ terminal::TerminalCommandOptions BuildMobileWebCommands(std::shared_ptr<IdeRunti
   return opts;
 }
 
-Task<void> SpawnTerminalTabAsync(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::shared_ptr<TerminalSessionController> state,
-    State<std::uint64_t> revision
-) {
+Task<void> SpawnTerminalTabAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<TerminalSessionController> state,
+    State<std::uint64_t> revision) {
   const std::uint64_t id = state->next_id++;
   if (runtime->Capabilities().local_shell) {
     terminal::TerminalShellOptions shell_opts;

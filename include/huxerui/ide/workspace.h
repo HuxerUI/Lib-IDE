@@ -31,9 +31,7 @@
 
 namespace huxerui::ide {
 
-// ---------------------------------------------------------------------------
 // Progressive Workspace (L0 Single File -> L1 Directory -> L2 0..N Projects)
-// ---------------------------------------------------------------------------
 
 /// @brief Progressive workspace complexity tier controlling active background services.
 enum class WorkspaceMode : std::uint8_t {
@@ -108,10 +106,8 @@ public:
   /// @param folder Resolved `VirtualFile` handle referencing a directory.
   /// @param remember_key Optional persistent `FileReference` key stored on `WorkspaceFolder`.
   /// @return Lazy `Task` resolving to the updated `WorkspaceSnapshot`, or `IoErrorCode::NotDirectory` / `IoError`.
-  Task<IoResult<WorkspaceSnapshot>> OpenFolderAsync(
-      std::shared_ptr<VirtualFile> folder,
-      std::optional<std::string> remember_key = std::nullopt
-  );
+  Task<IoResult<WorkspaceSnapshot>> OpenFolderAsync(std::shared_ptr<VirtualFile> folder,
+      std::optional<std::string> remember_key = std::nullopt);
 
   /// @brief Convenience helper opening a native local directory path as an L1 workspace.
   /// @param directory_path Local filesystem directory path.
@@ -186,9 +182,7 @@ private:
   std::shared_ptr<Impl> impl_;
 };
 
-// ---------------------------------------------------------------------------
 // Quick Open Fuzzy Path Index
-// ---------------------------------------------------------------------------
 
 /// @brief Single workspace file record stored in `PathIndex` for Quick Open and text search.
 struct IndexedFileEntry {
@@ -234,11 +228,9 @@ public:
   /// @param ignored_directories Directory segment names skipped before descending.
   /// @param max_files Safety cap on total indexed files (default `100'000`).
   /// @return Lazy `Task` resolving to the total number of indexed files, or an `IoError`.
-  Task<IoResult<std::size_t>> IndexDirectoryAsync(
-      std::shared_ptr<VirtualFile> root,
+  Task<IoResult<std::size_t>> IndexDirectoryAsync(std::shared_ptr<VirtualFile> root,
       std::vector<std::string> ignored_directories = WorkspaceService::DefaultIgnoredDirectories(),
-      std::size_t max_files = 100'000
-  );
+      std::size_t max_files = 100'000);
 
   /// @brief Atomically replaces the entire indexed entry set.
   /// @param entries New collection of indexed workspace files.
@@ -277,9 +269,7 @@ private:
   std::shared_ptr<Impl> impl_;
 };
 
-// ---------------------------------------------------------------------------
 // Workspace Multi-File Text Search
-// ---------------------------------------------------------------------------
 
 /// @brief Query parameters controlling workspace-wide text search (`Cmd+Shift+F` / `Ctrl+Shift+F`).
 struct TextSearchQuery {
@@ -357,21 +347,16 @@ public:
   /// @param files Candidate file entries (typically obtained from `PathIndex::AllFiles()`).
   /// @param query Pattern, matching flags, include/exclude globs, and result/size caps.
   /// @return Lazy `Task` resolving to per-file match groups, or `IoErrorCode::InvalidEncoding` on invalid regex.
-  Task<IoResult<std::vector<TextSearchFileResult>>> SearchFilesAsync(
-      std::vector<IndexedFileEntry> files,
-      TextSearchQuery query
-  ) const;
+  Task<IoResult<std::vector<TextSearchFileResult>>> SearchFilesAsync(std::vector<IndexedFileEntry> files,
+      TextSearchQuery query) const;
 
   /// @brief Replaces all occurrences matching `query` across the filtered `files` asynchronously.
   /// @param files Candidate workspace files to evaluate.
   /// @param query Pattern, matching flags, and include/exclude globs.
   /// @param replacement UTF-8 replacement text written in place of every match.
   /// @return Lazy `Task` resolving to `TextReplaceSummary`, or an `IoError`.
-  Task<IoResult<TextReplaceSummary>> ReplaceInFilesAsync(
-      std::vector<IndexedFileEntry> files,
-      TextSearchQuery query,
-      std::string replacement
-  ) const;
+  Task<IoResult<TextReplaceSummary>> ReplaceInFilesAsync(std::vector<IndexedFileEntry> files, TextSearchQuery query,
+      std::string replacement) const;
 
 private:
   struct Impl;

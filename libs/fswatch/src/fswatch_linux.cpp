@@ -42,9 +42,8 @@ struct FileWatcher::Impl final {
     }
 
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(
-             dir_path, std::filesystem::directory_options::skip_permission_denied, ec
-         )) {
+    for (const auto& entry : std::filesystem::directory_iterator(dir_path,
+        std::filesystem::directory_options::skip_permission_denied, ec)) {
       if (ec || !entry.is_directory(ec) || entry.is_symlink(ec)) {
         continue;
       }

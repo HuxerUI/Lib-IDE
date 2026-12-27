@@ -216,12 +216,9 @@ public:
   /// @param bundled_plugins_directory Optional explicit directory of host-bundled plugins (auto-discovered beside
   ///        the host executable when absent).
   /// @param bundled_default_mode Preferred execution mode when synchronizing bundled plugins (`InProcess` by default).
-  void Initialize(
-      std::optional<File> profile_directory,
-      std::optional<File> worker_executable = std::nullopt,
+  void Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable = std::nullopt,
       std::optional<File> bundled_plugins_directory = std::nullopt,
-      PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess
-  );
+      PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess);
 
   /// @brief Binds the owning application `TaskScope` required by `Lib-PluginKit` callbacks and IPC.
   /// @param scope Active UI-thread `TaskScope`.
@@ -250,10 +247,8 @@ public:
   /// @param inspection Inspection result returned by `InspectPackageAsync()` or `InspectFileReferenceAsync()`.
   /// @param mode Approved execution mode (`WorkerProcess` recommended on desktop/mobile).
   /// @return Lazy `Task` resolving to success or an `IoError`.
-  Task<IoResult<void>> InstallPackageAsync(
-      const IdePluginInspection& inspection,
-      PluginExecutionMode mode = PluginExecutionMode::WorkerProcess
-  );
+  Task<IoResult<void>> InstallPackageAsync(const IdePluginInspection& inspection,
+      PluginExecutionMode mode = PluginExecutionMode::WorkerProcess);
 
   /// @brief Upgrades an already-installed plugin to an inspected replacement package snapshot.
   /// @param inspection Inspection result for the replacement version (`already_installed == true`).

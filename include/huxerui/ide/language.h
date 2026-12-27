@@ -40,9 +40,7 @@ namespace detail {
 struct LanguageInternal;
 }
 
-// ---------------------------------------------------------------------------
 // Executable Discovery & Generic Stdio LSP Server Configuration
-// ---------------------------------------------------------------------------
 
 /// @brief Resolves an executable basename on `PATH` or verifies an explicit executable file path.
 /// @param executable_or_path Bare program name (for example `"clice"`, `"clangd"`) or filesystem path.
@@ -123,25 +121,16 @@ public:
   /// @return Lazy `Task` completing once the transport threads and process have exited.
   Task<void> ShutdownAsync();
 
-  // -- sdk::LanguageProvider -----------------------------------------------
+  // sdk::LanguageProvider
 
-  Task<sdk::Subscription<>> SubscribeEventsAsync(
-      sdk::LanguageWorkspaceEnv env,
-      std::shared_ptr<sdk::DiagnosticSink> sink
-  ) override;
+  Task<sdk::Subscription<>> SubscribeEventsAsync(sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink) override;
 
-  Task<sdk::DocumentSyncResult> DidOpenAsync(
-      std::string uri,
-      std::string language_id,
-      std::uint64_t version,
-      std::string text
-  ) override;
+  Task<sdk::DocumentSyncResult> DidOpenAsync(std::string uri, std::string language_id, std::uint64_t version,
+      std::string text) override;
 
-  Task<sdk::DocumentSyncResult> DidChangeAsync(
-      std::string uri,
-      std::uint64_t version,
-      std::vector<sdk::DocumentChange> changes
-  ) override;
+  Task<sdk::DocumentSyncResult> DidChangeAsync(std::string uri, std::uint64_t version,
+      std::vector<sdk::DocumentChange> changes) override;
 
   Task<sdk::DocumentSyncResult> DidSaveAsync(std::string uri, std::uint64_t version) override;
 
@@ -149,59 +138,37 @@ public:
 
   Task<sdk::DiagnosticsReport> PullDiagnosticsAsync(sdk::DiagnosticsRequest request) override;
 
-  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::optional<std::string> trigger_character
-  ) override;
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(std::string uri, sdk::TextPosition position,
+      std::optional<std::string> trigger_character) override;
 
   Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string uri, sdk::TextPosition position) override;
 
   Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, sdk::TextPosition position) override;
 
-  Task<std::vector<sdk::Location>> ReferencesAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      bool include_declaration
-  ) override;
+  Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition position,
+      bool include_declaration) override;
 
-  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::string new_name
-  ) override;
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(std::string uri, sdk::TextPosition position,
+      std::string new_name) override;
 
   Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri) override;
 
-  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
-      std::string uri,
-      sdk::TextRange range,
-      std::vector<sdk::Diagnostic> context_diagnostics
-  ) override;
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(std::string uri, sdk::TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics) override;
 
   Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string uri, sdk::TextRange range) override;
 
-  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
-      std::string uri,
-      std::optional<sdk::TextRange> range
-  ) override;
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(std::string uri,
+      std::optional<sdk::TextRange> range) override;
 
-  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
-      std::string uri,
-      sdk::TextPosition position
-  ) override;
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(std::string uri,
+      sdk::TextPosition position) override;
 
-  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::optional<std::string> trigger_character
-  ) override;
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(std::string uri, sdk::TextPosition position,
+      std::optional<std::string> trigger_character) override;
 
-  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
-      std::string uri,
-      std::optional<sdk::TextRange> range,
-      sdk::FormattingOptions options
-  ) override;
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(std::string uri, std::optional<sdk::TextRange> range,
+      sdk::FormattingOptions options) override;
 
 private:
   friend struct detail::LanguageInternal;
@@ -209,9 +176,7 @@ private:
   std::shared_ptr<Impl> impl_;
 };
 
-// ---------------------------------------------------------------------------
 // LanguageManager & Observable Diagnostics / Server State
-// ---------------------------------------------------------------------------
 
 /// @brief Flattened diagnostic entry pairing a canonical document URI and provider bucket with a diagnostic.
 struct LanguageDiagnosticItem {
@@ -274,11 +239,8 @@ struct LanguageServiceSnapshot {
 class LanguageManager final {
 public:
   /// @brief Constructs a `LanguageManager` bound to workspace, document, and VFS services.
-  LanguageManager(
-      std::shared_ptr<WorkspaceService> workspace,
-      std::shared_ptr<DocumentManager> documents,
-      std::shared_ptr<VfsRegistry> vfs
-  );
+  LanguageManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
+      std::shared_ptr<VfsRegistry> vfs);
   LanguageManager(const LanguageManager&) = delete;
   LanguageManager& operator=(const LanguageManager&) = delete;
   ~LanguageManager();
@@ -314,8 +276,7 @@ public:
   /// @param listener Callback invoked with `(language_id, override_value)`.
   /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
   IdeSubscription SubscribePrimaryOverrideChanged(
-      std::function<void(std::string_view language_id, std::string_view override_value)> listener
-  );
+      std::function<void(std::string_view language_id, std::string_view override_value)> listener);
 
   /// @brief Registers or replaces a `sdk::LanguageProvider` keyed by `descriptor.provider_id`.
   /// @param descriptor Provider identity, supported languages, role, priority, and capabilities.
@@ -413,14 +374,11 @@ public:
   /// @return Vector of UTF-8 trigger character strings (for example `{"(", ","}`).
   std::vector<std::string> SignatureTriggerCharactersForLanguage(std::string_view language_id) const;
 
-  // -- Semantic Query Facade -----------------------------------------------
+  // Semantic Query Facade
 
   /// @brief Computes completion candidates at `position` in `uri`.
-  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
-      std::string uri,
-      TextPosition position,
-      std::optional<std::string> trigger_character = std::nullopt
-  );
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(std::string uri, TextPosition position,
+      std::optional<std::string> trigger_character = std::nullopt);
 
   /// @brief Computes hover documentation at `position` in `uri`.
   Task<std::optional<sdk::HoverInfo>> HoverAsync(std::string uri, TextPosition position);
@@ -429,61 +387,43 @@ public:
   Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, TextPosition position);
 
   /// @brief Finds workspace-wide symbol references at `position` in `uri`.
-  Task<std::vector<sdk::Location>> ReferencesAsync(
-      std::string uri,
-      TextPosition position,
-      bool include_declaration = true
-  );
+  Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, TextPosition position,
+      bool include_declaration = true);
 
   /// @brief Computes workspace rename edits for the symbol at `position` in `uri`.
-  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
-      std::string uri,
-      TextPosition position,
-      std::string new_name
-  );
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(std::string uri, TextPosition position, std::string new_name);
 
   /// @brief Computes the flat parent-indexed outline symbol tree for `uri`.
   Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri);
 
   /// @brief Computes quick fixes and refactoring code actions intersecting `range` in `uri`.
-  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
-      std::string uri,
-      TextRange range,
-      std::vector<sdk::Diagnostic> context_diagnostics = {}
-  );
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(std::string uri, TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics = {});
 
   /// @brief Computes inline type and parameter hints within visible `range` of `uri`.
   Task<std::vector<sdk::InlayHint>> InlayHintsAsync(std::string uri, TextRange range);
 
   /// @brief Computes semantic highlight tokens for `uri` (optionally scoped to visible `range`).
-  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
-      std::string uri,
-      std::optional<TextRange> range = std::nullopt
-  );
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(std::string uri,
+      std::optional<TextRange> range = std::nullopt);
 
   /// @brief Resolves read/write same-symbol highlights for `position` within `uri`.
   Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(std::string uri, TextPosition position);
 
   /// @brief Computes function/method call signature help at `position` within `uri`.
-  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
-      std::string uri,
-      TextPosition position,
-      std::optional<std::string> trigger_character = std::nullopt
-  );
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(std::string uri, TextPosition position,
+      std::optional<std::string> trigger_character = std::nullopt);
 
   /// @brief Computes document or selection formatting edits for `uri`.
-  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
-      std::string uri,
-      std::optional<TextRange> range = std::nullopt,
-      sdk::FormattingOptions options = {}
-  );
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(std::string uri, std::optional<TextRange> range = std::nullopt,
+      sdk::FormattingOptions options = {});
 
   /// @brief Applies multi-file workspace edits (from Rename or Code Actions) to open buffers and disk files.
   /// @param file_edits Ordered per-file edit batches in pre-edit UTF-16 coordinates.
   /// @return Number of modified files on success, or an `IoError`.
   Task<IoResult<std::size_t>> ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits);
 
-  // -- Diagnostics & Reactive State ----------------------------------------
+  // Diagnostics & Reactive State
 
   /// @brief Returns merged diagnostics from all active provider buckets for `uri`.
   /// @param uri Canonical document URI.

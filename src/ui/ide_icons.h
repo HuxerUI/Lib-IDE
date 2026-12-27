@@ -22,7 +22,7 @@ namespace huxerui::ide::ui {
 
 /// Resolves a compiled vector `ImageResource` from an explicit or active HuxerUI `Resources` service.
 inline std::optional<VectorAsset> ResolvePackagedVectorIcon(ImageResource resource,
-                                                            const Resources* explicit_resources = nullptr) {
+    const Resources* explicit_resources = nullptr) {
   try {
     if (explicit_resources) {
       return explicit_resources->GetVectorImage(resource);
@@ -36,9 +36,8 @@ inline std::optional<VectorAsset> ResolvePackagedVectorIcon(ImageResource resour
 }
 
 /// Resolves a crisp, optically fine-weighted vector icon by logical IDE icon identifier.
-inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id,
-                                                 float size_dp = 15.0F,
-                                                 const Resources* explicit_resources = nullptr) {
+inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float size_dp = 15.0F,
+    const Resources* explicit_resources = nullptr) {
   namespace imgs = ::huxerui_ide::images;
 
   // Packaged AOT SVG resources under `resources/images/` for bespoke IDE chrome & layout glyphs.
@@ -174,7 +173,7 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id,
 
 /// Resolves a semantically categorized file or folder icon by filename and expansion state.
 inline std::optional<VectorAsset> ResolveFileIcon(std::string_view filename, bool is_directory, bool expanded,
-                                                  float size_dp = 14.0F) {
+    float size_dp = 14.0F) {
   if (is_directory) {
     return ResolveIdeIcon(expanded ? "folder_open" : "folder", size_dp);
   }

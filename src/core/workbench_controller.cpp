@@ -27,10 +27,6 @@ std::string ToLowerAscii(std::string_view input) {
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// PanelRegistry
-// ---------------------------------------------------------------------------
-
 struct PanelRegistry::Impl final {
   mutable std::mutex mutex;
   std::vector<PanelRegistration> panels;
@@ -44,9 +40,8 @@ struct PanelRegistry::Impl final {
 PanelRegistry::PanelRegistry() : impl_(std::make_shared<Impl>()) {}
 PanelRegistry::~PanelRegistry() = default;
 
-void PanelRegistry::RegisterPanel(PanelDescriptor descriptor,
-                                  PanelViewFactory factory,
-                                  std::optional<ImageVariant> icon) {
+void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory,
+    std::optional<ImageVariant> icon) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -80,9 +75,8 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor,
   impl_->BumpRevision();
 }
 
-bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id,
-                                            std::string title,
-                                            std::optional<ImageVariant> icon) {
+bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id, std::string title,
+    std::optional<ImageVariant> icon) {
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -147,10 +141,6 @@ State<std::uint64_t> PanelRegistry::ObservableRevision() const {
   return impl_->revision.Observable();
 }
 
-// ---------------------------------------------------------------------------
-// DocumentViewRegistry
-// ---------------------------------------------------------------------------
-
 struct DocumentViewRegistry::Impl final {
   mutable std::mutex mutex;
   std::vector<DocumentViewRegistration> views;
@@ -164,9 +154,8 @@ struct DocumentViewRegistry::Impl final {
 DocumentViewRegistry::DocumentViewRegistry() : impl_(std::make_shared<Impl>()) {}
 DocumentViewRegistry::~DocumentViewRegistry() = default;
 
-void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor,
-                                        DocumentViewFactory factory,
-                                        std::optional<ImageVariant> icon) {
+void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory,
+    std::optional<ImageVariant> icon) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -199,9 +188,8 @@ void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor,
   impl_->BumpRevision();
 }
 
-bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id,
-                                                  std::string title,
-                                                  std::optional<ImageVariant> icon) {
+bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id, std::string title,
+    std::optional<ImageVariant> icon) {
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -236,10 +224,8 @@ bool DocumentViewRegistry::UnregisterView(std::string_view view_id) {
   return removed;
 }
 
-std::optional<DocumentViewRegistration> DocumentViewRegistry::MatchDocument(
-    std::string_view uri,
-    std::string_view extension
-) const {
+std::optional<DocumentViewRegistration> DocumentViewRegistry::MatchDocument(std::string_view uri,
+    std::string_view extension) const {
   const std::string scheme = VfsRegistry::ExtractScheme(uri);
   const std::string ext = ToLowerAscii(extension);
 
@@ -275,10 +261,6 @@ std::vector<DocumentViewRegistration> DocumentViewRegistry::AllViews() const {
 State<std::uint64_t> DocumentViewRegistry::ObservableRevision() const {
   return impl_->revision.Observable();
 }
-
-// ---------------------------------------------------------------------------
-// MenuRegistry
-// ---------------------------------------------------------------------------
 
 struct MenuRegistry::Impl final {
   mutable std::mutex mutex;
@@ -428,10 +410,6 @@ std::vector<MenuItemContribution> MenuRegistry::ItemsInMenu(std::string_view men
 State<std::uint64_t> MenuRegistry::ObservableRevision() const {
   return impl_->revision.Observable();
 }
-
-// ---------------------------------------------------------------------------
-// WorkbenchController
-// ---------------------------------------------------------------------------
 
 struct WorkbenchController::Impl final {
   std::shared_ptr<PanelRegistry> panels;

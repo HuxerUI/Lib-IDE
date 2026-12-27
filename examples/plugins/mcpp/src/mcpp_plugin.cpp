@@ -224,10 +224,8 @@ std::string HostDesktopDisplayName() {
 #endif
 }
 
-huxerui::Task<std::int32_t> EmitCommandAndRunAsync(
-    huxerui::process::ProcessOptions opts,
-    std::shared_ptr<sdk::OutputSink> output
-) {
+huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOptions opts,
+    std::shared_ptr<sdk::OutputSink> output) {
   using namespace huxerui::process;
   const auto inv_stop = co_await pk::GetInvocationStopToken();
 
@@ -409,9 +407,7 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(
   co_return waited.Succeeded() ? waited->exit_code : 1;
 }
 
-// ---------------------------------------------------------------------------
 // `mcpp.toml` Manifest Parser
-// ---------------------------------------------------------------------------
 
 struct McppTarget final {
   std::string name;
@@ -597,7 +593,7 @@ struct WorkspacePackage final {
 };
 
 std::vector<WorkspacePackage> DiscoverWorkspacePackages(const std::filesystem::path& root,
-                                                        const McppManifest& root_manifest) {
+    const McppManifest& root_manifest) {
   std::vector<WorkspacePackage> pkgs;
   std::error_code ec;
 
@@ -719,8 +715,8 @@ std::optional<std::filesystem::path> FindCompileCommandsDir(const std::filesyste
   // Fallback: newest compile_commands.json within target/ (depth <= 3).
   std::optional<std::filesystem::path> newest_dir;
   std::filesystem::file_time_type newest_time{};
-  std::filesystem::recursive_directory_iterator it(
-      target_dir, std::filesystem::directory_options::skip_permission_denied, ec);
+  std::filesystem::recursive_directory_iterator it(target_dir,
+      std::filesystem::directory_options::skip_permission_denied, ec);
   std::filesystem::recursive_directory_iterator end;
   for (; !ec && it != end; it.increment(ec)) {
     if (it.depth() > 3) {
@@ -755,9 +751,7 @@ std::string FormatProfileDisplayName(std::string_view id) {
 
 } // namespace
 
-// ---------------------------------------------------------------------------
 // mcpp ProjectSystem
-// ---------------------------------------------------------------------------
 
 class McppProjectSystem final : public sdk::ProjectSystem {
 public:
@@ -800,11 +794,8 @@ public:
     };
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri,
+      std::optional<std::string> requested_variant_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return sdk::ProjectSnapshot{};
@@ -858,19 +849,13 @@ public:
     co_return BuildSnapshot(root, norm_uri, *root_manifest, pkgs, tests, variant);
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string,
-      std::shared_ptr<sdk::ProjectEventSink>
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string,
+      std::shared_ptr<sdk::ProjectEventSink>) override {
     co_return sdk::Subscription<>{};
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -920,12 +905,8 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -973,11 +954,8 @@ public:
     };
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
+      std::string run_config_id, std::optional<std::string>) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt || run_config_id == "mcpp:run:tests") {
       co_return std::nullopt;
@@ -1016,8 +994,8 @@ public:
       spec.arguments.push_back("--print-launch");
     }
 
-    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(
-        std::move(spec), std::chrono::milliseconds{120000});
+    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
+        std::chrono::milliseconds{120000});
     if (!res.Succeeded() || res->exit.exit_code != 0) {
       co_return std::nullopt;
     }
@@ -1118,12 +1096,8 @@ private:
     return opts;
   }
 
-  void AppendProfileAndCommonFlags(
-      std::vector<std::string>& args,
-      std::string_view variant,
-      bool add_workspace_flag,
-      bool include_extra
-  ) const {
+  void AppendProfileAndCommonFlags(std::vector<std::string>& args, std::string_view variant, bool add_workspace_flag,
+      bool include_extra) const {
     if (add_workspace_flag) {
       args.push_back("--workspace");
     }
@@ -1173,19 +1147,16 @@ private:
     return mf && mf->has_workspace;
   }
 
-  huxerui::Task<std::vector<DiscoveredTest>> DiscoverTestsOfflineAsync(
-      const std::filesystem::path& root,
-      bool is_workspace,
-      const std::vector<WorkspacePackage>& pkgs
-  ) const {
+  huxerui::Task<std::vector<DiscoveredTest>> DiscoverTestsOfflineAsync(const std::filesystem::path& root,
+      bool is_workspace, const std::vector<WorkspacePackage>& pkgs) const {
     auto spec = MakeBaseProcessOptions(root);
     spec.arguments = {"test", "--list", "--message-format", "json", "--offline"};
     if (is_workspace) {
       spec.arguments.push_back("--workspace");
     }
 
-    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(
-        std::move(spec), std::chrono::milliseconds{4000});
+    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
+        std::chrono::milliseconds{4000});
     if (!res.Succeeded() || res->exit.exit_code != 0) {
       co_return FallbackScanTestsFromDisk(pkgs);
     }
@@ -1216,14 +1187,9 @@ private:
     co_return tests;
   }
 
-  sdk::ProjectSnapshot BuildSnapshot(
-      const std::filesystem::path& root,
-      const std::string& norm_uri,
-      const McppManifest& root_manifest,
-      const std::vector<WorkspacePackage>& pkgs,
-      const std::vector<DiscoveredTest>& tests,
-      const std::string& variant
-  ) const {
+  sdk::ProjectSnapshot BuildSnapshot(const std::filesystem::path& root, const std::string& norm_uri,
+      const McppManifest& root_manifest, const std::vector<WorkspacePackage>& pkgs,
+      const std::vector<DiscoveredTest>& tests, const std::string& variant) const {
     const std::string host_plat = HostDesktopPlatform();
     const std::string proj_name = root_manifest.DisplayName(root);
 
@@ -1406,9 +1372,7 @@ public:
   explicit McpplsLspServerProvider(const pk::PluginContext& context)
       : custom_mcpp_path_(ReadSettingString(context.Settings(), "mcpp_path")) {}
 
-  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
-      sdk::LanguageWorkspaceEnv
-  ) override {
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(sdk::LanguageWorkspaceEnv) override {
     std::vector<std::string> args = {"serve"};
     if (!custom_mcpp_path_.empty()) {
       args.push_back("--mcpp");
@@ -1449,12 +1413,9 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_mcpp::McppProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems
-    ),
+        huxerui::ide::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_mcpp::McpplsLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders
-    ),
+        huxerui::ide::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, nib_mcpp::McppToolPanelProvider>(
-        huxerui::ide::sdk::ToolPanelProviders
-    )
+        huxerui::ide::sdk::ToolPanelProviders)
 )

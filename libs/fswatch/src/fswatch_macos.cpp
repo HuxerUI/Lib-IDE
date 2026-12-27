@@ -40,14 +40,8 @@ struct FileWatcher::Impl final {
     }
   }
 
-  static void HandleFsEvents(
-      ConstFSEventStreamRef,
-      void* client_callback_info,
-      size_t num_events,
-      void* event_paths,
-      const FSEventStreamEventFlags event_flags[],
-      const FSEventStreamEventId[]
-  ) {
+  static void HandleFsEvents(ConstFSEventStreamRef, void* client_callback_info, size_t num_events, void* event_paths,
+      const FSEventStreamEventFlags event_flags[], const FSEventStreamEventId[]) {
     auto* impl = static_cast<FileWatcher::Impl*>(client_callback_info);
     if (impl == nullptr || !impl->running.load() || !impl->queue) {
       return;
@@ -129,15 +123,13 @@ IoResult<FileWatcher> FileWatcher::Start(WatchOptions options, WatchCallback on_
   impl->canonical_root = canonical_root;
   impl->queue = std::make_unique<detail::DebouncedEventQueue>(impl->options.debounce_interval, std::move(on_events));
 
-  CFStringRef path_ref = CFStringCreateWithCString(
-      kCFAllocatorDefault, impl->canonical_root.c_str(), kCFStringEncodingUTF8
-  );
+  CFStringRef path_ref = CFStringCreateWithCString(kCFAllocatorDefault, impl->canonical_root.c_str(),
+      kCFStringEncodingUTF8);
   if (path_ref == nullptr) {
     return IoResult<FileWatcher>::Failure({IoErrorCode::Io, "Failed to encode watch path as CFString"});
   }
-  CFArrayRef paths_to_watch = CFArrayCreate(
-      kCFAllocatorDefault, reinterpret_cast<const void**>(&path_ref), 1, &kCFTypeArrayCallBacks
-  );
+  CFArrayRef paths_to_watch = CFArrayCreate(kCFAllocatorDefault, reinterpret_cast<const void**>(&path_ref), 1,
+      &kCFTypeArrayCallBacks);
   CFRelease(path_ref);
   if (paths_to_watch == nullptr) {
     return IoResult<FileWatcher>::Failure({IoErrorCode::Io, "Failed to create FSEvents path list"});
@@ -150,15 +142,8 @@ IoResult<FileWatcher> FileWatcher::Start(WatchOptions options, WatchCallback on_
       std::max(0.02, static_cast<double>(impl->options.debounce_interval.count()) / 2000.0);
   const FSEventStreamCreateFlags flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer;
 
-  impl->stream = FSEventStreamCreate(
-      kCFAllocatorDefault,
-      &FileWatcher::Impl::HandleFsEvents,
-      &context,
-      paths_to_watch,
-      kFSEventStreamEventIdSinceNow,
-      latency,
-      flags
-  );
+  impl->stream = FSEventStreamCreate(kCFAllocatorDefault, &FileWatcher::Impl::HandleFsEvents, &context, paths_to_watch,
+      kFSEventStreamEventIdSinceNow, latency, flags);
   CFRelease(paths_to_watch);
 
   if (impl->stream == nullptr) {

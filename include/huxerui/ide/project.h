@@ -34,9 +34,7 @@
 
 namespace huxerui::ide {
 
-// ---------------------------------------------------------------------------
 // ProjectManager & Observable Project State
-// ---------------------------------------------------------------------------
 
 /// @brief Metadata describing a registered `sdk::ProjectSystem` provider.
 struct ProjectSystemDescriptor {
@@ -209,10 +207,8 @@ public:
   /// @param project_key Target key from `ProjectServiceSnapshot::project_keys`.
   /// @param requested_variant_id Optional variant identifier to activate during sync.
   /// @return Lazy `Task` resolving to the refreshed `ProjectSnapshot` or an `IoError`.
-  Task<IoResult<ProjectSnapshot>> SyncProjectAsync(
-      std::string project_key,
-      std::optional<std::string> requested_variant_id = std::nullopt
-  );
+  Task<IoResult<ProjectSnapshot>> SyncProjectAsync(std::string project_key,
+      std::optional<std::string> requested_variant_id = std::nullopt);
 
   /// @brief Re-synchronizes every currently detected project in the workspace.
   /// @return Lazy `Task` completing once all projects finish syncing.
@@ -256,33 +252,24 @@ public:
   /// @param task_id Identifier from `ProjectSnapshot::tasks`.
   /// @param device_id Optional override device identifier (defaults to `active_device_id`).
   /// @return Lazy `Task` resolving to the process exit code or an `IoError`.
-  Task<IoResult<std::int32_t>> RunTaskAsync(
-      std::string project_key,
-      std::string task_id,
-      std::optional<std::string> device_id = std::nullopt
-  );
+  Task<IoResult<std::int32_t>> RunTaskAsync(std::string project_key, std::string task_id,
+      std::optional<std::string> device_id = std::nullopt);
 
   /// @brief Launches a specific `RunConfig` on a specific project and streams logs to the Build/Run panel.
   /// @param project_key Target project key.
   /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
   /// @param device_id Optional override device identifier (defaults to `active_device_id`).
   /// @return Lazy `Task` resolving to the process exit code or an `IoError`.
-  Task<IoResult<std::int32_t>> RunConfigurationAsync(
-      std::string project_key,
-      std::string run_config_id,
-      std::optional<std::string> device_id = std::nullopt
-  );
+  Task<IoResult<std::int32_t>> RunConfigurationAsync(std::string project_key, std::string run_config_id,
+      std::optional<std::string> device_id = std::nullopt);
 
   /// @brief Synthesizes a `sdk::DapLaunchSpec` for the specified run configuration via its owning `ProjectSystem`.
   /// @param project_key Target project key (empty uses `active_project_key`).
   /// @param run_config_id Identifier from `ProjectSnapshot::run_configs` (empty uses `active_run_config_id`).
   /// @param device_id Optional target `TargetDevice::id` (omitted uses `active_device_id`).
   /// @return Lazy `Task` resolving to the synthesized `DapLaunchSpec`, or an `IoError` when unsupported.
-  Task<IoResult<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string project_key = {},
-      std::string run_config_id = {},
-      std::optional<std::string> device_id = std::nullopt
-  );
+  Task<IoResult<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string project_key = {}, std::string run_config_id = {},
+      std::optional<std::string> device_id = std::nullopt);
 
   /// @brief Immediately requests cooperative cancellation of the currently running sync/build/run process tree.
   void StopActive();
@@ -332,16 +319,12 @@ public:
   /// @brief Subscribes to updates whenever `ProjectServiceSnapshot` changes (project sync, switch, tasks, devices).
   /// @param listener Callback invoked with the updated `ProjectServiceSnapshot` outside internal locks.
   /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
-  IdeSubscription SubscribeSnapshotChanged(
-      std::function<void(const ProjectServiceSnapshot&)> listener
-  );
+  IdeSubscription SubscribeSnapshotChanged(std::function<void(const ProjectServiceSnapshot&)> listener);
 
   /// @brief Subscribes to updates whenever aggregated `LanguageWorkspaceEnv` records change after a sync.
   /// @param listener Callback invoked with the updated aggregated language environments.
   /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
-  IdeSubscription SubscribeLanguageEnvsChanged(
-      std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)> listener
-  );
+  IdeSubscription SubscribeLanguageEnvsChanged(std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)> listener);
 
   /// @brief Registers a custom build-log diagnostic parser consulted before `ParseBuildLogLine()`.
   ///

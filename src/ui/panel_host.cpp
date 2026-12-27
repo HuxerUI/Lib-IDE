@@ -36,9 +36,7 @@ PanelPositionLabels UsePanelPositionLabels() {
 }
 
 std::vector<MenuEntry> BuildPanelPositionMenu(const std::shared_ptr<WorkbenchController>& wb,
-                                              const PanelRegistration& reg,
-                                              PanelZone fallback_zone,
-                                              const PanelPositionLabels& labels) {
+    const PanelRegistration& reg, PanelZone fallback_zone, const PanelPositionLabels& labels) {
   std::vector<MenuEntry> entries;
   const std::string id = reg.descriptor.id;
   const PanelZone current_zone = wb ? wb->EffectiveZone(id) : fallback_zone;
@@ -65,14 +63,8 @@ std::vector<MenuEntry> BuildPanelPositionMenu(const std::shared_ptr<WorkbenchCon
   return entries;
 }
 
-View BuildInsetAccentRailTile(View icon_view,
-                              float rail_w,
-                              PanelZone zone,
-                              bool selected,
-                              bool is_hover,
-                              bool dark,
-                              const ThemeSpec& theme,
-                              const IdePalette& pal) {
+View BuildInsetAccentRailTile(View icon_view, float rail_w, PanelZone zone, bool selected, bool is_hover, bool dark,
+    const ThemeSpec& theme, const IdePalette& pal) {
   // Modern Classic IDE Activity Bar: subtle rounded tile with inset 3x16dp accent pill + dead-center icon.
   const float tile_w = std::min(36.0F, std::max(28.0F, rail_w - 10.0F));
   const Color tile_bg = selected ? WithAlpha(theme.colors.on_surface, dark ? 0.085F : 0.065F)
@@ -105,11 +97,8 @@ View BuildInsetAccentRailTile(View icon_view,
 }
 
 [[huxerui::composable]]
-View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
-                      PanelRegistration reg,
-                      PanelZone zone,
-                      bool selected,
-                      std::size_t badge_count) {
+View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime, PanelRegistration reg, PanelZone zone, bool selected,
+    std::size_t badge_count) {
   const auto wb = runtime->Workbench();
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
@@ -411,10 +400,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
 
 } // namespace
 
-std::vector<PanelRegistration> PanelsForEffectiveZone(
-    const std::shared_ptr<IdeRuntime>& runtime,
-    PanelZone zone
-) {
+std::vector<PanelRegistration> PanelsForEffectiveZone(const std::shared_ptr<IdeRuntime>& runtime, PanelZone zone) {
   std::vector<PanelRegistration> out;
   if (!runtime) {
     return out;

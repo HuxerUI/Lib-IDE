@@ -396,10 +396,8 @@ inline std::vector<sdk::TargetDevice> ParseAdbDevicesOutput(std::string_view std
 }
 
 /// Parses javac, kotlinc, and Gradle build-script error/warning lines into structured `sdk::BuildDiagnostic`.
-inline std::optional<sdk::BuildDiagnostic> ParseGradleDiagnosticLine(
-    std::string_view raw_line,
-    const std::filesystem::path& gradle_root
-) {
+inline std::optional<sdk::BuildDiagnostic> ParseGradleDiagnosticLine(std::string_view raw_line,
+    const std::filesystem::path& gradle_root) {
   const std::string line = Trim(raw_line);
   if (line.empty()) return std::nullopt;
 
@@ -468,10 +466,8 @@ inline std::optional<sdk::BuildDiagnostic> ParseGradleDiagnosticLine(
   return std::nullopt;
 }
 
-inline std::optional<std::filesystem::path> FindBuiltApk(
-    const std::filesystem::path& module_dir,
-    std::string_view variant_id
-) {
+inline std::optional<std::filesystem::path> FindBuiltApk(const std::filesystem::path& module_dir,
+    std::string_view variant_id) {
   std::error_code ec;
   const auto apk_root = module_dir / "build" / "outputs" / "apk";
   if (!std::filesystem::is_directory(apk_root, ec)) return std::nullopt;

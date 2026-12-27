@@ -231,9 +231,7 @@ int main() {
   //    and sets `hasActiveDocument` via DocumentEventBus automatically.
   auto md_doc = runtime->Documents()->CreateDraft(
       "# Hello Nib\n\nLive **Markdown** preview.\n\n## Code\n\n```cpp\nint answer = 42;\n```\n\n> [!NOTE]\n> Styled callout.\n",
-      "README.md",
-      "markdown"
-  );
+      "README.md", "markdown");
   EXPECT(md_doc != nullptr);
   EXPECT(runtime->Commands()->ContextSnapshot().IsTruthy("hasActiveDocument"));
   ui.Pump();

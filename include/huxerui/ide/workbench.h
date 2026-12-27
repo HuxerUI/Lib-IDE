@@ -114,9 +114,7 @@ public:
   /// @param title Updated localized panel title (ignored when empty).
   /// @param icon Updated custom icon asset (replaces any previous custom icon).
   /// @return `true` if a matching panel was updated, `false` if not found.
-  bool UpdatePanelPresentation(std::string_view panel_id,
-                               std::string title,
-                               std::optional<ImageVariant> icon);
+  bool UpdatePanelPresentation(std::string_view panel_id, std::string title, std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered panel by identifier.
   /// @param panel_id Unique panel identifier.
@@ -172,9 +170,7 @@ public:
   /// @param title Updated localized view title (ignored when empty).
   /// @param icon Updated custom icon asset.
   /// @return `true` if a matching view was updated, `false` if not found.
-  bool UpdateViewPresentation(std::string_view view_id,
-                              std::string title,
-                              std::optional<ImageVariant> icon);
+  bool UpdateViewPresentation(std::string_view view_id, std::string title, std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered custom document viewer by identifier.
   /// @param view_id Unique view provider identifier.
@@ -307,7 +303,7 @@ public:
   WorkbenchController& operator=(const WorkbenchController&) = delete;
   ~WorkbenchController();
 
-  // -- Docking Zones & Panels ----------------------------------------------
+  // Docking Zones & Panels
 
   /// @brief Activates and reveals a registered tool panel in its effective docking zone.
   /// @param panel_id Unique identifier of a registered panel.
@@ -358,7 +354,7 @@ public:
   /// @param extent_dp Desired width (Left/Right) or height (Bottom) in logical dp.
   void SetZoneExtentDp(PanelZone zone, float extent_dp);
 
-  // -- Document View Modes -------------------------------------------------
+  // Document View Modes
 
   /// @brief Sets the display mode (`Source`, `Split`, or `Preview`) for a specific document URI.
   /// @param uri Canonical document URI.
@@ -369,12 +365,10 @@ public:
   /// @param uri Canonical document URI.
   /// @param fallback Default mode returned when no explicit override was set for `uri`.
   /// @return Effective `DocumentViewMode`.
-  DocumentViewMode GetDocumentViewMode(
-      std::string_view uri,
-      DocumentViewMode fallback = DocumentViewMode::Source
-  ) const;
+  DocumentViewMode GetDocumentViewMode(std::string_view uri,
+      DocumentViewMode fallback = DocumentViewMode::Source) const;
 
-  // -- Overlays, Mobile Sheets, Cursor & Status ----------------------------
+  // Overlays, Mobile Sheets, Cursor & Status
 
   /// @brief Reports whether the Quick Open file palette overlay is open.
   /// @return `true` when Quick Open is visible.
@@ -421,7 +415,7 @@ public:
   /// @param is_error `true` to style the message as an error/warning accent.
   void SetStatusMessage(std::string message, bool is_error = false);
 
-  // -- Find/Replace, Go-to-Line, Explorer Reveal & Output Log --------------
+  // Find/Replace, Go-to-Line, Explorer Reveal & Output Log
 
   /// @brief Reports whether the floating in-editor Find / Replace bar is visible.
   /// @return `true` when open.
@@ -457,7 +451,7 @@ public:
   /// @brief Clears all entries currently recorded in the Output log panel.
   void ClearOutput();
 
-  // -- Fine-Grained Reactive Observables (for composable UI scopes) --------
+  // Fine-Grained Reactive Observables (for composable UI scopes)
 
   /// @brief Observable desktop visibility flag for `PanelZone::Left`.
   State<bool> ObservableLeftVisible() const;

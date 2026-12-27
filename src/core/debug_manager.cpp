@@ -140,11 +140,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
   std::map<std::uint64_t, std::function<void(std::string_view)>> bp_listeners;
   std::map<std::uint64_t, std::function<void(const std::optional<DebugStackFrame>&)>> frame_listeners;
 
-  Impl(
-      std::shared_ptr<WorkspaceService> ws,
-      std::shared_ptr<DocumentManager> docs,
-      std::shared_ptr<ProjectManager> projs
-  )
+  Impl(std::shared_ptr<WorkspaceService> ws, std::shared_ptr<DocumentManager> docs,
+      std::shared_ptr<ProjectManager> projs)
       : workspace(std::move(ws)), documents(std::move(docs)), projects(std::move(projs)) {}
 
   DebugServiceSnapshot BuildSnapshotLocked() const {
@@ -224,12 +221,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
-  void AppendConsoleLocked(
-      DebugConsoleCategory category,
-      std::string text,
-      std::string source_uri = {},
-      std::uint32_t line = 0
-  ) {
+  void AppendConsoleLocked(DebugConsoleCategory category, std::string text, std::string source_uri = {},
+      std::uint32_t line = 0) {
     std::string cleaned = StripAnsiSequences(text);
     while (!cleaned.empty() && (cleaned.back() == '\n' || cleaned.back() == '\r')) {
       cleaned.pop_back();
@@ -245,19 +238,13 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
         .line = line,
     });
     if (console_entries.size() > kMaxConsoleEntries) {
-      console_entries.erase(
-          console_entries.begin(),
-          console_entries.begin() + static_cast<std::ptrdiff_t>(console_entries.size() - kMaxConsoleEntries)
-      );
+      console_entries.erase(console_entries.begin(),
+          console_entries.begin() + static_cast<std::ptrdiff_t>(console_entries.size() - kMaxConsoleEntries));
     }
   }
 
-  void AppendConsole(
-      DebugConsoleCategory category,
-      std::string text,
-      std::string source_uri = {},
-      std::uint32_t line = 0
-  ) {
+  void AppendConsole(DebugConsoleCategory category, std::string text, std::string source_uri = {},
+      std::uint32_t line = 0) {
     {
       std::lock_guard lock(mutex);
       AppendConsoleLocked(category, std::move(text), std::move(source_uri), line);
@@ -515,11 +502,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     self->PublishSnapshot();
   }
 
-  static Task<void> RefreshFrameScopesAndLocalsImpl(
-      std::weak_ptr<Impl> weak_impl,
-      std::int64_t frame_id,
-      bool navigate_to_source
-  ) {
+  static Task<void> RefreshFrameScopesAndLocalsImpl(std::weak_ptr<Impl> weak_impl, std::int64_t frame_id,
+      bool navigate_to_source) {
     auto self = weak_impl.lock();
     if (!self) {
       co_return;
@@ -602,11 +586,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     co_await EvaluateAllWatchesImpl(weak_impl);
   }
 
-  static Task<void> RefreshThreadStackImpl(
-      std::weak_ptr<Impl> weak_impl,
-      std::int64_t thread_id,
-      bool navigate_to_source
-  ) {
+  static Task<void> RefreshThreadStackImpl(std::weak_ptr<Impl> weak_impl, std::int64_t thread_id,
+      bool navigate_to_source) {
     auto self = weak_impl.lock();
     if (!self) {
       co_return;
@@ -623,8 +604,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
       self->active_thread_id = thread_id;
     }
 
-    auto stack_res = co_await active_client->SendRequestAsync(
-        "stackTrace", Json{{"threadId", thread_id}, {"startFrame", 0}, {"levels", 25}});
+    auto stack_res = co_await active_client->SendRequestAsync("stackTrace",
+        Json{{"threadId", thread_id}, {"startFrame", 0}, {"levels", 25}});
 
     std::vector<DebugStackFrame> parsed_frames;
     if (stack_res.Succeeded() && stack_res.Value().contains("stackFrames") &&
@@ -684,13 +665,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
-  static Task<void> HandleStoppedEventImpl(
-      std::weak_ptr<Impl> weak_impl,
-      std::uint64_t gen,
-      std::int64_t stopped_thread_id,
-      std::string reason,
-      std::string description
-  ) {
+  static Task<void> HandleStoppedEventImpl(std::weak_ptr<Impl> weak_impl, std::uint64_t gen,
+      std::int64_t stopped_thread_id, std::string reason, std::string description) {
     auto self = weak_impl.lock();
     if (!self) {
       co_return;
@@ -880,12 +856,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
-  static Task<void> FinalizeSessionImpl(
-      std::weak_ptr<Impl> weak_impl,
-      std::uint64_t gen,
-      std::string error_msg,
-      bool graceful_close
-  ) {
+  static Task<void> FinalizeSessionImpl(std::weak_ptr<Impl> weak_impl, std::uint64_t gen, std::string error_msg,
+      bool graceful_close) {
     auto self = weak_impl.lock();
     if (!self) {
       co_return;
@@ -975,15 +947,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
   }
 };
 
-// ---------------------------------------------------------------------------
-// DebugManager Public Implementation
-// ---------------------------------------------------------------------------
-
-DebugManager::DebugManager(
-    std::shared_ptr<WorkspaceService> workspace,
-    std::shared_ptr<DocumentManager> documents,
-    std::shared_ptr<ProjectManager> projects
-)
+DebugManager::DebugManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
+    std::shared_ptr<ProjectManager> projects)
     : impl_(std::make_shared<Impl>(std::move(workspace), std::move(documents), std::move(projects))) {}
 
 DebugManager::~DebugManager() {
@@ -1015,8 +980,7 @@ void DebugManager::SetSourceNavigator(std::function<void(std::string uri, TextPo
 }
 
 void DebugManager::SetDiagnosticLogger(
-    std::function<void(std::string_view source, std::string message, bool is_error)> callback
-) {
+    std::function<void(std::string_view source, std::string message, bool is_error)> callback) {
   std::lock_guard lock(impl_->mutex);
   impl_->diagnostic_logger = std::move(callback);
 }
@@ -1031,11 +995,8 @@ bool DebugManager::IsBuildBeforeLaunchEnabled() const noexcept {
   return impl_->build_before_launch;
 }
 
-void DebugManager::RegisterProvider(
-    DebugProviderDescriptor descriptor,
-    std::shared_ptr<sdk::DebugProvider> provider,
-    std::function<bool()> availability_probe
-) {
+void DebugManager::RegisterProvider(DebugProviderDescriptor descriptor, std::shared_ptr<sdk::DebugProvider> provider,
+    std::function<bool()> availability_probe) {
   if (!provider || descriptor.provider_id.empty()) {
     return;
   }
@@ -1295,10 +1256,8 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
     impl_->scopes.clear();
     impl_->variables_by_ref.clear();
     scope = impl_->task_scope;
-    impl_->AppendConsoleLocked(
-        DebugConsoleCategory::Console,
-        "Starting debug session (" + impl_->adapter_id + "): " + impl_->session_title
-    );
+    impl_->AppendConsoleLocked(DebugConsoleCategory::Console,
+        "Starting debug session (" + impl_->adapter_id + "): " + impl_->session_title);
   }
   impl_->PublishSnapshot();
 
@@ -1331,7 +1290,7 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
   );
   if (!started.Succeeded()) {
     co_await Impl::FinalizeSessionImpl(weak_impl, gen, "Failed to start debug adapter: " + started.Error().message,
-                                       false);
+        false);
     co_return IoResult<void>::Failure(started.Error());
   }
 
@@ -1416,7 +1375,7 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
   auto launch_res = co_await client->AwaitRequestAsync(launch_req, 12000);
   if (!launch_res.Succeeded()) {
     co_await Impl::FinalizeSessionImpl(weak_impl, gen, "DAP " + request_cmd + " failed: " + launch_res.Error().message,
-                                       false);
+        false);
     co_return IoResult<void>::Failure(launch_res.Error());
   }
 
@@ -1569,8 +1528,8 @@ Task<void> DebugManager::StopAsync() {
   impl_->PublishSnapshot();
 
   if (active_client && active_client->IsOpen()) {
-    (void)co_await active_client->SendRequestAsync(
-        "disconnect", Json{{"restart", false}, {"terminateDebuggee", true}}, 1500);
+    (void)co_await active_client->SendRequestAsync("disconnect", Json{{"restart", false}, {"terminateDebuggee", true}},
+        1500);
   }
   co_await Impl::FinalizeSessionImpl(std::weak_ptr<Impl>(impl_), gen, std::string{}, true);
 }
@@ -1665,12 +1624,8 @@ bool DebugManager::SetBreakpointEnabled(std::uint64_t id, bool enabled) {
   return true;
 }
 
-bool DebugManager::SetBreakpointCondition(
-    std::uint64_t id,
-    std::string condition,
-    std::string hit_condition,
-    std::string log_message
-) {
+bool DebugManager::SetBreakpointCondition(std::uint64_t id, std::string condition, std::string hit_condition,
+    std::string log_message) {
   std::string affected_uri;
   {
     std::lock_guard lock(impl_->mutex);
@@ -2125,9 +2080,7 @@ State<DebugServiceSnapshot> DebugManager::ObservableSnapshot() const {
   return impl_->snapshot_cell.Observable();
 }
 
-IdeSubscription DebugManager::SubscribeBreakpointsChanged(
-    std::function<void(std::string_view uri)> listener
-) {
+IdeSubscription DebugManager::SubscribeBreakpointsChanged(std::function<void(std::string_view uri)> listener) {
   if (!listener) {
     return {};
   }
@@ -2147,8 +2100,7 @@ IdeSubscription DebugManager::SubscribeBreakpointsChanged(
 }
 
 IdeSubscription DebugManager::SubscribeStoppedFrameChanged(
-    std::function<void(const std::optional<DebugStackFrame>&)> listener
-) {
+    std::function<void(const std::optional<DebugStackFrame>&)> listener) {
   if (!listener) {
     return {};
   }

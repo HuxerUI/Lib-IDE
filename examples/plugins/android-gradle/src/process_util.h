@@ -79,12 +79,11 @@ inline std::optional<std::string> GetEnvString(const char* name) {
   const DWORD written = GetEnvironmentVariableW(wname.c_str(), wval.data(), needed);
   if (written == 0) return std::nullopt;
   wval.resize(written);
-  const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wval.c_str(), static_cast<int>(wval.size()),
-                                           nullptr, 0, nullptr, nullptr);
+  const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wval.c_str(), static_cast<int>(wval.size()), nullptr, 0, nullptr,
+      nullptr);
   if (utf8_len <= 0) return std::nullopt;
   std::string out(static_cast<std::size_t>(utf8_len), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, wval.c_str(), static_cast<int>(wval.size()),
-                      out.data(), utf8_len, nullptr, nullptr);
+  WideCharToMultiByte(CP_UTF8, 0, wval.c_str(), static_cast<int>(wval.size()), out.data(), utf8_len, nullptr, nullptr);
   return out;
 #else
   if (const char* v = std::getenv(name); v && *v != '\0') {
@@ -152,8 +151,8 @@ inline std::wstring Utf8ToWide(std::string_view text) {
 
 inline std::string WideToUtf8(std::wstring_view text) {
   if (text.empty()) return {};
-  const int len = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                      nullptr, 0, nullptr, nullptr);
+  const int len = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr,
+      nullptr);
   if (len <= 0) return {};
   std::string out(static_cast<std::size_t>(len), '\0');
   WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), len, nullptr, nullptr);
@@ -231,12 +230,8 @@ inline std::vector<wchar_t> BuildWindowsEnvBlock(const std::map<std::string, std
   return block;
 }
 
-inline std::int32_t RunProcessBlocking(
-    const ProcessSpec& spec,
-    std::stop_token stop,
-    const std::function<void(std::string_view, bool)>& on_chunk,
-    std::string& spawn_error
-) {
+inline std::int32_t RunProcessBlocking(const ProcessSpec& spec, std::stop_token stop,
+    const std::function<void(std::string_view, bool)>& on_chunk, std::string& spawn_error) {
   SECURITY_ATTRIBUTES sa{};
   sa.nLength = sizeof(sa);
   sa.bInheritHandle = TRUE;
@@ -292,18 +287,8 @@ inline std::int32_t RunProcessBlocking(
 
   PROCESS_INFORMATION pi{};
   const std::wstring cwd = Utf8ToWide(spec.working_directory);
-  const BOOL ok = CreateProcessW(
-      nullptr,
-      cmdline.data(),
-      nullptr,
-      nullptr,
-      TRUE,
-      creation_flags | CREATE_SUSPENDED,
-      env_ptr,
-      cwd.empty() ? nullptr : cwd.c_str(),
-      &si,
-      &pi
-  );
+  const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, creation_flags | CREATE_SUSPENDED,
+      env_ptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
 
   CloseHandle(out_write);
   CloseHandle(err_write);
@@ -369,12 +354,8 @@ inline std::int32_t RunProcessBlocking(
 
 #else // POSIX
 
-inline std::int32_t RunProcessBlocking(
-    const ProcessSpec& spec,
-    std::stop_token stop,
-    const std::function<void(std::string_view, bool)>& on_chunk,
-    std::string& spawn_error
-) {
+inline std::int32_t RunProcessBlocking(const ProcessSpec& spec, std::stop_token stop,
+    const std::function<void(std::string_view, bool)>& on_chunk, std::string& spawn_error) {
   int out_pipe[2]{-1, -1};
   int err_pipe[2]{-1, -1};
   if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {

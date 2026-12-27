@@ -161,10 +161,9 @@ public:
 
   void SetSnapshot(ce::DocumentSnapshot snapshot) {
     snapshot_ = std::move(snapshot);
+    const std::size_t raw_lines = snapshot_.IsValid() ? snapshot_.GetLineCount() : 0;
     line_count_ = static_cast<std::uint32_t>(
-        std::min<std::size_t>(snapshot_.IsValid() ? snapshot_.GetLineCount() : 0,
-                              std::numeric_limits<std::uint32_t>::max())
-    );
+        std::min<std::size_t>(raw_lines, std::numeric_limits<std::uint32_t>::max()));
   }
 
   std::uint32_t lineCount() const override { return line_count_; }
@@ -265,11 +264,8 @@ struct IdeSweetLineDecorationProvider::Analysis final {
   sl::IndentGuideResult fold_buf;
   sl::BracketResult bracket_buf;
 
-  void AnalyzeAndPublish(
-      const ce::DecorationContext& context,
-      const ce::DecorationReceiver& receiver,
-      std::stop_token stop = {}
-  ) {
+  void AnalyzeAndPublish(const ce::DecorationContext& context, const ce::DecorationReceiver& receiver,
+      std::stop_token stop = {}) {
     if (stop.stop_requested() || receiver.IsCancelled() || !context.document.IsValid() ||
         context.visible_line_range.isEmpty() || syntax_json.empty()) {
       return;
@@ -403,7 +399,7 @@ struct IdeSweetLineDecorationProvider::Analysis final {
       }
       if (!rainbow.empty()) {
         rich_stage.overlay_spans.values.emplace(static_cast<std::size_t>(bracket_buf.start_line) + rel,
-                                                std::move(rainbow));
+            std::move(rainbow));
       }
     }
 
@@ -524,17 +520,15 @@ std::set<ce::DecorationType> IdeSweetLineDecorationProvider::GetCapabilities() c
   };
 }
 
-Task<void> IdeSweetLineDecorationProvider::ProvideDecorations(
-    ce::DecorationContext context,
-    ce::DecorationReceiver receiver
-) {
+Task<void> IdeSweetLineDecorationProvider::ProvideDecorations(ce::DecorationContext context,
+    ce::DecorationReceiver receiver) {
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
   analysis_->AnalyzeAndPublish(context, receiver);
   co_return;
 #else
   co_await worker_.Run(
       [](std::stop_token stop, std::shared_ptr<Analysis> analysis, ce::DecorationContext request,
-         ce::DecorationReceiver target) {
+          ce::DecorationReceiver target) {
         analysis->AnalyzeAndPublish(request, target, stop);
       },
       analysis_,
@@ -544,11 +538,8 @@ Task<void> IdeSweetLineDecorationProvider::ProvideDecorations(
 #endif
 }
 
-std::vector<HighlightedToken> HighlightCodeSnippetUtf16(
-    const std::string& syntax_json,
-    std::string_view code,
-    std::size_t max_bytes
-) {
+std::vector<HighlightedToken> HighlightCodeSnippetUtf16(const std::string& syntax_json, std::string_view code,
+    std::size_t max_bytes) {
   std::vector<HighlightedToken> out;
   if (syntax_json.empty() || code.empty() || code.size() > max_bytes) {
     return out;

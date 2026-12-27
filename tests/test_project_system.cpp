@@ -92,13 +92,8 @@ public:
 
 class MockProjectSystem final : public sdk::ProjectSystem {
 public:
-  MockProjectSystem(std::string sys_id,
-                    std::string marker_name,
-                    std::string proj_name,
-                    std::int32_t confidence,
-                    std::string compile_dir,
-                    std::size_t extra_targets = 0,
-                    std::vector<sdk::TargetDevice> mock_devices = {})
+  MockProjectSystem(std::string sys_id, std::string marker_name, std::string proj_name, std::int32_t confidence,
+      std::string compile_dir, std::size_t extra_targets = 0, std::vector<sdk::TargetDevice> mock_devices = {})
       : sys_id_(std::move(sys_id)),
         marker_name_(std::move(marker_name)),
         proj_name_(std::move(proj_name)),
@@ -132,11 +127,8 @@ public:
     };
   }
 
-  Task<ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string> requested_variant_id,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const std::string variant = requested_variant_id.value_or("Debug");
     if (output) {
       co_await output->OnOutputAsync("Synced " + proj_name_ + " (" + variant + ")\n", false);
@@ -238,10 +230,8 @@ public:
     co_return snap;
   }
 
-  Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string directory_uri,
-      std::shared_ptr<sdk::ProjectEventSink> sink
-  ) override {
+  Task<sdk::Subscription<>> SubscribeEventsAsync(std::string directory_uri,
+      std::shared_ptr<sdk::ProjectEventSink> sink) override {
     last_event_root_uri = std::move(directory_uri);
     event_sink = std::move(sink);
     ++subscribe_count;
@@ -252,12 +242,8 @@ public:
 #endif
   }
 
-  Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     last_task_id = task_id;
     if (task_id.ends_with(":clean")) {
       if (output) {
@@ -283,12 +269,8 @@ public:
     co_return 1;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(
-      std::string,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<std::int32_t> RunConfigurationAsync(std::string, std::string run_config_id, std::optional<std::string> device_id,
+      std::shared_ptr<sdk::OutputSink> output) override {
     last_run_config_id = run_config_id;
     last_device_id = device_id.value_or(std::string{});
     if (output) {
@@ -305,11 +287,8 @@ public:
     co_return mock_devices_;
   }
 
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     co_return std::nullopt;
   }
 
@@ -345,31 +324,22 @@ int main() {
     EXPECT(StripAnsiSequences("\x1b[1;31merror:\x1b[0m boom") == "error: boom");
 
     const auto clang_line = ParseBuildLogLine(
-        "\x1b[31msrc/main.cpp:42:10: error: use of undeclared identifier 'x'\x1b[0m",
-        true,
-        "/tmp/demo_proj"
-    );
+        "\x1b[31msrc/main.cpp:42:10: error: use of undeclared identifier 'x'\x1b[0m", true, "/tmp/demo_proj");
     EXPECT(clang_line.severity == BuildLogSeverity::Error);
     EXPECT(clang_line.link.has_value());
     EXPECT(clang_line.link->line == 41U);
     EXPECT(clang_line.link->column == 9U);
     EXPECT(clang_line.link->uri.ends_with("/tmp/demo_proj/src/main.cpp"));
 
-    const auto msvc_line = ParseBuildLogLine(
-        "src/app.cpp(15,3): warning C4100: unreferenced parameter",
-        true,
-        "/tmp/demo_proj"
-    );
+    const auto msvc_line = ParseBuildLogLine("src/app.cpp(15,3): warning C4100: unreferenced parameter", true,
+        "/tmp/demo_proj");
     EXPECT(msvc_line.severity == BuildLogSeverity::Warning);
     EXPECT(msvc_line.link.has_value());
     EXPECT(msvc_line.link->line == 14U);
     EXPECT(msvc_line.link->column == 2U);
 
-    const auto cmake_line = ParseBuildLogLine(
-        "CMake Error at CMakeLists.txt:12 (add_executable):",
-        true,
-        "/tmp/demo_proj"
-    );
+    const auto cmake_line = ParseBuildLogLine("CMake Error at CMakeLists.txt:12 (add_executable):", true,
+        "/tmp/demo_proj");
     EXPECT(cmake_line.severity == BuildLogSeverity::Error);
     EXPECT(cmake_line.link.has_value());
     EXPECT(cmake_line.link->line == 11U);

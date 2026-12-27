@@ -284,10 +284,8 @@ std::optional<std::filesystem::path> ResolveBundledPluginsDirectory(const std::o
 template <class Interface>
 class HandleBox final {
 public:
-  HandleBox(std::weak_ptr<pk::PluginManager> manager,
-            pk::ExtensionPoint<Interface> point,
-            pk::ExtensionInfo candidate,
-            std::chrono::milliseconds timeout)
+  HandleBox(std::weak_ptr<pk::PluginManager> manager, pk::ExtensionPoint<Interface> point, pk::ExtensionInfo candidate,
+      std::chrono::milliseconds timeout)
       : manager_(std::move(manager)),
         point_(point),
         candidate_(std::move(candidate)),
@@ -324,11 +322,8 @@ private:
 };
 
 template <class T>
-Task<T> RunCancellablePluginTask(
-    std::optional<TaskScope> scope,
-    std::shared_ptr<IdeProcessCancelToken> cancel,
-    Task<T> inner
-) {
+Task<T> RunCancellablePluginTask(std::optional<TaskScope> scope, std::shared_ptr<IdeProcessCancelToken> cancel,
+    Task<T> inner) {
   if (!cancel || !scope) {
     co_return co_await std::move(inner);
   }
@@ -337,8 +332,7 @@ Task<T> RunCancellablePluginTask(
   }
   auto task_box = std::make_shared<Task<T>>(std::move(inner));
   co_return co_await AwaitCallback<T>([scope = *scope, cancel = std::move(cancel),
-                                       task_box = std::move(task_box)](
-                                          CallbackCompletion<T> complete) mutable {
+                                       task_box = std::move(task_box)](CallbackCompletion<T> complete) mutable {
     auto task_handle = std::make_shared<TaskHandle>();
     auto token_id = std::make_shared<std::uint64_t>(0);
     auto done = std::make_shared<std::atomic<bool>>(false);
@@ -387,20 +381,16 @@ Task<T> RunCancellablePluginTask(
 /// Bridges an external `Lib-PluginKit` `sdk::ProjectSystem` handle into `ProjectManager`.
 class PluginProjectSystemAdapter final : public sdk::ProjectSystem {
 public:
-  PluginProjectSystemAdapter(std::shared_ptr<HandleBox<sdk::ProjectSystem>> box,
-                             std::weak_ptr<ProjectManager> projects,
-                             std::optional<TaskScope> scope)
+  PluginProjectSystemAdapter(std::shared_ptr<HandleBox<sdk::ProjectSystem>> box, std::weak_ptr<ProjectManager> projects,
+      std::optional<TaskScope> scope)
       : box_(std::move(box)), projects_(std::move(projects)), scope_(std::move(scope)) {}
 
   Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
     co_return co_await box_->Acquire().ProbeAsync(std::move(directory_uri));
   }
 
-  Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string> requested_variant_id,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const bool interactive = output != nullptr;
     auto task = box_->Acquire().SyncAsync(
         std::move(directory_uri), std::move(requested_variant_id), std::move(output));
@@ -414,19 +404,13 @@ public:
     co_return co_await RunCancellablePluginTask<sdk::ProjectSnapshot>(scope_, std::move(cancel), std::move(task));
   }
 
-  Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string directory_uri,
-      std::shared_ptr<sdk::ProjectEventSink> sink
-  ) override {
+  Task<sdk::Subscription<>> SubscribeEventsAsync(std::string directory_uri,
+      std::shared_ptr<sdk::ProjectEventSink> sink) override {
     co_return co_await box_->Acquire().SubscribeEventsAsync(std::move(directory_uri), std::move(sink));
   }
 
-  Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id, std::optional<std::string> device_id,
+      std::shared_ptr<sdk::OutputSink> output) override {
     std::shared_ptr<IdeProcessCancelToken> cancel;
     if (auto pm = projects_.lock()) {
       cancel = pm->ActiveCancelToken();
@@ -436,12 +420,8 @@ public:
     co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
   }
 
-  Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     std::shared_ptr<IdeProcessCancelToken> cancel;
     if (auto pm = projects_.lock()) {
       cancel = pm->ActiveCancelToken();
@@ -455,11 +435,8 @@ public:
     co_return co_await box_->Acquire().ListDevicesAsync(std::move(directory_uri));
   }
 
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id) override {
     co_return co_await box_->Acquire().PrepareDebugAsync(
         std::move(directory_uri), std::move(run_config_id), std::move(device_id));
   }
@@ -476,28 +453,19 @@ public:
   explicit PluginLanguageProviderAdapter(std::shared_ptr<HandleBox<sdk::LanguageProvider>> box)
       : box_(std::move(box)) {}
 
-  Task<sdk::Subscription<>> SubscribeEventsAsync(
-      sdk::LanguageWorkspaceEnv env,
-      std::shared_ptr<sdk::DiagnosticSink> sink
-  ) override {
+  Task<sdk::Subscription<>> SubscribeEventsAsync(sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink) override {
     co_return co_await box_->Acquire().SubscribeEventsAsync(std::move(env), std::move(sink));
   }
 
-  Task<sdk::DocumentSyncResult> DidOpenAsync(
-      std::string uri,
-      std::string language_id,
-      std::uint64_t version,
-      std::string text
-  ) override {
+  Task<sdk::DocumentSyncResult> DidOpenAsync(std::string uri, std::string language_id, std::uint64_t version,
+      std::string text) override {
     co_return co_await box_->Acquire().DidOpenAsync(
         std::move(uri), std::move(language_id), version, std::move(text));
   }
 
-  Task<sdk::DocumentSyncResult> DidChangeAsync(
-      std::string uri,
-      std::uint64_t version,
-      std::vector<sdk::DocumentChange> changes
-  ) override {
+  Task<sdk::DocumentSyncResult> DidChangeAsync(std::string uri, std::uint64_t version,
+      std::vector<sdk::DocumentChange> changes) override {
     co_return co_await box_->Acquire().DidChangeAsync(std::move(uri), version, std::move(changes));
   }
 
@@ -513,11 +481,8 @@ public:
     co_return co_await box_->Acquire().PullDiagnosticsAsync(std::move(request));
   }
 
-  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::optional<std::string> trigger_character
-  ) override {
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(std::string uri, sdk::TextPosition position,
+      std::optional<std::string> trigger_character) override {
     co_return co_await box_->Acquire().CompleteAsync(std::move(uri), position, std::move(trigger_character));
   }
 
@@ -529,19 +494,13 @@ public:
     co_return co_await box_->Acquire().DefinitionAsync(std::move(uri), position);
   }
 
-  Task<std::vector<sdk::Location>> ReferencesAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      bool include_declaration
-  ) override {
+  Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition position,
+      bool include_declaration) override {
     co_return co_await box_->Acquire().ReferencesAsync(std::move(uri), position, include_declaration);
   }
 
-  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::string new_name
-  ) override {
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(std::string uri, sdk::TextPosition position,
+      std::string new_name) override {
     co_return co_await box_->Acquire().RenameAsync(std::move(uri), position, std::move(new_name));
   }
 
@@ -549,11 +508,8 @@ public:
     co_return co_await box_->Acquire().DocumentSymbolsAsync(std::move(uri));
   }
 
-  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
-      std::string uri,
-      sdk::TextRange range,
-      std::vector<sdk::Diagnostic> context_diagnostics
-  ) override {
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(std::string uri, sdk::TextRange range,
+      std::vector<sdk::Diagnostic> context_diagnostics) override {
     co_return co_await box_->Acquire().CodeActionsAsync(std::move(uri), range, std::move(context_diagnostics));
   }
 
@@ -561,33 +517,23 @@ public:
     co_return co_await box_->Acquire().InlayHintsAsync(std::move(uri), range);
   }
 
-  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
-      std::string uri,
-      std::optional<sdk::TextRange> range
-  ) override {
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(std::string uri,
+      std::optional<sdk::TextRange> range) override {
     co_return co_await box_->Acquire().SemanticTokensAsync(std::move(uri), range);
   }
 
-  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
-      std::string uri,
-      sdk::TextPosition position
-  ) override {
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(std::string uri,
+      sdk::TextPosition position) override {
     co_return co_await box_->Acquire().DocumentHighlightsAsync(std::move(uri), position);
   }
 
-  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
-      std::string uri,
-      sdk::TextPosition position,
-      std::optional<std::string> trigger_character
-  ) override {
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(std::string uri, sdk::TextPosition position,
+      std::optional<std::string> trigger_character) override {
     co_return co_await box_->Acquire().SignatureHelpAsync(std::move(uri), position, std::move(trigger_character));
   }
 
-  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
-      std::string uri,
-      std::optional<sdk::TextRange> range,
-      sdk::FormattingOptions options
-  ) override {
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(std::string uri, std::optional<sdk::TextRange> range,
+      sdk::FormattingOptions options) override {
     co_return co_await box_->Acquire().FormatDocumentAsync(std::move(uri), range, options);
   }
 
@@ -601,11 +547,8 @@ public:
   explicit PluginDebugProviderAdapter(std::shared_ptr<HandleBox<sdk::DebugProvider>> box)
       : box_(std::move(box)) {}
 
-  Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(
-      std::string adapter_id,
-      std::string workspace_root_uri,
-      std::optional<std::string> target_binary_or_config
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(std::string adapter_id, std::string workspace_root_uri,
+      std::optional<std::string> target_binary_or_config) override {
     co_return co_await box_->Acquire().ResolveLaunchSpecAsync(
         std::move(adapter_id), std::move(workspace_root_uri), std::move(target_binary_or_config));
   }
@@ -648,9 +591,8 @@ private:
 };
 
 [[huxerui::composable]]
-View MountedPluginToolPanelView(std::shared_ptr<HandleBox<sdk::ToolPanelProvider>> box,
-                                std::string panel_id,
-                                std::shared_ptr<sdk::WorkbenchBridge> bridge) {
+View MountedPluginToolPanelView(std::shared_ptr<HandleBox<sdk::ToolPanelProvider>> box, std::string panel_id,
+    std::shared_ptr<sdk::WorkbenchBridge> bridge) {
   const ThemeSpec& theme = UseTheme();
   if (!box || box->IsClosed()) {
     return Column {
@@ -672,9 +614,8 @@ View MountedPluginToolPanelView(std::shared_ptr<HandleBox<sdk::ToolPanelProvider
 }
 
 [[huxerui::composable]]
-View MountedPluginDocumentView(std::shared_ptr<HandleBox<sdk::DocumentViewProvider>> box,
-                               std::string uri,
-                               std::shared_ptr<sdk::WorkbenchBridge> bridge) {
+View MountedPluginDocumentView(std::shared_ptr<HandleBox<sdk::DocumentViewProvider>> box, std::string uri,
+    std::shared_ptr<sdk::WorkbenchBridge> bridge) {
   const ThemeSpec& theme = UseTheme();
   if (!box || box->IsClosed()) {
     return Column {
@@ -717,11 +658,8 @@ struct MountedPluginResources final {
   bool contributed_project_system = false;
 };
 
-std::function<bool()> MakeExecutableAvailabilityProbe(
-    std::weak_ptr<SettingsRegistry> weak_settings,
-    const std::string& plugin_id,
-    const Json& meta
-) {
+std::function<bool()> MakeExecutableAvailabilityProbe(std::weak_ptr<SettingsRegistry> weak_settings,
+    const std::string& plugin_id, const Json& meta) {
   const std::string default_exe = JsonString(meta, "executable");
   const std::string setting_key = JsonString(meta, "executable_setting_key");
   if (default_exe.empty() && setting_key.empty()) {
@@ -806,7 +744,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   }
 
   std::optional<pk::PackageDisplayInfo> LookupCachedDisplay(const std::string& plugin_id,
-                                                            const std::string& digest) const {
+      const std::string& digest) const {
     std::lock_guard lock(mutex);
     if (const auto it = display_cache.find(plugin_id); it != display_cache.end() && it->second.digest == digest) {
       return it->second.display;
@@ -1013,10 +951,8 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
     }
   }
 
-  void MountPluginSettings(const std::shared_ptr<pk::PluginManager>& mgr,
-                           const pk::PluginInfo& info,
-                           const std::string& display_name,
-                           MountedPluginResources& out) {
+  void MountPluginSettings(const std::shared_ptr<pk::PluginManager>& mgr, const pk::PluginInfo& info,
+      const std::string& display_name, MountedPluginResources& out) {
     auto settings = services.settings.lock();
     if (!settings || info.package.settings_schema.empty()) {
       return;
@@ -1574,12 +1510,8 @@ IdePluginManager::~IdePluginManager() {
   }
 }
 
-void IdePluginManager::Initialize(
-    std::optional<File> profile_directory,
-    std::optional<File> worker_executable,
-    std::optional<File> bundled_plugins_directory,
-    PluginExecutionMode bundled_default_mode
-) {
+void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable,
+    std::optional<File> bundled_plugins_directory, PluginExecutionMode bundled_default_mode) {
   {
     std::lock_guard lock(impl_->mutex);
     impl_->profile_dir = std::move(profile_directory);
@@ -1943,10 +1875,8 @@ Task<IoResult<IdePluginInspection>> IdePluginManager::InspectFileReferenceAsync(
 #endif
 }
 
-Task<IoResult<void>> IdePluginManager::InstallPackageAsync(
-    const IdePluginInspection& inspection,
-    PluginExecutionMode mode
-) {
+Task<IoResult<void>> IdePluginManager::InstallPackageAsync(const IdePluginInspection& inspection,
+    PluginExecutionMode mode) {
   std::shared_ptr<pk::PluginManager> mgr;
   {
     std::lock_guard lock(impl_->mutex);
@@ -2188,12 +2118,8 @@ IdePluginManager::IdePluginManager(PluginHostServices services)
 
 IdePluginManager::~IdePluginManager() = default;
 
-void IdePluginManager::Initialize(
-    std::optional<File> profile_directory,
-    std::optional<File>,
-    std::optional<File>,
-    PluginExecutionMode
-) {
+void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File>, std::optional<File>,
+    PluginExecutionMode) {
   impl_->profile_dir = std::move(profile_directory);
 }
 

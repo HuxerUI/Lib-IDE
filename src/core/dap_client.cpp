@@ -396,13 +396,8 @@ DapClient::~DapClient() {
   }
 }
 
-IoResult<void> DapClient::Start(
-    DapClientConfig config,
-    std::optional<TaskScope> task_scope,
-    EventCallback on_event,
-    LogCallback on_stderr,
-    ExitCallback on_exit
-) {
+IoResult<void> DapClient::Start(DapClientConfig config, std::optional<TaskScope> task_scope, EventCallback on_event,
+    LogCallback on_stderr, ExitCallback on_exit) {
 #if defined(__EMSCRIPTEN__)
   (void)config;
   (void)task_scope;
@@ -533,10 +528,8 @@ std::shared_ptr<PendingDapRequest> DapClient::StartRequest(std::string command, 
 #endif
 }
 
-Task<IoResult<Json>> DapClient::AwaitRequestAsync(
-    std::shared_ptr<PendingDapRequest> request,
-    std::int64_t timeout_override_ms
-) {
+Task<IoResult<Json>> DapClient::AwaitRequestAsync(std::shared_ptr<PendingDapRequest> request,
+    std::int64_t timeout_override_ms) {
   if (!request) {
     co_return IoResult<Json>::Failure({IoErrorCode::Io, "Null DAP request"});
   }
@@ -569,19 +562,14 @@ Task<IoResult<Json>> DapClient::AwaitRequestAsync(
   });
 }
 
-Task<IoResult<Json>> DapClient::SendRequestAsync(
-    std::string command,
-    Json arguments,
-    std::int64_t timeout_override_ms
-) {
+Task<IoResult<Json>> DapClient::SendRequestAsync(std::string command, Json arguments,
+    std::int64_t timeout_override_ms) {
   auto req = StartRequest(std::move(command), std::move(arguments));
   co_return co_await AwaitRequestAsync(std::move(req), timeout_override_ms);
 }
 
-Task<bool> DapClient::WaitForInitializedAsync(
-    std::shared_ptr<PendingDapRequest> early_failure_guard,
-    std::int64_t timeout_ms
-) {
+Task<bool> DapClient::WaitForInitializedAsync(std::shared_ptr<PendingDapRequest> early_failure_guard,
+    std::int64_t timeout_ms) {
   auto self_impl = impl_;
   co_return co_await RunWorker([self_impl, early_failure_guard = std::move(early_failure_guard), timeout_ms]() -> bool {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max<std::int64_t>(100, timeout_ms));

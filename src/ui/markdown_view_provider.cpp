@@ -64,14 +64,9 @@ std::string NormalizeDisplayLang(std::string_view lang) {
   return out;
 }
 
-AttributedText HighlightMarkdownCodeBlock(
-    const std::shared_ptr<IdeRuntime>& runtime,
-    const ThemeSpec& theme,
-    const IdeWorkbenchStyle& wb_style,
-    const IdeWorkbenchPalette& pal,
-    const std::string& code,
-    std::string_view lang_hint
-) {
+AttributedText HighlightMarkdownCodeBlock(const std::shared_ptr<IdeRuntime>& runtime, const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, const std::string& code,
+    std::string_view lang_hint) {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR) && defined(HUXERUI_IDE_HAS_SWEETLINE)
   if (runtime && !code.empty() && !lang_hint.empty()) {
     if (const auto grammar = runtime->Syntaxes()->GrammarJson(lang_hint)) {
@@ -81,8 +76,8 @@ AttributedText HighlightMarkdownCodeBlock(
         const bool use_theme_syntax = (configured_syntax.empty() || configured_syntax == "auto");
         const std::string syntax_theme =
             ResolveEffectiveSyntaxTheme(configured_syntax, wb_style, runtime->Themes());
-        const auto ed_theme = BuildIdeEditorTheme(
-            theme, pal, syntax_theme, false, use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
+        const auto ed_theme = BuildIdeEditorTheme(theme, pal, syntax_theme, false,
+            use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
 
         std::vector<TextStyleRange> ranges;
         ranges.reserve(tokens.size());
@@ -126,13 +121,8 @@ AttributedText HighlightMarkdownCodeBlock(
 
 /// Interactive fenced code block card for Markdown previews with syntax highlighting, horizontal scroll, and copy.
 [[huxerui::composable]]
-View MarkdownCodeBlockCard(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::string raw_code,
-    AttributedText highlighted,
-    std::string display_lang,
-    TextStyle code_style
-) {
+View MarkdownCodeBlockCard(std::shared_ptr<IdeRuntime> runtime, std::string raw_code, AttributedText highlighted,
+    std::string display_lang, TextStyle code_style) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
@@ -208,14 +198,9 @@ View MarkdownCodeBlockCard(
   );
 }
 
-View RenderAdmonitionBlock(
-    const markdown::MarkdownNode& node,
-    const ThemeSpec& theme,
-    const IdeWorkbenchStyle& wb_style,
-    const IdeWorkbenchPalette& pal,
-    const markdown::MarkdownStyle& md_style,
-    bool compact_hover
-) {
+View RenderAdmonitionBlock(const markdown::MarkdownNode& node, const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, const markdown::MarkdownStyle& md_style,
+    bool compact_hover) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
@@ -297,12 +282,8 @@ View RenderAdmonitionBlock(
   );
 }
 
-View RenderStandaloneImage(
-    const markdown::MarkdownNode& node,
-    const std::string& base_uri,
-    const ThemeSpec& theme,
-    const IdeWorkbenchPalette& pal
-) {
+View RenderStandaloneImage(const markdown::MarkdownNode& node, const std::string& base_uri, const ThemeSpec& theme,
+    const IdeWorkbenchPalette& pal) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const std::string alt = markdown::PlainText(node);
   const std::string caption = !node.title.empty() ? node.title : alt;
@@ -363,11 +344,8 @@ struct MarkdownPreviewController final {
 
 } // namespace
 
-markdown::MarkdownStyle BuildIdeMarkdownStyle(
-    const ThemeSpec& theme,
-    const IdeWorkbenchPalette& pal,
-    bool compact_hover
-) {
+markdown::MarkdownStyle BuildIdeMarkdownStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal,
+    bool compact_hover) {
   markdown::MarkdownStyle st = compact_hover
                                    ? markdown::MarkdownStyle::CompactFromTheme(theme)
                                    : markdown::MarkdownStyle::FromTheme(theme);
@@ -391,15 +369,9 @@ markdown::MarkdownStyle BuildIdeMarkdownStyle(
   return st;
 }
 
-markdown::MarkdownOptions BuildIdeMarkdownOptions(
-    std::shared_ptr<IdeRuntime> runtime,
-    const ThemeSpec& theme,
-    const IdeWorkbenchStyle& wb_style,
-    const IdeWorkbenchPalette& pal,
-    bool compact_hover,
-    std::string base_uri,
-    std::string default_code_lang
-) {
+markdown::MarkdownOptions BuildIdeMarkdownOptions(std::shared_ptr<IdeRuntime> runtime, const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, bool compact_hover, std::string base_uri,
+    std::string default_code_lang) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const markdown::MarkdownStyle md_style = BuildIdeMarkdownStyle(theme, pal, compact_hover);
 

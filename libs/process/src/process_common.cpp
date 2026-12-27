@@ -13,12 +13,7 @@
 namespace huxerui::process {
 namespace {
 
-void DrainStreamToBuffer(
-    InputStream& stream,
-    std::string& output,
-    bool& truncated,
-    std::size_t max_output_bytes
-) {
+void DrainStreamToBuffer(InputStream& stream, std::string& output, bool& truncated, std::size_t max_output_bytes) {
   std::array<std::byte, 64 * 1024> buffer{};
   for (;;) {
     auto read = stream.Read(buffer);
@@ -153,11 +148,8 @@ Task<IoResult<ProcessExit>> Process::WaitAsync(std::chrono::milliseconds timeout
   });
 }
 
-Task<IoResult<ProcessOutput>> Process::RunToCompletionAsync(
-    ProcessOptions options,
-    std::chrono::milliseconds timeout,
-    std::size_t max_output_bytes
-) {
+Task<IoResult<ProcessOutput>> Process::RunToCompletionAsync(ProcessOptions options, std::chrono::milliseconds timeout,
+    std::size_t max_output_bytes) {
   WorkerSequence sequence;
   co_return co_await sequence.Run(
       [opts = std::move(options), timeout, max_output_bytes](std::stop_token stop) mutable -> IoResult<ProcessOutput> {

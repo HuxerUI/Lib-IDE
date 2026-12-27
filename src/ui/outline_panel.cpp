@@ -120,10 +120,8 @@ bool OutlineMatchesFilter(const std::shared_ptr<OutlineNode>& node, std::string_
   return false;
 }
 
-std::vector<std::shared_ptr<OutlineNode>> FilterOutlineNodes(
-    const std::vector<std::shared_ptr<OutlineNode>>& nodes,
-    std::string_view lower_query
-) {
+std::vector<std::shared_ptr<OutlineNode>> FilterOutlineNodes(const std::vector<std::shared_ptr<OutlineNode>>& nodes,
+    std::string_view lower_query) {
   if (lower_query.empty()) {
     return nodes;
   }
@@ -284,7 +282,7 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
                  tree_rev = static_cast<std::uint64_t>(tree_rev) + 1;
                })
                .OnSelectionChanged([runtime, tasks, active_uri, ui_state, tree_rev](
-                                       const std::shared_ptr<OutlineNode>& node, bool selected) {
+                   const std::shared_ptr<OutlineNode>& node, bool selected) {
                  if (!node || !selected) {
                    return;
                  }

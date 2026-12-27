@@ -164,13 +164,8 @@ std::size_t Utf16OffsetToUtf8Byte(std::string_view utf8, std::uint32_t target_ut
   return byte_pos;
 }
 
-std::optional<Point> ComputeAnchoredOverlayOffset(
-    const ce::EditorController& controller,
-    std::optional<Rect> anchor_rect,
-    float card_width,
-    float card_est_height,
-    bool prefer_above
-) {
+std::optional<Point> ComputeAnchoredOverlayOffset(const ce::EditorController& controller,
+    std::optional<Rect> anchor_rect, float card_width, float card_est_height, bool prefer_above) {
   if (!anchor_rect) {
     return std::nullopt;
   }
@@ -237,11 +232,8 @@ ce::CompletionItemKind ToEditorCompletionKind(sdk::CompletionKind kind) {
 }
 
 template <class T>
-void CopyVisibleLines(
-    ce::DecorationUpdate<ce::LineDecorations<T>>& update,
-    const ce::LineDecorations<T>& cache,
-    ce::IntRange visible
-) {
+void CopyVisibleLines(ce::DecorationUpdate<ce::LineDecorations<T>>& update, const ce::LineDecorations<T>& cache,
+    ce::IntRange visible) {
   update.mode = ce::ApplyMode::ReplaceRange;
   if (visible.isEmpty()) {
     return;
@@ -260,11 +252,8 @@ bool IsAsciiIdentContinue(unsigned char ch) noexcept {
 }
 
 /// Scans whole-word identifier occurrences in UTF-16 column coordinates for non-LSP documents.
-ce::LineDecorations<ce::DocumentHighlight> FindWordOccurrencesInRange(
-    const ce::DocumentSnapshot& doc,
-    ce::TextPosition caret,
-    ce::IntRange range
-) {
+ce::LineDecorations<ce::DocumentHighlight> FindWordOccurrencesInRange(const ce::DocumentSnapshot& doc,
+    ce::TextPosition caret, ce::IntRange range) {
   constexpr std::size_t kMaxLineCols = 4096;
   constexpr std::size_t kMaxMatches = 256;
   ce::LineDecorations<ce::DocumentHighlight> out;
@@ -320,8 +309,8 @@ ce::LineDecorations<ce::DocumentHighlight> FindWordOccurrencesInRange(
 
   const std::size_t total_lines = doc.GetLineCount();
   const std::size_t first = static_cast<std::size_t>(std::max<std::int32_t>(0, range.start));
-  const std::size_t last = std::min<std::size_t>(
-      total_lines - 1, static_cast<std::size_t>(std::max<std::int32_t>(range.start, range.end)));
+  const std::size_t last = std::min<std::size_t>(total_lines - 1,
+      static_cast<std::size_t>(std::max<std::int32_t>(range.start, range.end)));
   std::size_t total_matches = 0;
   for (std::size_t ln = first; ln <= last && total_matches < kMaxMatches; ++ln) {
     if (doc.GetLineColumns(ln) > kMaxLineCols) {
@@ -347,11 +336,8 @@ ce::LineDecorations<ce::DocumentHighlight> FindWordOccurrencesInRange(
 }
 
 /// Builds a push DecorationResult snapshot of LanguageManager diagnostics for `uri`.
-ce::DecorationResult BuildDiagnosticsDecorationResult(
-    const IdeRuntime& runtime,
-    const std::string& uri,
-    const ce::EditorController& controller
-) {
+ce::DecorationResult BuildDiagnosticsDecorationResult(const IdeRuntime& runtime, const std::string& uri,
+    const ce::EditorController& controller) {
   const auto diags = runtime.Languages()->DiagnosticsForUri(uri);
   const auto doc = controller.GetDocument();
   const std::size_t line_count = doc ? doc->GetLineCount() : controller.GetTotalLineCount();
@@ -387,11 +373,7 @@ ce::DecorationResult BuildDiagnosticsDecorationResult(
 }
 
 /// Builds a push DecorationResult snapshot of DebugManager breakpoints and the active stopped frame for `norm_uri`.
-ce::DecorationResult BuildDebugDecorationResult(
-    const IdeRuntime& runtime,
-    const std::string& norm_uri,
-    bool dark
-) {
+ce::DecorationResult BuildDebugDecorationResult(const IdeRuntime& runtime, const std::string& norm_uri, bool dark) {
   const auto bps = runtime.Debug()->BreakpointsForUri(norm_uri);
   const auto snap = runtime.Debug()->Snapshot();
   const bool session_live =
@@ -891,11 +873,8 @@ bool IsProseLanguage(std::string_view language_id) noexcept {
          language_id == "markdown" || language_id == "log";
 }
 
-bool IsInLineCommentOrNonIncludeString(
-    std::string_view line,
-    std::size_t caret_byte,
-    std::string_view language_id
-) noexcept {
+bool IsInLineCommentOrNonIncludeString(std::string_view line, std::size_t caret_byte,
+    std::string_view language_id) noexcept {
   const std::size_t limit = std::min(caret_byte, line.size());
   std::size_t first_non_ws = 0;
   while (first_non_ws < limit && (line[first_non_ws] == ' ' || line[first_non_ws] == '\t')) {
@@ -963,12 +942,8 @@ bool IsInLineCommentOrNonIncludeString(
   return (in_double || in_single) && !allow_string_completion;
 }
 
-std::string ExtractIdentifierPrefix(
-    std::string_view line_utf8,
-    std::uint32_t cursor_utf16_col,
-    std::uint32_t& out_start_utf16_col,
-    std::size_t& out_caret_byte
-) {
+std::string ExtractIdentifierPrefix(std::string_view line_utf8, std::uint32_t cursor_utf16_col,
+    std::uint32_t& out_start_utf16_col, std::size_t& out_caret_byte) {
   out_caret_byte = Utf16OffsetToUtf8Byte(line_utf8, cursor_utf16_col);
   std::size_t start_byte = out_caret_byte;
   while (start_byte > 0 && IsAsciiIdentContinue(line_utf8[start_byte - 1])) {
@@ -1127,15 +1102,9 @@ std::vector<std::string_view> KeywordsForLanguage(std::string_view language_id) 
   return {};
 }
 
-ce::CompletionResult BuildLocalFallbackCompletions(
-    const ce::EditorController& controller,
-    std::size_t caret_line,
-    std::uint32_t prefix_start_col,
-    std::uint32_t caret_col,
-    std::size_t caret_byte,
-    std::string_view prefix,
-    std::string_view language_id
-) {
+ce::CompletionResult BuildLocalFallbackCompletions(const ce::EditorController& controller, std::size_t caret_line,
+    std::uint32_t prefix_start_col, std::uint32_t caret_col, std::size_t caret_byte, std::string_view prefix,
+    std::string_view language_id) {
   ce::CompletionResult out;
   constexpr std::size_t kMaxScanRadius = 300;
   constexpr std::size_t kMaxFallbackItems = 60;
@@ -1373,12 +1342,8 @@ std::string SummarizeAutoImportEdit(const std::vector<ce::TextEdit>& edits) {
 }
 
 [[huxerui::composable]]
-View IdeCompletionDocView(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::string uri,
-    std::string language_id,
-    ce::CompletionItem item
-) {
+View IdeCompletionDocView(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::string language_id,
+    ce::CompletionItem item) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const auto& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
@@ -1461,12 +1426,8 @@ View IdeCompletionDocView(
 /// Bridges LanguageManager completion queries and local buffer fallback into CodeEditor's CompletionProvider pipeline.
 class IdeLanguageCompletionProvider final : public ce::CompletionProvider {
 public:
-  IdeLanguageCompletionProvider(
-      std::weak_ptr<IdeRuntime> runtime,
-      ce::EditorController controller,
-      std::string uri,
-      std::string language_id
-  )
+  IdeLanguageCompletionProvider(std::weak_ptr<IdeRuntime> runtime, ce::EditorController controller, std::string uri,
+      std::string language_id)
       : runtime_(std::move(runtime)),
         controller_(std::move(controller)),
         uri_(std::move(uri)),
@@ -1729,16 +1690,10 @@ struct LocationsOverlayPayload final {
 };
 
 [[huxerui::composable]]
-View EditorHoverCard(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::string uri,
-    std::string language_id,
-    std::optional<HoverOverlayPayload> hover_state,
-    std::function<void(std::string)> on_add_watch,
-    std::function<void(TextPosition)> on_quick_fix,
-    std::function<void(bool)> on_card_hover,
-    std::function<void()> on_close
-) {
+View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::string language_id,
+    std::optional<HoverOverlayPayload> hover_state, std::function<void(std::string)> on_add_watch,
+    std::function<void(TextPosition)> on_quick_fix, std::function<void(bool)> on_card_hover,
+    std::function<void()> on_close) {
   if (!hover_state) {
     return View{};
   }
@@ -1757,8 +1712,7 @@ View EditorHoverCard(
   namespace s = ::huxerui_ide::strings;
   if (hover_state->debug_eval) {
     const auto& ev = *hover_state->debug_eval;
-    const std::string add_watch_tip = UseIdeFormat(
-        StringVariant::Format(s::editor_add_watch_fmt, ev.expression),
+    const std::string add_watch_tip = UseIdeFormat(StringVariant::Format(s::editor_add_watch_fmt, ev.expression),
         "Add '" + ev.expression + "' to Watch");
     sections.push_back(
         Column {
@@ -1946,11 +1900,8 @@ View EditorHoverCard(
 }
 
 [[huxerui::composable]]
-View EditorSignatureHelpCard(
-    std::optional<SignatureOverlayPayload> sig_state,
-    std::function<void(std::uint32_t)> on_select_signature,
-    std::function<void()> on_close
-) {
+View EditorSignatureHelpCard(std::optional<SignatureOverlayPayload> sig_state,
+    std::function<void(std::uint32_t)> on_select_signature, std::function<void()> on_close) {
   if (!sig_state || sig_state->help.signatures.empty()) {
     return View{};
   }
@@ -2058,11 +2009,8 @@ View EditorSignatureHelpCard(
 }
 
 [[huxerui::composable]]
-View EditorLocationsCard(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::optional<LocationsOverlayPayload> state,
-    std::function<void()> on_close
-) {
+View EditorLocationsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<LocationsOverlayPayload> state,
+    std::function<void()> on_close) {
   if (!state) {
     return View{};
   }
@@ -2135,11 +2083,8 @@ View EditorLocationsCard(
 }
 
 [[huxerui::composable]]
-View EditorCodeActionsCard(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::optional<std::vector<sdk::CodeAction>> actions,
-    std::function<void()> on_close
-) {
+View EditorCodeActionsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<std::vector<sdk::CodeAction>> actions,
+    std::function<void()> on_close) {
   if (!actions) {
     return View{};
   }
@@ -2221,13 +2166,8 @@ View EditorCodeActionsCard(
 }
 
 [[huxerui::composable]]
-View EditorRenameBar(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::string uri,
-    State<bool> open_state,
-    State<TextEditingValue> input_state,
-    State<TextPosition> pos_state
-) {
+View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State<bool> open_state,
+    State<TextEditingValue> input_state, State<TextPosition> pos_state) {
   if (!static_cast<bool>(open_state)) {
     return View{};
   }
@@ -3168,8 +3108,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   ce::EditorOptions options;
   options.document = cached->document;
-  options.theme = BuildIdeEditorTheme(
-      theme, pal, syntax_theme, rainbow_brackets, use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
+  options.theme = BuildIdeEditorTheme(theme, pal, syntax_theme, rainbow_brackets,
+      use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
   options.settings.read_only = doc->is_read_only;
   options.settings.editor_text_size = font_size;
   options.settings.line_spacing_mult = line_height_mult;

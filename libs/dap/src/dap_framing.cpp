@@ -58,8 +58,7 @@ IoResult<std::optional<std::string>> DapFramer::TryExtractMessage() {
     if (sep_pos == std::string::npos) {
       if (buffer_.size() > 16 * 1024) {
         return IoResult<std::optional<std::string>>::Failure(
-            {IoErrorCode::TooLarge, "DAP header section exceeded 16 KiB without terminator"}
-        );
+            {IoErrorCode::TooLarge, "DAP header section exceeded 16 KiB without terminator"});
       }
       return IoResult<std::optional<std::string>>::Success(std::nullopt);
     }
@@ -81,13 +80,11 @@ IoResult<std::optional<std::string>> DapFramer::TryExtractMessage() {
           const auto [ptr, ec] = std::from_chars(raw_value.data(), raw_value.data() + raw_value.size(), parsed);
           if (ec != std::errc{} || ptr != raw_value.data() + raw_value.size()) {
             return IoResult<std::optional<std::string>>::Failure(
-                {IoErrorCode::InvalidEncoding, "Invalid DAP Content-Length header value"}
-            );
+                {IoErrorCode::InvalidEncoding, "Invalid DAP Content-Length header value"});
           }
           if (parsed > kMaxMessageBytes) {
             return IoResult<std::optional<std::string>>::Failure(
-                {IoErrorCode::TooLarge, "DAP message exceeds maximum payload limit"}
-            );
+                {IoErrorCode::TooLarge, "DAP message exceeds maximum payload limit"});
           }
           content_length = parsed;
         }
@@ -100,8 +97,7 @@ IoResult<std::optional<std::string>> DapFramer::TryExtractMessage() {
 
     if (!content_length) {
       return IoResult<std::optional<std::string>>::Failure(
-          {IoErrorCode::InvalidEncoding, "Missing DAP Content-Length header"}
-      );
+          {IoErrorCode::InvalidEncoding, "Missing DAP Content-Length header"});
     }
 
     buffer_.erase(0, sep_pos + sep_len);
@@ -168,8 +164,7 @@ Task<IoResult<std::optional<std::string>>> DapTransport::ReceiveMessageAsync() {
     if (chunk->empty()) {
       if (impl->framer.BufferedBytes() > 0) {
         co_return IoResult<std::optional<std::string>>::Failure(
-            {IoErrorCode::InvalidEncoding, "Unexpected EOF in the middle of a DAP message"}
-        );
+            {IoErrorCode::InvalidEncoding, "Unexpected EOF in the middle of a DAP message"});
       }
       co_return IoResult<std::optional<std::string>>::Success(std::nullopt);
     }

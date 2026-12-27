@@ -188,9 +188,7 @@ private:
 
 } // namespace
 
-// ---------------------------------------------------------------------------
 // CommandContext
-// ---------------------------------------------------------------------------
 
 void CommandContext::Set(std::string key, ContextValue value) {
   values_[std::move(key)] = std::move(value);
@@ -232,10 +230,6 @@ bool CommandContext::EvaluateWhen(std::string_view expression) const {
   WhenParser parser(*this, expression);
   return parser.Parse();
 }
-
-// ---------------------------------------------------------------------------
-// CommandRegistry
-// ---------------------------------------------------------------------------
 
 struct CommandRegistry::Impl final {
   struct Entry {

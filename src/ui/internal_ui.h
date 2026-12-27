@@ -18,13 +18,10 @@
 
 namespace huxerui::ide::ui {
 
-// -- Panel Docking Host Helpers --------------------------------------------
+// Panel Docking Host Helpers
 
 /// Returns panels effectively assigned to zone (accounting for user zone overrides).
-std::vector<PanelRegistration> PanelsForEffectiveZone(
-    const std::shared_ptr<IdeRuntime>& runtime,
-    PanelZone zone
-);
+std::vector<PanelRegistration> PanelsForEffectiveZone(const std::shared_ptr<IdeRuntime>& runtime, PanelZone zone);
 
 /// Lazily mounts the active panel's View only when is_visible is true and panel_id is non-empty.
 /// When collapsed, returns an empty View without invoking the panel's factory.
@@ -41,7 +38,7 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone);
 /// Renders the drawer body for Compact/Medium viewports displaying all side panels.
 View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime);
 
-// -- Refined Micro-Icon Controls -------------------------------------------
+// Refined Micro-Icon Controls
 
 /// Descriptor for one icon option inside `IdeIconSegmentGroup`.
 struct IconSegmentOption {
@@ -51,19 +48,14 @@ struct IconSegmentOption {
 };
 
 /// Sleek 24x22dp rounded icon toggle button (used for Align, Collapse, Case/Word/Regex, Tree/List).
-View IdeIconToggle(std::string icon_id,
-                   bool active,
-                   std::string tooltip,
-                   std::function<void()> on_click,
-                   float icon_size_dp = 14.0F);
+View IdeIconToggle(std::string icon_id, bool active, std::string tooltip, std::function<void()> on_click,
+    float icon_size_dp = 14.0F);
 
 /// Compact recessed pill segment group of pure icon toggles (replaces wide text SegmentedButtons).
-View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
-                         std::size_t active_index,
-                         std::function<void(std::size_t)> on_select,
-                         float icon_size_dp = 14.0F);
+View IdeIconSegmentGroup(std::vector<IconSegmentOption> options, std::size_t active_index,
+    std::function<void(std::size_t)> on_select, float icon_size_dp = 14.0F);
 
-// -- Editor, Platform Chrome, and Built-in M1 Modules ----------------------
+// Editor, Platform Chrome, and Built-in M1 Modules
 
 /// Renders the primary code editor surface for uri (`HuxerUI::CodeEditor` + SweetLine when enabled,
 /// falling back to a plain multiline TextField otherwise).
@@ -95,32 +87,22 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri);
 
 /// Reusable setting-row control shared between `SettingsDocumentView` and `ExtensionDetailDocumentView`.
-View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry,
-                              SettingDescriptor desc,
-                              bool show_plugin_badge = true);
+View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc,
+    bool show_plugin_badge = true);
 
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
 /// Builds a theme-harmonized MarkdownStyle layered on MarkdownStyle::FromTheme / CompactFromTheme.
-markdown::MarkdownStyle BuildIdeMarkdownStyle(
-    const ThemeSpec& theme,
-    const IdeWorkbenchPalette& pal,
-    bool compact_hover = false
-);
+markdown::MarkdownStyle BuildIdeMarkdownStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal,
+    bool compact_hover = false);
 
 /// Builds MarkdownOptions with SweetLine syntax-highlighted code blocks, semantic admonitions,
 /// and (for full preview) copyable code fences and local image rendering.
-markdown::MarkdownOptions BuildIdeMarkdownOptions(
-    std::shared_ptr<IdeRuntime> runtime,
-    const ThemeSpec& theme,
-    const IdeWorkbenchStyle& wb_style,
-    const IdeWorkbenchPalette& pal,
-    bool compact_hover = false,
-    std::string base_uri = {},
-    std::string default_code_lang = {}
-);
+markdown::MarkdownOptions BuildIdeMarkdownOptions(std::shared_ptr<IdeRuntime> runtime, const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, bool compact_hover = false,
+    std::string base_uri = {}, std::string default_code_lang = {});
 #endif
 
-// -- Searchable Scrollable Picker Popovers ---------------------------------
+// Searchable Scrollable Picker Popovers
 
 /// Footer action displayed at the bottom of `ShowGitBranchPickerPopup`.
 struct PickerFooterAction {
@@ -131,18 +113,12 @@ struct PickerFooterAction {
 
 /// Shows the anchored three-section Run Configuration popover (Targets/Tasks tabs,
 /// threshold-gated search, height-capped scrollable VirtualList, and pinned Variant/Device/Sync footer).
-void ShowRunConfigPickerPopup(const PopupHandle& popup,
-                              const ViewHandle& anchor,
-                              std::shared_ptr<IdeRuntime> runtime,
-                              AnchorPlacement placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End});
+void ShowRunConfigPickerPopup(const PopupHandle& popup, const ViewHandle& anchor, std::shared_ptr<IdeRuntime> runtime,
+    AnchorPlacement placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End});
 
 /// Shows the anchored searchable, height-capped scrollable Git branch picker popover.
-void ShowGitBranchPickerPopup(const PopupHandle& popup,
-                              const ViewHandle& anchor,
-                              std::shared_ptr<IdeRuntime> runtime,
-                              std::vector<GitBranchInfo> branches,
-                              AnchorPlacement placement,
-                              PickerFooterAction footer_action,
-                              std::function<void(const std::string&)> on_switched = {});
+void ShowGitBranchPickerPopup(const PopupHandle& popup, const ViewHandle& anchor, std::shared_ptr<IdeRuntime> runtime,
+    std::vector<GitBranchInfo> branches, AnchorPlacement placement, PickerFooterAction footer_action,
+    std::function<void(const std::string&)> on_switched = {});
 
 } // namespace huxerui::ide::ui

@@ -45,9 +45,7 @@ struct RuntimeInternal;
 
 class IdeRuntime;
 
-// ---------------------------------------------------------------------------
 // Runtime Host Capabilities
-// ---------------------------------------------------------------------------
 
 /// @brief Runtime capability matrix probed for the active host platform and build configuration.
 ///
@@ -87,9 +85,7 @@ struct IdeHostCapabilities {
 /// @return Immutable `IdeHostCapabilities` snapshot for UI adaptation and service initialization.
 IdeHostCapabilities DetectHostCapabilities();
 
-// ---------------------------------------------------------------------------
 // IdeRuntime & Application Installation
-// ---------------------------------------------------------------------------
 
 /// @brief Module registration hook invoked once during `IdeRuntime::Initialize()`.
 ///
@@ -213,7 +209,7 @@ public:
   IdeRuntime& operator=(const IdeRuntime&) = delete;
   ~IdeRuntime();
 
-  // -- Configuration & Service Accessors -----------------------------------
+  // Configuration & Service Accessors
 
   /// @brief Returns the effective `IdeOptions` used to configure this runtime.
   /// @return Immutable reference to `IdeOptions`.
@@ -299,7 +295,7 @@ public:
   /// @return Non-null shared pointer to `IdePluginManager`.
   std::shared_ptr<IdePluginManager> Plugins() const noexcept;
 
-  // -- Extensible Custom Icon Registry -------------------------------------
+  // Extensible Custom Icon Registry
 
   /// @brief Registers or overrides a custom vector icon factory for a logical `icon_id`.
   ///
@@ -320,7 +316,7 @@ public:
   /// @return Resolved `VectorAsset`, or `std::nullopt` when unknown.
   std::optional<VectorAsset> ResolveIcon(std::string_view icon_id, float size_dp = 15.0F) const;
 
-  // -- High-Level Workspace, Document & Editor Actions ---------------------
+  // High-Level Workspace, Document & Editor Actions
 
   /// @brief Opens a folder as an L1 workspace in one authoritative coordinated flow.
   ///
@@ -331,10 +327,8 @@ public:
   /// @param folder Resolved `VirtualFile` directory handle.
   /// @param remember_key Optional persistent `FileReference` key for restoring scoped grants across restarts.
   /// @return Lazy `Task` resolving to the updated `WorkspaceSnapshot`, or an `IoError`.
-  Task<IoResult<WorkspaceSnapshot>> OpenWorkspaceFolderAsync(
-      std::shared_ptr<VirtualFile> folder,
-      std::optional<std::string> remember_key = std::nullopt
-  );
+  Task<IoResult<WorkspaceSnapshot>> OpenWorkspaceFolderAsync(std::shared_ptr<VirtualFile> folder,
+      std::optional<std::string> remember_key = std::nullopt);
 
   /// @brief Convenience wrapper resolving a native local directory path and opening it via `OpenWorkspaceFolderAsync()`.
   /// @param directory_path Local filesystem directory path.
@@ -386,7 +380,7 @@ public:
   /// @return `true` if an active editor handled Redo, `false` otherwise.
   bool RedoActiveEditor();
 
-  // -- Activation & Session Persistence ------------------------------------
+  // Activation & Session Persistence
 
   /// @brief Processes a HuxerUI cold-start or single-instance runtime `ApplicationActivation`.
   ///
@@ -411,7 +405,7 @@ public:
   /// @return Lazy `Task` completing once tabs, cursors, and layout have been restored.
   Task<void> RestoreSessionAsync();
 
-  // -- Lifecycle Setup -----------------------------------------------------
+  // Lifecycle Setup
 
   /// @brief Initializes persistence, core commands, built-in panels/views, event listeners, and user modules.
   ///

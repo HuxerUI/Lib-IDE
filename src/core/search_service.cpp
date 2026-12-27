@@ -58,7 +58,7 @@ bool LooksBinary(std::string_view text) noexcept {
 }
 
 std::optional<std::int32_t> ScoreFuzzySubsequence(std::string_view query, std::string_view target,
-                                                  std::size_t filename_start) {
+    std::size_t filename_start) {
   if (query.empty()) {
     return 0;
   }
@@ -184,7 +184,7 @@ bool MatchesAnyGlob(const std::vector<std::string>& globs, const IndexedFileEntr
 }
 
 bool PassesPathFilters(const IndexedFileEntry& entry, const std::vector<std::string>& includes,
-                       const std::vector<std::string>& excludes) {
+    const std::vector<std::string>& excludes) {
   if (!includes.empty() && !MatchesAnyGlob(includes, entry)) {
     return false;
   }
@@ -195,10 +195,6 @@ bool PassesPathFilters(const IndexedFileEntry& entry, const std::vector<std::str
 }
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-// PathIndex
-// ---------------------------------------------------------------------------
 
 struct PathIndex::Impl final {
   mutable std::mutex mutex;
@@ -282,11 +278,8 @@ std::vector<PathMatch> PathIndex::Search(std::string_view query, std::size_t lim
   return matches;
 }
 
-Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(
-    std::shared_ptr<VirtualFile> root,
-    std::vector<std::string> ignored_directories,
-    std::size_t max_files
-) {
+Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(std::shared_ptr<VirtualFile> root,
+    std::vector<std::string> ignored_directories, std::size_t max_files) {
   if (!root) {
     co_return IoResult<std::size_t>::Failure({IoErrorCode::NotFound, "Workspace root is null"});
   }
@@ -352,10 +345,6 @@ Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(
   co_return IoResult<std::size_t>::Success(total);
 }
 
-// ---------------------------------------------------------------------------
-// TextSearchService
-// ---------------------------------------------------------------------------
-
 struct TextSearchService::Impl final {
   std::shared_ptr<VfsRegistry> vfs;
 };
@@ -367,9 +356,7 @@ TextSearchService::TextSearchService(std::shared_ptr<VfsRegistry> vfs) : impl_(s
 TextSearchService::~TextSearchService() = default;
 
 Task<IoResult<std::vector<TextSearchFileResult>>> TextSearchService::SearchFilesAsync(
-    std::vector<IndexedFileEntry> files,
-    TextSearchQuery query
-) const {
+    std::vector<IndexedFileEntry> files, TextSearchQuery query) const {
   if (query.pattern.empty()) {
     co_return IoResult<std::vector<TextSearchFileResult>>::Success({});
   }
@@ -384,8 +371,7 @@ Task<IoResult<std::vector<TextSearchFileResult>>> TextSearchService::SearchFiles
       compiled_regex.emplace(query.pattern, flags);
     } catch (const std::regex_error& err) {
       co_return IoResult<std::vector<TextSearchFileResult>>::Failure(
-          {IoErrorCode::InvalidEncoding, std::string("Invalid search regex: ") + err.what()}
-      );
+          {IoErrorCode::InvalidEncoding, std::string("Invalid search regex: ") + err.what()});
     }
   }
 
@@ -517,11 +503,8 @@ Task<IoResult<std::vector<TextSearchFileResult>>> TextSearchService::SearchFiles
   co_return IoResult<std::vector<TextSearchFileResult>>::Success(std::move(results));
 }
 
-Task<IoResult<TextReplaceSummary>> TextSearchService::ReplaceInFilesAsync(
-    std::vector<IndexedFileEntry> files,
-    TextSearchQuery query,
-    std::string replacement
-) const {
+Task<IoResult<TextReplaceSummary>> TextSearchService::ReplaceInFilesAsync(std::vector<IndexedFileEntry> files,
+    TextSearchQuery query, std::string replacement) const {
   if (query.pattern.empty()) {
     co_return IoResult<TextReplaceSummary>::Success({});
   }
@@ -536,8 +519,7 @@ Task<IoResult<TextReplaceSummary>> TextSearchService::ReplaceInFilesAsync(
       compiled_regex.emplace(query.pattern, flags);
     } catch (const std::regex_error& err) {
       co_return IoResult<TextReplaceSummary>::Failure(
-          {IoErrorCode::InvalidEncoding, std::string("Invalid search regex: ") + err.what()}
-      );
+          {IoErrorCode::InvalidEncoding, std::string("Invalid search regex: ") + err.what()});
     }
   }
 

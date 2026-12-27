@@ -85,9 +85,7 @@ inline std::string GetIdeFormat(const IdeRuntime* runtime, StringVariant value, 
   return std::string(fallback_en);
 }
 
-// ---------------------------------------------------------------------------
 // Composable Built-in Registry Translators (Live Locale Switching)
-// ---------------------------------------------------------------------------
 
 inline std::string UseIdeMenuTitle(std::string_view menu_id, std::string_view fallback) {
   namespace s = ::huxerui_ide::strings;
@@ -198,9 +196,8 @@ inline std::string UseIdeCommandTitle(std::string_view cmd_id, std::string_view 
   return std::string(fallback);
 }
 
-inline std::string UseIdeMenuItemLabel(std::string_view item_id,
-                                       std::string_view command_id,
-                                       std::string_view fallback) {
+inline std::string UseIdeMenuItemLabel(std::string_view item_id, std::string_view command_id,
+    std::string_view fallback) {
   namespace s = ::huxerui_ide::strings;
   if (item_id == "ide.edit.undo") return UseIdeString(s::cmd_undo, fallback);
   if (item_id == "ide.edit.redo") return UseIdeString(s::cmd_redo, fallback);
@@ -324,9 +321,8 @@ inline std::string UseIdeSettingDescription(std::string_view id, std::string_vie
   return std::string(fallback);
 }
 
-inline std::string UseIdeSettingEnumLabel(std::string_view setting_id,
-                                          std::string_view value,
-                                          std::string_view fallback) {
+inline std::string UseIdeSettingEnumLabel(std::string_view setting_id, std::string_view value,
+    std::string_view fallback) {
   namespace s = ::huxerui_ide::strings;
   if (setting_id == "appearance.language") {
     if (value == "auto") return UseIdeString(s::setting_appearance_language_auto, fallback);

@@ -139,7 +139,7 @@ public:
   SettingsRegistry& operator=(const SettingsRegistry&) = delete;
   ~SettingsRegistry();
 
-  // -- Schema Registration (Core & Plugin Extensibility) -------------------
+  // Schema Registration (Core & Plugin Extensibility)
 
   /// @brief Registers or replaces a setting schema descriptor.
   /// @param descriptor Complete schema definition (`id` must be non-empty).
@@ -174,7 +174,7 @@ public:
   /// @return Matching descriptors in stable display order.
   std::vector<SettingDescriptor> Search(std::string_view query, bool modified_only = false) const;
 
-  // -- Typed Value Read / Write / Reset ------------------------------------
+  // Typed Value Read / Write / Reset
 
   /// @brief Returns the active value of `id` (override if set, otherwise `descriptor.default_value`).
   /// @param id Canonical setting identifier.
@@ -219,7 +219,7 @@ public:
   /// @return Count of modified settings.
   std::size_t ModifiedCount() const;
 
-  // -- Persistence & Change Subscriptions ----------------------------------
+  // Persistence & Change Subscriptions
 
   /// @brief Binds an `IdeStateStore` and optional `TaskScope` so setting writes persist asynchronously.
   /// @param store Shared state store (may be `nullptr` to detach).

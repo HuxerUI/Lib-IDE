@@ -320,14 +320,8 @@ inline StringsHelper ResolvePanelStrings(const std::optional<Resources>& plugin_
 }
 
 /// 22-28dp borderless square icon button matching Nib's `IdeIconToggle`.
-inline View IconBtn(std::optional<VectorAsset> icon,
-                    std::string tooltip,
-                    bool enabled,
-                    std::function<void()> on_click,
-                    bool danger = false,
-                    float box_size = 24.0F,
-                    float glyph_size = 13.5F,
-                    bool framed = false) {
+inline View IconBtn(std::optional<VectorAsset> icon, std::string tooltip, bool enabled, std::function<void()> on_click,
+    bool danger = false, float box_size = 24.0F, float glyph_size = 13.5F, bool framed = false) {
   return Scope([icon = std::move(icon), tooltip = std::move(tooltip), enabled, on_click = std::move(on_click), danger,
                 box_size, glyph_size, framed] {
     const auto hovered = UseState(false);
@@ -379,11 +373,8 @@ inline View IconBtn(std::optional<VectorAsset> icon,
 enum class ActionTone { Subtle, Accent, Danger, Bordered, BorderedDanger };
 
 /// Quiet inline text action (shrink-wrapped; never stretches).
-inline View InlineAction(std::string label,
-                         ActionTone tone,
-                         bool enabled,
-                         std::function<void()> on_click,
-                         float height = 22.0F) {
+inline View InlineAction(std::string label, ActionTone tone, bool enabled, std::function<void()> on_click,
+    float height = 22.0F) {
   return Scope([label = std::move(label), tone, enabled, on_click = std::move(on_click), height] {
     const auto hovered = UseState(false);
     const ThemeSpec& theme = UseTheme();
@@ -547,17 +538,9 @@ inline View MirrorOption(std::string label, bool selected, bool enabled, std::fu
 }
 
 /// Flat hover-interactive toolchain row (mirrors Nib Extensions / Git rows).
-inline View ToolchainRow(ToolchainItem tc,
-                         bool is_default,
-                         bool is_system,
-                         bool busy,
-                         std::string default_label,
-                         std::string set_default_label,
-                         std::string remove_tip,
-                         std::optional<VectorAsset> check_icon,
-                         std::optional<VectorAsset> trash_icon,
-                         std::function<void()> on_set_default,
-                         std::function<void()> on_remove) {
+inline View ToolchainRow(ToolchainItem tc, bool is_default, bool is_system, bool busy, std::string default_label,
+    std::string set_default_label, std::string remove_tip, std::optional<VectorAsset> check_icon,
+    std::optional<VectorAsset> trash_icon, std::function<void()> on_set_default, std::function<void()> on_remove) {
   return Scope([tc = std::move(tc), is_default, is_system, busy, default_label = std::move(default_label),
                 set_default_label = std::move(set_default_label), remove_tip = std::move(remove_tip),
                 check_icon = std::move(check_icon), trash_icon = std::move(trash_icon),
@@ -628,11 +611,8 @@ inline View ToolchainRow(ToolchainItem tc,
 }
 
 /// Flat hover-interactive dependency row.
-inline View DependencyRow(ProjectDepEntry dep,
-                          bool busy,
-                          std::string remove_tip,
-                          std::optional<VectorAsset> trash_icon,
-                          std::function<void()> on_remove) {
+inline View DependencyRow(ProjectDepEntry dep, bool busy, std::string remove_tip, std::optional<VectorAsset> trash_icon,
+    std::function<void()> on_remove) {
   return Scope([dep = std::move(dep), busy, remove_tip = std::move(remove_tip), trash_icon = std::move(trash_icon),
                 on_remove = std::move(on_remove)] {
     const auto hovered = UseState(false);
@@ -676,13 +656,8 @@ inline View DependencyRow(ProjectDepEntry dep,
 }
 
 /// Flat hover-interactive registry search result row.
-inline View SearchResultRow(SearchPackageItem item,
-                            bool has_project,
-                            bool busy,
-                            std::string add_dep_label,
-                            std::string add_dev_label,
-                            std::function<void()> on_add_dep,
-                            std::function<void()> on_add_dev) {
+inline View SearchResultRow(SearchPackageItem item, bool has_project, bool busy, std::string add_dep_label,
+    std::string add_dev_label, std::function<void()> on_add_dep, std::function<void()> on_add_dev) {
   return Scope([item = std::move(item), has_project, busy, add_dep_label = std::move(add_dep_label),
                 add_dev_label = std::move(add_dev_label), on_add_dep = std::move(on_add_dep),
                 on_add_dev = std::move(on_add_dev)] {
@@ -740,12 +715,9 @@ inline View SectionLabel(const PanelPalette& pal, std::string title) {
       .LineLimit(1);
 }
 
-inline Task<huxerui::IoResult<huxerui::process::ProcessOutput>> RunMcppAsync(
-    std::string executable,
-    std::vector<std::string> args,
-    std::optional<std::string> cwd,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{15000}
-) {
+inline Task<huxerui::IoResult<huxerui::process::ProcessOutput>> RunMcppAsync(std::string executable,
+    std::vector<std::string> args, std::optional<std::string> cwd,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{15000}) {
   huxerui::process::ProcessOptions opts;
   opts.executable = executable.empty() ? std::string("mcpp") : std::move(executable);
   opts.arguments = std::move(args);
@@ -961,12 +933,9 @@ public:
 
       Lifecycle([trigger_refresh] { trigger_refresh(); });
 
-      auto run_mutation = [tasks, mcpp_exe, bridge, busy, trigger_refresh](
-                              std::vector<std::string> args,
-                              std::optional<std::string> cwd,
-                              std::string label,
-                              bool sync_ide_project,
-                              std::chrono::milliseconds timeout = std::chrono::milliseconds{60000}) {
+      auto run_mutation = [tasks, mcpp_exe, bridge, busy, trigger_refresh](std::vector<std::string> args,
+          std::optional<std::string> cwd, std::string label, bool sync_ide_project,
+          std::chrono::milliseconds timeout = std::chrono::milliseconds{60000}) {
         busy = true;
         (void)tasks.Launch([mcpp_exe, args = std::move(args), cwd = std::move(cwd), label = std::move(label),
                             sync_ide_project, timeout, bridge, busy, trigger_refresh]() mutable -> Task<void> {
@@ -1084,7 +1053,7 @@ public:
             }.With(Padding(EdgeInsets::Symmetric(4.0F, 6.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch))
         );
       } else if (tab == 0) {
-        // ---- Tab 0: Toolchains (flat list + single-line install bar) ----
+        // Tab 0: Toolchains (flat list + single-line install bar)
         if (snap.toolchains.empty()) {
           body_items.push_back(
               Text(tr.Get(res::tc_empty, "No toolchains detected"))
@@ -1168,7 +1137,7 @@ public:
             }.With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch))
         );
       } else if (tab == 1) {
-        // ---- Tab 1: Packages (flat project bar + dependencies + registry search) ----
+        // Tab 1: Packages (flat project bar + dependencies + registry search)
         if (!snap.active_project) {
           body_items.push_back(
               Text(tr.Get(res::pkg_no_project, "Open a folder with mcpp.toml to manage dependencies."))
@@ -1307,7 +1276,7 @@ public:
         }
         body_items.push_back(Column(std::move(search_section)).With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Stretch)));
       } else {
-        // ---- Tab 2: Config, Cache & Environment (flat inspector rows) ----
+        // Tab 2: Config, Cache & Environment (flat inspector rows)
         body_items.push_back(
             Column {
               Row {

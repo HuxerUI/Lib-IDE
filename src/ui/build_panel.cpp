@@ -26,12 +26,8 @@ struct BuildFollowTracker final {
 };
 
 [[huxerui::composable]]
-View BuildAutoScrollObserver(ScrollController scroll_ctrl,
-                             State<bool> auto_follow,
-                             std::shared_ptr<BuildFollowTracker> tracker,
-                             std::uint64_t exec_id,
-                             std::uint64_t log_rev,
-                             std::size_t line_count) {
+View BuildAutoScrollObserver(ScrollController scroll_ctrl, State<bool> auto_follow,
+    std::shared_ptr<BuildFollowTracker> tracker, std::uint64_t exec_id, std::uint64_t log_rev, std::size_t line_count) {
   const ScrollMetrics m = scroll_ctrl.Metrics();
   const bool follow_on = static_cast<bool>(auto_follow);
 
@@ -276,7 +272,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
       break;
     case ProjectExecutionStatus::Failed:
       status_label = UseIdeFormat(StringVariant::Format(s::build_status_failed_fmt, snap.execution.exit_code),
-                                  "Failed (exit " + std::to_string(snap.execution.exit_code) + ")");
+          "Failed (exit " + std::to_string(snap.execution.exit_code) + ")");
       status_color = pal.git_deleted;
       status_icon = err_icon;
       break;

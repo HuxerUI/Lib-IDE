@@ -28,15 +28,14 @@ std::string WideToUtf8(std::wstring_view input) {
   if (input.empty()) {
     return {};
   }
-  const int needed = ::WideCharToMultiByte(
-      CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr
-  );
+  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0,
+      nullptr, nullptr);
   if (needed <= 0) {
     return {};
   }
   std::string output(static_cast<std::size_t>(needed), '\0');
   ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), output.data(), needed, nullptr,
-                        nullptr);
+      nullptr);
   return output;
 }
 
@@ -196,10 +195,9 @@ IoResult<FileWatcher> FileWatcher::Start(WatchOptions options, WatchCallback on_
       detail::NormalizeSlashes((ec || canonical.empty()) ? options.root_directory : canonical.string());
 
   const std::wstring wide_root = Utf8ToWide(canonical_root);
-  HANDLE dir = ::CreateFileW(
-      wide_root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr
-  );
+  HANDLE dir = ::CreateFileW(wide_root.c_str(), FILE_LIST_DIRECTORY,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
   if (dir == INVALID_HANDLE_VALUE) {
     return IoResult<FileWatcher>::Failure({IoErrorCode::Io, "CreateFileW failed for watch directory"});
   }

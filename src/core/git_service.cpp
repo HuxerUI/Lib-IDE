@@ -173,8 +173,7 @@ struct IdeGitService::Impl final {
 
     Task<IoResult<std::vector<std::shared_ptr<VirtualFile>>>> ListChildrenAsync() const override {
       co_return IoResult<std::vector<std::shared_ptr<VirtualFile>>>::Failure(
-          {IoErrorCode::NotDirectory, "git:// file has no children"}
-      );
+          {IoErrorCode::NotDirectory, "git:// file has no children"});
     }
 
     Task<IoResult<AsyncInputStream>> OpenReadAsync() const override {
@@ -194,7 +193,7 @@ struct IdeGitService::Impl final {
             }
             const std::size_t take = std::min(max_bytes, bytes->size() - *offset);
             Bytes chunk(bytes->begin() + static_cast<std::ptrdiff_t>(*offset),
-                        bytes->begin() + static_cast<std::ptrdiff_t>(*offset + take));
+                bytes->begin() + static_cast<std::ptrdiff_t>(*offset + take));
             *offset += take;
             co_return IoResult<Bytes>::Success(std::move(chunk));
           }
@@ -278,13 +277,11 @@ struct IdeGitService::Impl final {
       constexpr std::string_view kHeadPrefix = "git://head/";
       if (!uri.starts_with(kHeadPrefix) || uri.size() <= kHeadPrefix.size()) {
         co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-            {IoErrorCode::NotFound, "Unsupported git:// URI format; expected git://head/<relative-path>"}
-        );
+            {IoErrorCode::NotFound, "Unsupported git:// URI format; expected git://head/<relative-path>"});
       }
       std::string rel = uri.substr(kHeadPrefix.size());
       co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-          std::make_shared<HeadVirtualFile>(owner_, std::move(rel))
-      );
+          std::make_shared<HeadVirtualFile>(owner_, std::move(rel)));
     }
 
     Task<IoResult<bool>> ExistsAsync(std::string uri) const override {
@@ -342,8 +339,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::AttachWorkspaceAsync(std::sh
   (void)root;
   impl_->PublishSummary({});
   co_return IoResult<GitRepositorySummary>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   if (!root) {
     {
@@ -411,8 +407,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::InitRepositoryAsync(File dir
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)directory;
   co_return IoResult<GitRepositorySummary>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   const Impl::BusyGuard busy_guard(impl_);
   auto created = co_await impl_->service.InitAsync(directory, false);
@@ -430,8 +425,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::InitRepositoryAsync(File dir
 Task<IoResult<GitRepositorySummary>> IdeGitService::RefreshStatusAsync() {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   co_return IoResult<GitRepositorySummary>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -655,9 +649,7 @@ Task<IoResult<std::string>> IdeGitService::CommitAsync(std::string message, bool
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)message;
   (void)amend;
-  co_return IoResult<std::string>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+  co_return IoResult<std::string>::Failure({IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   if (message.empty()) {
     co_return IoResult<std::string>::Failure({IoErrorCode::Io, "Commit message must not be empty"});
@@ -711,8 +703,7 @@ Task<IoResult<std::string>> IdeGitService::CommitAsync(std::string message, bool
 Task<IoResult<std::vector<GitBranchInfo>>> IdeGitService::ListBranchesAsync() const {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   co_return IoResult<std::vector<GitBranchInfo>>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -749,8 +740,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::SwitchBranchAsync(std::strin
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)branch_name;
   co_return IoResult<GitRepositorySummary>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -779,8 +769,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::CreateBranchAsync(std::strin
   (void)branch_name;
   (void)checkout;
   co_return IoResult<GitRepositorySummary>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -814,8 +803,7 @@ Task<IoResult<std::vector<GitCommitEntry>>> IdeGitService::RecentCommitsAsync(st
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)limit;
   co_return IoResult<std::vector<GitCommitEntry>>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -856,8 +844,7 @@ Task<IoResult<std::vector<GitCommitFileDelta>>> IdeGitService::CommitFilesAsync(
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)commit_id;
   co_return IoResult<std::vector<GitCommitFileDelta>>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -897,16 +884,12 @@ Task<IoResult<std::vector<GitCommitFileDelta>>> IdeGitService::CommitFilesAsync(
 #endif
 }
 
-Task<IoResult<std::string>> IdeGitService::ReadCommitFileTextAsync(
-    std::string revision,
-    std::string repo_relative_path
-) const {
+Task<IoResult<std::string>> IdeGitService::ReadCommitFileTextAsync(std::string revision,
+    std::string repo_relative_path) const {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)revision;
   (void)repo_relative_path;
-  co_return IoResult<std::string>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+  co_return IoResult<std::string>::Failure({IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {
@@ -961,9 +944,7 @@ Task<IoResult<std::string>> IdeGitService::ReadCommitFileTextAsync(
 Task<IoResult<std::string>> IdeGitService::ReadHeadFileTextAsync(std::string repo_relative_path) const {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)repo_relative_path;
-  co_return IoResult<std::string>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+  co_return IoResult<std::string>::Failure({IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   auto vf = std::make_shared<Impl::HeadVirtualFile>(impl_, std::move(repo_relative_path));
   auto res = co_await vf->ReadTextAsync();
@@ -977,8 +958,7 @@ Task<IoResult<std::string>> IdeGitService::ReadHeadFileTextAsync(std::string rep
 Task<IoResult<std::vector<GitStashEntry>>> IdeGitService::ListStashesAsync() const {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   co_return IoResult<std::vector<GitStashEntry>>::Failure(
-      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"}
-  );
+      {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   std::optional<git::Repository> repo;
   {

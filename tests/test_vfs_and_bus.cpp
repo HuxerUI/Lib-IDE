@@ -177,8 +177,7 @@ int main() {
                   TextSearchService search(vfs);
                   auto found = co_await search.SearchFilesAsync(
                       {{.uri = created_vf->GetUri(), .relative_path = "sample.cpp", .file_name = "sample.cpp"}},
-                      TextSearchQuery{.pattern = "value", .whole_word = true}
-                  );
+                      TextSearchQuery{.pattern = "value", .whole_word = true});
                   EXPECT(found.Succeeded() && found->size() == 1 && found->front().matches.size() == 1);
                 }
 

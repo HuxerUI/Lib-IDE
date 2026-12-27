@@ -139,11 +139,9 @@ public:
   /// @param timeout Maximum wall-clock duration before killing the process tree (`<= 0` disables timeout).
   /// @param max_output_bytes Per-stream capture cap in bytes (default `16 MiB`).
   /// @return Lazy `Task` resolving to `ProcessOutput`, or `IoErrorCode::Timeout` / `IoError`.
-  static Task<IoResult<ProcessOutput>> RunToCompletionAsync(
-      ProcessOptions options,
+  static Task<IoResult<ProcessOutput>> RunToCompletionAsync(ProcessOptions options,
       std::chrono::milliseconds timeout = std::chrono::milliseconds{0},
-      std::size_t max_output_bytes = 16 * 1024 * 1024
-  );
+      std::size_t max_output_bytes = 16 * 1024 * 1024);
 
   /// @brief Returns the OS process identifier of the child process.
   /// @return Non-zero OS PID, or `0` on a moved-from handle.

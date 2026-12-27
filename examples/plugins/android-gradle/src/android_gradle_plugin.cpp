@@ -164,11 +164,8 @@ public:
     co_return result;
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri,
+      std::optional<std::string> requested_variant_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto root_opt = FileUriToLocalPath(directory_uri);
     if (!root_opt) {
       co_return sdk::ProjectSnapshot{};
@@ -360,10 +357,8 @@ public:
     co_return snap;
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string directory_uri,
-      std::shared_ptr<sdk::ProjectEventSink> sink
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string directory_uri,
+      std::shared_ptr<sdk::ProjectEventSink> sink) override {
     const auto root_opt = FileUriToLocalPath(directory_uri);
     const std::filesystem::path gradle_root = [&]() {
       if (root_opt) {
@@ -420,12 +415,8 @@ public:
     });
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     (void)device_id;
     const auto gradle_root = ResolveGradleRoot(directory_uri);
     if (!gradle_root) {
@@ -454,12 +445,8 @@ public:
     co_return co_await RunStreamingWithDiagnosticsAsync(std::move(spec), *gradle_root, std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto gradle_root = ResolveGradleRoot(directory_uri);
     if (!gradle_root) {
       if (output) co_await output->OnOutputAsync("error: Android Gradle project root not found.\n", true);
@@ -499,9 +486,9 @@ public:
     const auto apk_opt = FindBuiltApk(mod_info.directory, variant);
     if (!apk_opt) {
       if (output) {
-        co_await output->OnOutputAsync("error: Built APK not found under " +
-                                           (mod_info.directory / "build" / "outputs" / "apk").string() + "\n",
-                                       true);
+        co_await output->OnOutputAsync(
+            "error: Built APK not found under " + (mod_info.directory / "build" / "outputs" / "apk").string() + "\n",
+            true);
       }
       co_return 1;
     }
@@ -511,7 +498,7 @@ public:
     if (!adb_opt) {
       if (output) {
         co_await output->OnOutputAsync("error: adb executable not found. Configure Android SDK Path in Settings.\n",
-                                       true);
+            true);
       }
       co_return 1;
     }
@@ -583,11 +570,8 @@ public:
     co_return ParseAdbDevicesOutput(res.stdout_text);
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     co_return std::nullopt;
   }
 
@@ -606,11 +590,8 @@ private:
     return std::nullopt;
   }
 
-  huxerui::Task<std::int32_t> RunStreamingWithDiagnosticsAsync(
-      ProcessSpec spec,
-      const std::filesystem::path& gradle_root,
-      std::shared_ptr<sdk::OutputSink> output
-  ) {
+  huxerui::Task<std::int32_t> RunStreamingWithDiagnosticsAsync(ProcessSpec spec,
+      const std::filesystem::path& gradle_root, std::shared_ptr<sdk::OutputSink> output) {
     const auto inv_stop = co_await pk::GetInvocationStopToken();
 
     if (output) {
@@ -787,6 +768,5 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, android_gradle::AndroidGradleProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems
-    )
+        huxerui::ide::sdk::ProjectSystems)
 )

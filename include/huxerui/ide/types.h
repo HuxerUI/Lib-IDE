@@ -24,9 +24,7 @@
 
 namespace huxerui::ide::sdk {
 
-// ---------------------------------------------------------------------------
 // Core Coordinates, Edits, and Progress
-// ---------------------------------------------------------------------------
 
 /// @brief Zero-based logical line and UTF-16 code-unit column coordinate.
 ///
@@ -110,9 +108,7 @@ struct ProgressUpdate {
   bool operator==(const ProgressUpdate&) const = default;
 };
 
-// ---------------------------------------------------------------------------
 // Language Intelligence DTOs
-// ---------------------------------------------------------------------------
 
 /// @brief Severity classification for compiler, linter, and language-service diagnostics.
 enum class DiagnosticSeverity : std::uint8_t {
@@ -581,9 +577,7 @@ struct FormattingOptions {
   bool operator==(const FormattingOptions&) const = default;
 };
 
-// ---------------------------------------------------------------------------
 // Project System & Debug Adapter DTOs
-// ---------------------------------------------------------------------------
 
 /// @brief Result returned when probing whether a directory is owned by a `ProjectSystem`.
 struct ProjectProbeResult {
@@ -737,9 +731,7 @@ struct ProjectSnapshot {
   bool operator==(const ProjectSnapshot&) const = default;
 };
 
-// ---------------------------------------------------------------------------
 // Workbench UI Descriptors
-// ---------------------------------------------------------------------------
 
 /// @brief Docking edge or floating region hosting `ToolPanelProvider` contributions.
 enum class PanelZone : std::uint8_t {

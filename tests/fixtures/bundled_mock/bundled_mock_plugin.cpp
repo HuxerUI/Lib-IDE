@@ -60,11 +60,8 @@ public:
     };
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return sdk::ProjectSnapshot{
         .system_id = "mock-bundled",
         .root_uri = std::move(directory_uri),
@@ -75,31 +72,21 @@ public:
     };
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string,
-      std::shared_ptr<sdk::ProjectEventSink>
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string,
+      std::shared_ptr<sdk::ProjectEventSink>) override {
     co_return sdk::Subscription<>{};
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string,
-      std::string task_id,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string, std::string task_id, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     if (output) {
       co_await output->OnOutputAsync("mock task ok: " + task_id + "\n", false);
     }
     co_return 0;
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
@@ -107,11 +94,8 @@ public:
     co_return std::vector<sdk::TargetDevice>{};
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     co_return std::nullopt;
   }
 
@@ -123,9 +107,7 @@ class MockBundledLspServerProvider final : public sdk::LspServerProvider {
 public:
   explicit MockBundledLspServerProvider(const pk::PluginContext&) {}
 
-  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
-      sdk::LanguageWorkspaceEnv
-  ) override {
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(sdk::LanguageWorkspaceEnv) override {
     co_return sdk::LspLaunchSpec{
         .executable = {},
         .arguments = {"--stdio"},

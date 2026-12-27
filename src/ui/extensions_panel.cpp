@@ -58,10 +58,8 @@ std::string FormatExtensionContributionBadge(const IdePluginExtensionSummary& ex
   return label;
 }
 
-std::string RuntimeStateLabel(const IdeRuntime* runtime,
-                              bool enabled,
-                              IdePluginRuntimeState state,
-                              const std::optional<std::uint32_t>& pid) {
+std::string RuntimeStateLabel(const IdeRuntime* runtime, bool enabled, IdePluginRuntimeState state,
+    const std::optional<std::uint32_t>& pid) {
   namespace s = ::huxerui_ide::strings;
   if (!enabled) {
     return GetIdeString(runtime, s::common_disabled, "Disabled");
@@ -83,10 +81,7 @@ std::string RuntimeStateLabel(const IdeRuntime* runtime,
   return GetIdeString(runtime, s::ext_state_inactive, "Inactive");
 }
 
-Color RuntimeStateColor(bool enabled,
-                        IdePluginRuntimeState state,
-                        const ThemeSpec& theme,
-                        const IdePalette& pal) {
+Color RuntimeStateColor(bool enabled, IdePluginRuntimeState state, const ThemeSpec& theme, const IdePalette& pal) {
   if (!enabled) {
     return WithAlpha(theme.colors.on_surface_variant, 0.45F);
   }
@@ -130,17 +125,9 @@ enum class ExtButtonTone {
   Danger,
 };
 
-View BuildPluginIconTile(const std::optional<ImageVariant>& custom_icon,
-                         std::string_view icon_id,
-                         float tile_size,
-                         float icon_size,
-                         float corner_radius,
-                         bool enabled,
-                         IdePluginRuntimeState state,
-                         bool show_status_dot,
-                         Color dot_ring_color,
-                         const ThemeSpec& theme,
-                         const IdePalette& pal) {
+View BuildPluginIconTile(const std::optional<ImageVariant>& custom_icon, std::string_view icon_id, float tile_size,
+    float icon_size, float corner_radius, bool enabled, IdePluginRuntimeState state, bool show_status_dot,
+    Color dot_ring_color, const ThemeSpec& theme, const IdePalette& pal) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const bool faulted = enabled && (state == IdePluginRuntimeState::Faulted);
 
@@ -251,12 +238,8 @@ View ExtensionTagBadge(std::string label, const ThemeSpec& theme, const IdePalet
 }
 
 [[huxerui::composable]]
-View ExtActionButton(std::string label,
-                     std::string icon_id,
-                     ExtButtonTone tone,
-                     bool enabled,
-                     std::string tooltip,
-                     std::function<void()> on_click) {
+View ExtActionButton(std::string label, std::string icon_id, ExtButtonTone tone, bool enabled, std::string tooltip,
+    std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -328,10 +311,8 @@ View ExtActionButton(std::string label,
       });
 }
 
-void PromptUninstallPlugin(const DialogHandle& dialog,
-                           const std::shared_ptr<IdeRuntime>& runtime,
-                           const TaskScope& tasks,
-                           const IdePluginRecord& plugin) {
+void PromptUninstallPlugin(const DialogHandle& dialog, const std::shared_ptr<IdeRuntime>& runtime,
+    const TaskScope& tasks, const IdePluginRecord& plugin) {
   namespace s = ::huxerui_ide::strings;
   const std::string plugin_id = plugin.id;
   const std::string display_name = plugin.display_name;
@@ -356,12 +337,8 @@ void PromptUninstallPlugin(const DialogHandle& dialog,
   );
 }
 
-std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>& runtime,
-                                              const TaskScope& tasks,
-                                              const DialogHandle& dialog,
-                                              const std::shared_ptr<Clipboard>& clipboard,
-                                              const IdePluginRecord& plugin,
-                                              bool busy) {
+std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>& runtime, const TaskScope& tasks,
+    const DialogHandle& dialog, const std::shared_ptr<Clipboard>& clipboard, const IdePluginRecord& plugin, bool busy) {
   namespace s = ::huxerui_ide::strings;
   const std::string plugin_id = plugin.id;
   const std::string display_name = plugin.display_name;
@@ -438,11 +415,8 @@ std::vector<MenuEntry> BuildPluginContextMenu(const std::shared_ptr<IdeRuntime>&
 }
 
 [[huxerui::composable]]
-View ModeOptionRow(std::string title,
-                   std::string subtitle,
-                   bool selected,
-                   bool enabled,
-                   std::function<void()> on_select) {
+View ModeOptionRow(std::string title, std::string subtitle, bool selected, bool enabled,
+    std::function<void()> on_select) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -508,9 +482,8 @@ View ModeOptionRow(std::string title,
 }
 
 [[huxerui::composable]]
-View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
-                             IdePluginInspection inspection,
-                             DialogContext dialog_ctx) {
+View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime, IdePluginInspection inspection,
+    DialogContext dialog_ctx) {
   const PluginManagerSnapshot snap = runtime->Plugins()->ObservableSnapshot();
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -749,10 +722,7 @@ View PluginApprovalModalView(std::shared_ptr<IdeRuntime> runtime,
 }
 
 [[huxerui::composable]]
-View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime,
-                      IdePluginRecord plugin,
-                      bool selected,
-                      bool busy) {
+View ExtensionListRow(std::shared_ptr<IdeRuntime> runtime, IdePluginRecord plugin, bool selected, bool busy) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -964,8 +934,7 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   };
 
   auto show_install_menu = [runtime, menu, inspect_from_picker, actions_ready, can_pick_file, can_pick_dir](
-                               const ViewHandle& anchor,
-                               AnchorAlignment alignment) {
+      const ViewHandle& anchor, AnchorAlignment alignment) {
     namespace s = ::huxerui_ide::strings;
     std::vector<MenuEntry> entries;
     entries.push_back(MakeIdeMenuItem(

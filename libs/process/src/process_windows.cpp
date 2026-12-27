@@ -16,9 +16,7 @@ std::wstring Utf8ToWide(std::string_view input) {
   if (input.empty()) {
     return {};
   }
-  const int needed = ::MultiByteToWideChar(
-      CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0
-  );
+  const int needed = ::MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
   if (needed <= 0) {
     return {};
   }
@@ -31,15 +29,14 @@ std::string WideToUtf8(std::wstring_view input) {
   if (input.empty()) {
     return {};
   }
-  const int needed = ::WideCharToMultiByte(
-      CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr
-  );
+  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0,
+      nullptr, nullptr);
   if (needed <= 0) {
     return {};
   }
   std::string output(static_cast<std::size_t>(needed), '\0');
   ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), output.data(), needed, nullptr,
-                        nullptr);
+      nullptr);
   return output;
 }
 
@@ -272,8 +269,8 @@ IoResult<Process> Process::Spawn(const ProcessOptions& options) {
   }
   if (options.stdin_mode == StdioMode::Null || options.stdout_mode == StdioMode::Null ||
       options.stderr_mode == StdioMode::Null) {
-    nul_handle = ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    nul_handle = ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (nul_handle == INVALID_HANDLE_VALUE) {
       nul_handle = nullptr;
       const DWORD err = ::GetLastError();
@@ -316,10 +313,8 @@ IoResult<Process> Process::Spawn(const ProcessOptions& options) {
     attr_buffer.resize(attr_size);
     si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buffer.data());
     if (::InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size) &&
-        ::UpdateProcThreadAttribute(
-            si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed_handles.data(),
-            allowed_handles.size() * sizeof(HANDLE), nullptr, nullptr
-        )) {
+        ::UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed_handles.data(),
+            allowed_handles.size() * sizeof(HANDLE), nullptr, nullptr)) {
       attr_initialized = true;
     }
   }
@@ -374,9 +369,8 @@ IoResult<Process> Process::Spawn(const ProcessOptions& options) {
   }
 
   PROCESS_INFORMATION pi{};
-  const BOOL ok = ::CreateProcessW(
-      nullptr, cmdline.data(), nullptr, nullptr, TRUE, flags, env_ptr, cwd_ptr, &si.StartupInfo, &pi
-  );
+  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, flags, env_ptr, cwd_ptr,
+      &si.StartupInfo, &pi);
   const DWORD create_err = ok ? ERROR_SUCCESS : ::GetLastError();
 
   if (attr_initialized) {

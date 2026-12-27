@@ -41,12 +41,8 @@ inline void ApplySystemBars(huxerui::ThemeDefinition& def, huxerui::Color bar_bg
 }
 
 /// Applies crisp, theme-matched control styles onto Huxer-based themes (Tokyo Night, Classic, Catppuccin).
-inline huxerui::ThemeDefinition FinalizeHuxerIdeTheme(
-    huxerui::ThemeSpec spec,
-    huxerui::ide::IdeWorkbenchStyle wb,
-    bool dark,
-    float item_radius
-) {
+inline huxerui::ThemeDefinition FinalizeHuxerIdeTheme(huxerui::ThemeSpec spec, huxerui::ide::IdeWorkbenchStyle wb,
+    bool dark, float item_radius) {
   using namespace huxerui;
   const auto& pal = *wb.palette;
   const auto& c = spec.colors;
@@ -165,10 +161,8 @@ inline huxerui::ThemeDefinition FinalizeHuxerIdeTheme(
   return def;
 }
 
-// ===========================================================================
 // 0. Nib Signature Family (Nib Light / Nib Dark) — Flagship Fresh & Airy Default
-//    Sunlit porcelain & glacier sky-cyan aesthetic matching the HuxerUI / Nib brand.
-// ===========================================================================
+// Sunlit porcelain & glacier sky-cyan aesthetic matching the HuxerUI / Nib brand.
 
 inline huxerui::ThemeDefinition BuildNibLight() {
   using namespace huxerui;
@@ -317,10 +311,8 @@ inline huxerui::ThemeDefinition BuildNibDark() {
   return FinalizeHuxerIdeTheme(std::move(spec), std::move(wb), true, 6.0F);
 }
 
-// ===========================================================================
 // 1. Material Theme Family (Material Lighter / Material Ocean / Palenight)
-//    Genuine Material 3 widgets & chrome powered by iconic IDE Material palettes.
-// ===========================================================================
+// Genuine Material 3 widgets & chrome powered by iconic IDE Material palettes.
 
 inline huxerui::ThemeDefinition BuildMaterialLighter() {
   using namespace huxerui;
@@ -480,9 +472,7 @@ inline huxerui::ThemeDefinition BuildMaterialPalenight() {
   return def;
 }
 
-// ===========================================================================
 // 2. Tokyo Night Family (Tokyo Day / Tokyo Night) — Floating Islands (10dp)
-// ===========================================================================
 
 inline huxerui::ThemeDefinition BuildTokyoDay() {
   using namespace huxerui;
@@ -622,9 +612,7 @@ inline huxerui::ThemeDefinition BuildTokyoNight() {
   return FinalizeHuxerIdeTheme(std::move(spec), std::move(wb), true, 6.0F);
 }
 
-// ===========================================================================
 // 3. Classic High-Density Family (GitHub Light / One Dark Pro) — 0dp Flush
-// ===========================================================================
 
 inline huxerui::ThemeDefinition BuildGitHubLight() {
   using namespace huxerui;
@@ -779,9 +767,7 @@ inline huxerui::ThemeDefinition BuildOneDarkPro() {
   return FinalizeHuxerIdeTheme(std::move(spec), std::move(wb), true, 4.0F);
 }
 
-// ===========================================================================
 // 4. Catppuccin Family (Latte / Mocha) — Soft Islands (8dp)
-// ===========================================================================
 
 inline huxerui::ThemeDefinition BuildCatppuccinLatte() {
   using namespace huxerui;

@@ -26,11 +26,8 @@ struct HighlightedToken {
 
 /// Synchronously tokenizes a bounded UTF-8 code snippet (for Markdown code fences and LSP hover
 /// signatures) into strictly monotonic, non-overlapping UTF-16 token spans using the cached grammar.
-std::vector<HighlightedToken> HighlightCodeSnippetUtf16(
-    const std::string& syntax_json,
-    std::string_view code,
-    std::size_t max_bytes = 32768
-);
+std::vector<HighlightedToken> HighlightCodeSnippetUtf16(const std::string& syntax_json, std::string_view code,
+    std::size_t max_bytes = 32768);
 
 struct IdeSweetLineOptions {
   std::uint32_t max_line_bytes = 16384;
@@ -50,10 +47,8 @@ public:
 
   std::set<codeeditor::DecorationType> GetCapabilities() const override;
 
-  Task<void> ProvideDecorations(
-      codeeditor::DecorationContext context,
-      codeeditor::DecorationReceiver receiver
-  ) override;
+  Task<void> ProvideDecorations(codeeditor::DecorationContext context,
+      codeeditor::DecorationReceiver receiver) override;
 
 private:
   struct Analysis;

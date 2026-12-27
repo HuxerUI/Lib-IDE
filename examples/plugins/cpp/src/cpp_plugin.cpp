@@ -146,10 +146,8 @@ std::optional<std::string> FindExecutableOnPath(std::string_view executable) {
   return std::nullopt;
 }
 
-huxerui::Task<std::int32_t> EmitCommandAndRunAsync(
-    huxerui::process::ProcessOptions opts,
-    std::shared_ptr<sdk::OutputSink> output
-) {
+huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOptions opts,
+    std::shared_ptr<sdk::OutputSink> output) {
   using namespace huxerui::process;
   const auto inv_stop = co_await pk::GetInvocationStopToken();
 
@@ -333,9 +331,7 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(
 
 } // namespace
 
-// ---------------------------------------------------------------------------
 // CMake ProjectSystem (CMake File API v1 codemodel-v2 + CTest + compile_commands.json)
-// ---------------------------------------------------------------------------
 
 class CMakeProjectSystem final : public sdk::ProjectSystem {
 public:
@@ -364,11 +360,8 @@ public:
     };
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri,
+      std::optional<std::string> requested_variant_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return sdk::ProjectSnapshot{};
@@ -421,19 +414,13 @@ public:
     co_return BuildSnapshotFromDisk(root, norm_uri, build_dir, variant, build_dir_exists || is_explicit_sync);
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string,
-      std::shared_ptr<sdk::ProjectEventSink>
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string,
+      std::shared_ptr<sdk::ProjectEventSink>) override {
     co_return sdk::Subscription<>{};
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -483,12 +470,8 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -547,11 +530,8 @@ public:
     };
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
+      std::string run_config_id, std::optional<std::string>) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return std::nullopt;
@@ -743,13 +723,8 @@ private:
     return targets;
   }
 
-  sdk::ProjectSnapshot BuildSnapshotFromDisk(
-      const std::filesystem::path& root,
-      const std::string& norm_uri,
-      const std::filesystem::path& build_dir,
-      const std::string& variant,
-      bool has_build_dir
-  ) {
+  sdk::ProjectSnapshot BuildSnapshotFromDisk(const std::filesystem::path& root, const std::string& norm_uri,
+      const std::filesystem::path& build_dir, const std::string& variant, bool has_build_dir) {
     const auto cm_text = ReadLocalFileText(root / "CMakeLists.txt");
     std::string proj_name = cm_text ? ParseCmakeProjectName(*cm_text) : std::string{};
     if (proj_name.empty()) {
@@ -878,9 +853,7 @@ private:
   std::map<std::string, TargetArtifactInfo, std::less<>> target_artifacts_;
 };
 
-// ---------------------------------------------------------------------------
 // Makefile ProjectSystem (`GNUmakefile` / `Makefile` / `makefile`)
-// ---------------------------------------------------------------------------
 
 class MakefileProjectSystem final : public sdk::ProjectSystem {
 public:
@@ -904,11 +877,8 @@ public:
     };
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return sdk::ProjectSnapshot{};
@@ -993,19 +963,13 @@ public:
     co_return snap;
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string,
-      std::shared_ptr<sdk::ProjectEventSink>
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string,
+      std::shared_ptr<sdk::ProjectEventSink>) override {
     co_return sdk::Subscription<>{};
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -1022,14 +986,10 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
-    co_return co_await RunTaskAsync(
-        std::move(directory_uri), std::move(run_config_id), std::move(device_id), std::move(output));
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+    co_return co_await RunTaskAsync(std::move(directory_uri), std::move(run_config_id), std::move(device_id),
+        std::move(output));
   }
 
   huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
@@ -1047,11 +1007,8 @@ public:
     };
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     co_return std::nullopt;
   }
 
@@ -1102,9 +1059,7 @@ private:
   std::string custom_make_path_;
 };
 
-// ---------------------------------------------------------------------------
 // C/C++ Stdio LSP Server Providers (`clice`, `clangd`)
-// ---------------------------------------------------------------------------
 
 std::string BuildClangdInitOptionsJson(const sdk::LanguageWorkspaceEnv& env) {
   std::vector<std::string> flags;
@@ -1157,9 +1112,7 @@ class CliceLspServerProvider final : public sdk::LspServerProvider {
 public:
   explicit CliceLspServerProvider(const pk::PluginContext&) {}
 
-  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
-      sdk::LanguageWorkspaceEnv
-  ) override {
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(sdk::LanguageWorkspaceEnv) override {
     co_return sdk::LspLaunchSpec{
         .executable = {},
         .arguments = {"--mode=pipe"},
@@ -1174,9 +1127,7 @@ class ClangdLspServerProvider final : public sdk::LspServerProvider {
 public:
   explicit ClangdLspServerProvider(const pk::PluginContext&) {}
 
-  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
-      sdk::LanguageWorkspaceEnv env
-  ) override {
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(sdk::LanguageWorkspaceEnv env) override {
     std::vector<std::string> args = {
         "--background-index",
         "--pch-storage=memory",
@@ -1196,20 +1147,15 @@ public:
   }
 };
 
-// ---------------------------------------------------------------------------
 // LLDB (lldb-dap) DebugProvider
-// ---------------------------------------------------------------------------
 
 class LldbDapDebugProvider final : public sdk::DebugProvider {
 public:
   explicit LldbDapDebugProvider(const pk::PluginContext& context)
       : custom_lldb_dap_path_(ReadSettingString(context.Settings(), "lldb_dap_path")) {}
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(
-      std::string adapter_id,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(std::string adapter_id, std::string,
+      std::optional<std::string>) override {
     if (!adapter_id.empty() && adapter_id != "lldb-dap" && adapter_id != "lldb") {
       co_return std::nullopt;
     }
@@ -1220,8 +1166,8 @@ public:
       huxerui::process::ProcessOptions xc;
       xc.executable = "xcrun";
       xc.arguments = {"-f", "lldb-dap"};
-      const auto res = co_await huxerui::process::Process::RunToCompletionAsync(
-          std::move(xc), std::chrono::milliseconds{4000});
+      const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(xc),
+          std::chrono::milliseconds{4000});
       if (res.Succeeded() && res->exit.exit_code == 0) {
         std::string found = res->stdout_text;
         while (!found.empty() && std::isspace(static_cast<unsigned char>(found.back()))) {
@@ -1296,18 +1242,13 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_cpp::CMakeProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems
-    ),
+        huxerui::ide::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_cpp::MakefileProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems
-    ),
+        huxerui::ide::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::CliceLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders
-    ),
+        huxerui::ide::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::ClangdLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders
-    ),
+        huxerui::ide::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::DebugProvider, nib_cpp::LldbDapDebugProvider>(
-        huxerui::ide::sdk::DebugProviders
-    )
+        huxerui::ide::sdk::DebugProviders)
 )

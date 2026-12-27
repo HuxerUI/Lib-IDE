@@ -96,7 +96,7 @@ View SecondaryAction(View action, const ThemeSpec& theme) {
 }
 
 std::vector<View> PromptActions(const InstallerHandle& installer, const InstallerPrompt& prompt,
-                                const ThemeSpec& theme) {
+    const ThemeSpec& theme) {
   std::vector<View> actions;
   for (const InstallerPromptChoice choice : prompt.choices) {
     StringVariant label = installer_strings::continue_action;

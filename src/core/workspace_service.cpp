@@ -131,10 +131,8 @@ void WorkspaceService::ResetToSingleFileMode() {
   impl_->snapshot.Set(WorkspaceSnapshot{});
 }
 
-Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(
-    std::shared_ptr<VirtualFile> folder,
-    std::optional<std::string> remember_key
-) {
+Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(std::shared_ptr<VirtualFile> folder,
+    std::optional<std::string> remember_key) {
   if (!folder) {
     co_return IoResult<WorkspaceSnapshot>::Failure({IoErrorCode::NotFound, "Workspace folder VirtualFile is null"});
   }
@@ -211,8 +209,7 @@ void WorkspaceService::SetProjects(std::vector<ProjectSnapshot> projects) {
 }
 
 WorkspaceService::WatchSubscription WorkspaceService::SubscribeFileChanges(
-    std::function<void(std::vector<WorkspaceFileChange>)> listener
-) {
+    std::function<void(std::vector<WorkspaceFileChange>)> listener) {
   if (!listener) {
     return {};
   }

@@ -84,10 +84,7 @@ BuildLogSeverity ClassifySeverityFromTag(std::string_view tail_lower, bool defau
 ///   `/abs/path/file.cpp:42:10: error: ...`
 ///   `C:\proj\file.cpp:42:10: warning: ...`
 ///   `src/file.cpp:42: error: ...`
-std::optional<BuildDiagnosticLink> TryParseColonDiagnostic(
-    std::string_view line,
-    std::string_view base_dir
-) {
+std::optional<BuildDiagnosticLink> TryParseColonDiagnostic(std::string_view line, std::string_view base_dir) {
   std::string_view trimmed = line;
   while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
     trimmed.remove_prefix(1);
@@ -155,10 +152,7 @@ std::optional<BuildDiagnosticLink> TryParseColonDiagnostic(
 /// Parses MSVC diagnostics:
 ///   `C:\proj\main.cpp(42,10): error C2065: ...`
 ///   `src\main.cpp(42): warning C4100: ...`
-std::optional<BuildDiagnosticLink> TryParseMsvcDiagnostic(
-    std::string_view line,
-    std::string_view base_dir
-) {
+std::optional<BuildDiagnosticLink> TryParseMsvcDiagnostic(std::string_view line, std::string_view base_dir) {
   std::string_view trimmed = line;
   while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
     trimmed.remove_prefix(1);
@@ -209,10 +203,7 @@ std::optional<BuildDiagnosticLink> TryParseMsvcDiagnostic(
 /// Parses CMake diagnostics:
 ///   `CMake Error at CMakeLists.txt:42 (add_executable):`
 ///   `CMake Warning at cmake/Foo.cmake:18 (message):`
-std::optional<BuildDiagnosticLink> TryParseCmakeDiagnostic(
-    std::string_view line,
-    std::string_view base_dir
-) {
+std::optional<BuildDiagnosticLink> TryParseCmakeDiagnostic(std::string_view line, std::string_view base_dir) {
   const bool is_err = line.find("CMake Error at ") != std::string_view::npos;
   const bool is_warn = !is_err && (line.find("CMake Warning at ") != std::string_view::npos);
   if (!is_err && !is_warn) {
@@ -291,11 +282,7 @@ std::string StripAnsiSequences(std::string_view input) {
   return out;
 }
 
-BuildLogLine ParseBuildLogLine(
-    std::string_view raw_line,
-    bool is_stderr,
-    std::string_view base_directory_path
-) {
+BuildLogLine ParseBuildLogLine(std::string_view raw_line, bool is_stderr, std::string_view base_directory_path) {
   std::string clean = StripAnsiSequences(raw_line);
   BuildLogLine result;
   result.text = clean;

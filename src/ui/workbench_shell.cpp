@@ -53,15 +53,14 @@ struct BreadcrumbSegment {
 };
 
 std::vector<BreadcrumbSegment> BuildBreadcrumbSegments(const std::shared_ptr<IdeRuntime>& runtime,
-                                                       const std::shared_ptr<DocumentModel>& doc) {
+    const std::shared_ptr<DocumentModel>& doc) {
   std::vector<BreadcrumbSegment> out;
   if (!doc) {
     return out;
   }
   const WorkspaceSnapshot ws = runtime->Workspace()->Snapshot();
   if (!ws.active_folder_uri.empty() && doc->uri.starts_with(ws.active_folder_uri)) {
-    std::string_view rel(doc->uri.data() + ws.active_folder_uri.size(),
-                         doc->uri.size() - ws.active_folder_uri.size());
+    std::string_view rel(doc->uri.data() + ws.active_folder_uri.size(), doc->uri.size() - ws.active_folder_uri.size());
     while (!rel.empty() && rel.front() == '/') {
       rel.remove_prefix(1);
     }
@@ -135,14 +134,9 @@ View ShortcutKeycap(std::string text) {
 }
 
 [[huxerui::composable]]
-View StatusActionItem(std::string label,
-                      std::optional<VectorAsset> icon,
-                      Color foreground,
-                      std::string tooltip,
-                      std::function<void()> on_click,
-                      bool monospace = false,
-                      std::optional<ViewHandle> anchor = std::nullopt,
-                      std::optional<View> leading_override = std::nullopt) {
+View StatusActionItem(std::string label, std::optional<VectorAsset> icon, Color foreground, std::string tooltip,
+    std::function<void()> on_click, bool monospace = false, std::optional<ViewHandle> anchor = std::nullopt,
+    std::optional<View> leading_override = std::nullopt) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
@@ -188,9 +182,7 @@ View StatusActionItem(std::string label,
       });
 }
 
-// ---------------------------------------------------------------------------
 // Interactive 24dp Status Bar (Workspace, Branch Switcher, Cursor, Indent, Wrap, EOL)
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
 View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSnapshot> ws_state) {
@@ -264,9 +256,8 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
 }
 
 [[huxerui::composable]]
-View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime,
-                          State<std::string> branch_state,
-                          State<bool> busy_state) {
+View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime, State<std::string> branch_state,
+    State<bool> busy_state) {
   const std::string branch = branch_state;
   const bool busy = busy_state;
   if (branch.empty() && !busy) {
@@ -345,10 +336,8 @@ View StatusCursorIndicator(std::shared_ptr<IdeRuntime> runtime, State<TextPositi
   namespace s = ::huxerui_ide::strings;
   const TextPosition pos = cursor_state;
   const ThemeSpec& theme = UseTheme();
-  const std::string label = ui::UseIdeFormat(
-      StringVariant::Format(s::status_ln_col_fmt, pos.line + 1, pos.column + 1),
-      "Ln " + std::to_string(pos.line + 1) + ", Col " + std::to_string(pos.column + 1)
-  );
+  const std::string label = ui::UseIdeFormat(StringVariant::Format(s::status_ln_col_fmt, pos.line + 1, pos.column + 1),
+      "Ln " + std::to_string(pos.line + 1) + ", Col " + std::to_string(pos.column + 1));
   return StatusActionItem(
       label,
       std::nullopt,
@@ -800,16 +789,11 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
   return bar;
 }
 
-// ---------------------------------------------------------------------------
 // Modern Studio Welcome Surface with Quick-Action Cards & Recent Workspace Card
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
-View WelcomeQuickCard(std::string title,
-                      std::string subtitle,
-                      std::string icon_id,
-                      std::string shortcut,
-                      std::function<void()> on_click) {
+View WelcomeQuickCard(std::string title, std::string subtitle, std::string icon_id, std::string shortcut,
+    std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -1149,9 +1133,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   );
 }
 
-// ---------------------------------------------------------------------------
 // Floating Rounded Pill Tab Strip (36dp) with Full Context Menu & Pin Support
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
 View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, bool is_active) {
@@ -1617,16 +1599,11 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
-// ---------------------------------------------------------------------------
 // Interactive Breadcrumb Bar (Click Folder -> Sibling Files Menu)
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
-View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime,
-                             std::string active_uri,
-                             BreadcrumbSegment seg,
-                             std::optional<VectorAsset> file_icon,
-                             Color file_tint) {
+View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime, std::string active_uri, BreadcrumbSegment seg,
+    std::optional<VectorAsset> file_icon, Color file_tint) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
@@ -1998,9 +1975,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
   return region;
 }
 
-// ---------------------------------------------------------------------------
 // Keyboard-Driven Spotlight Overlays: Quick Open, Command Palette, Go to Line
-// ---------------------------------------------------------------------------
 
 ThemeDefinition BuildChromelessOverlayFieldTheme(const ThemeSpec& theme, TextFieldStyle field) {
   field.variant = TextFieldVariant::Outlined;
@@ -2025,14 +2000,8 @@ ThemeDefinition BuildChromelessOverlayFieldTheme(const ThemeSpec& theme, TextFie
 }
 
 [[huxerui::composable]]
-View PaletteRowItem(std::string primary,
-                    std::string secondary,
-                    std::optional<VectorAsset> icon,
-                    Color icon_tint,
-                    std::string shortcut,
-                    bool selected,
-                    std::function<void()> on_click,
-                    std::function<void()> on_hover) {
+View PaletteRowItem(std::string primary, std::string secondary, std::optional<VectorAsset> icon, Color icon_tint,
+    std::string shortcut, bool selected, std::function<void()> on_click, std::function<void()> on_hover) {
   const auto hovered = UseState(false);
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -2500,9 +2469,7 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
       });
 }
 
-// ---------------------------------------------------------------------------
 // Integrated Native Desktop Title Bar (36dp WindowTitleBar + Command Center)
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
 View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
@@ -3010,9 +2977,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   return bar;
 }
 
-// ---------------------------------------------------------------------------
 // Adaptive Shells: Expanded / Medium / Compact (driven by ambient IdeWorkbenchStyle)
-// ---------------------------------------------------------------------------
 
 [[huxerui::composable]]
 View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {

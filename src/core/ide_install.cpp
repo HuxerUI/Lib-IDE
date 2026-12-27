@@ -127,11 +127,8 @@ ce::Document CreateEditorDocumentSync(const std::shared_ptr<DocumentModel>& doc)
   return ce::Document(doc->text);
 }
 
-std::shared_ptr<ce::DecorationProvider> CreateSyntaxProvider(
-    const IdeRuntime& runtime,
-    const std::string& language_id,
-    bool is_large_file
-) {
+std::shared_ptr<ce::DecorationProvider> CreateSyntaxProvider(const IdeRuntime& runtime, const std::string& language_id,
+    bool is_large_file) {
 #if defined(HUXERUI_IDE_HAS_SWEETLINE)
   if (language_id.empty()) {
     return nullptr;
@@ -210,9 +207,7 @@ struct IdeRuntime::Impl final {
   bool initialized = false;
 };
 
-// ---------------------------------------------------------------------------
 // Internal UI Bridge (detail::RuntimeInternal)
-// ---------------------------------------------------------------------------
 
 namespace detail {
 
@@ -293,10 +288,8 @@ std::optional<TaskScope> RuntimeInternal::AppTaskScope(const IdeRuntime& runtime
 }
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(
-    IdeRuntime& runtime,
-    const std::shared_ptr<DocumentModel>& doc
-) {
+std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(IdeRuntime& runtime,
+    const std::shared_ptr<DocumentModel>& doc) {
   if (!doc) {
     return nullptr;
   }
@@ -327,11 +320,8 @@ std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(
   return it->second;
 }
 
-void RuntimeInternal::FinishLargeFileLoad(
-    IdeRuntime& runtime,
-    std::string_view uri,
-    huxerui::codeeditor::Document loaded_doc
-) {
+void RuntimeInternal::FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri,
+    huxerui::codeeditor::Document loaded_doc) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   if (const auto it = runtime.impl_->editor_cache.find(canonical); it != runtime.impl_->editor_cache.end()) {
@@ -347,10 +337,6 @@ std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> RuntimeInternal::Shared
 #endif
 
 } // namespace detail
-
-// ---------------------------------------------------------------------------
-// IdeRuntime
-// ---------------------------------------------------------------------------
 
 IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
   impl_->options = std::move(options);
@@ -490,12 +476,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
             co_return false;
           },
   });
-  impl_->plugins->Initialize(
-      std::move(plugin_dir),
-      impl_->options.plugin_worker_executable_override,
-      impl_->options.bundled_plugins_directory_override,
-      impl_->options.bundled_plugin_execution_mode
-  );
+  impl_->plugins->Initialize(std::move(plugin_dir), impl_->options.plugin_worker_executable_override,
+      impl_->options.bundled_plugins_directory_override, impl_->options.bundled_plugin_execution_mode);
 
   impl_->commands->SetContext("isWeb", impl_->capabilities.is_web);
   impl_->commands->SetContext("isMobile", impl_->capabilities.is_mobile);
@@ -1144,8 +1126,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
                 } else if (res.Value() == 0) {
                   self->Workbench()->SetStatusMessage(task_name + " succeeded", false);
                 } else {
-                  self->Workbench()->SetStatusMessage(
-                      task_name + " failed (exit " + std::to_string(res.Value()) + ")", true);
+                  self->Workbench()->SetStatusMessage(task_name + " failed (exit " + std::to_string(res.Value()) + ")",
+                      true);
                 }
               });
             }
@@ -1281,8 +1263,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           });
         }
         if (!dirty_names.empty() && impl->workbench) {
-          impl->workbench->SetStatusMessage(
-              dirty_names.front() + " changed on disk (unsaved edits preserved)", false);
+          impl->workbench->SetStatusMessage(dirty_names.front() + " changed on disk (unsaved edits preserved)", false);
         }
       }
   );
@@ -1442,9 +1423,8 @@ void IdeRuntime::RegisterCoreCommands() {
             } else {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_save_failed_fmt,
-                                                         res.Error().message),
-                                   "Save failed: " + res.Error().message),
+                      StringVariant::Format(::huxerui_ide::strings::msg_save_failed_fmt, res.Error().message),
+                      "Save failed: " + res.Error().message),
                   true);
             }
           });
@@ -1724,7 +1704,7 @@ void IdeRuntime::RegisterCoreCommands() {
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_no_closed_tab,
-                                   "No recently closed tab to reopen"),
+                      "No recently closed tab to reopen"),
                   false);
             }
           });
@@ -1760,8 +1740,8 @@ void IdeRuntime::RegisterCoreCommands() {
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
               ui::GetIdeFormat(self.get(),
-                               StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
-                               "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
+                  StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
+                  "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
               false);
         }
       }
@@ -1781,8 +1761,8 @@ void IdeRuntime::RegisterCoreCommands() {
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
               ui::GetIdeFormat(self.get(),
-                               StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
-                               "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
+                  StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
+                  "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
               false);
         }
       }
@@ -1840,7 +1820,7 @@ void IdeRuntime::RegisterCoreCommands() {
       }
   );
 
-  // -- Project System Commands (Sync / Build / Run / Stop / Devices) -------
+  // Project System Commands (Sync / Build / Run / Stop / Devices)
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.sync",
@@ -1861,9 +1841,8 @@ void IdeRuntime::RegisterCoreCommands() {
             } else if (!snap.projects.empty()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_synced_projects_fmt,
-                                                         snap.projects.size()),
-                                   "Synced " + std::to_string(snap.projects.size()) + " project(s)"),
+                      StringVariant::Format(::huxerui_ide::strings::msg_synced_projects_fmt, snap.projects.size()),
+                      "Synced " + std::to_string(snap.projects.size()) + " project(s)"),
                   false);
             }
           });
@@ -1891,9 +1870,8 @@ void IdeRuntime::RegisterCoreCommands() {
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_build_failed_fmt,
-                                                         res.Error().message),
-                                   "Build failed: " + res.Error().message),
+                      StringVariant::Format(::huxerui_ide::strings::msg_build_failed_fmt, res.Error().message),
+                      "Build failed: " + res.Error().message),
                   true);
             } else if (res.Value() == 0) {
               self->Workbench()->SetStatusMessage(
@@ -1901,8 +1879,8 @@ void IdeRuntime::RegisterCoreCommands() {
             } else {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_build_exit_fmt, res.Value()),
-                                   "Build failed (exit " + std::to_string(res.Value()) + ")"),
+                      StringVariant::Format(::huxerui_ide::strings::msg_build_exit_fmt, res.Value()),
+                      "Build failed (exit " + std::to_string(res.Value()) + ")"),
                   true);
             }
           });
@@ -1929,9 +1907,8 @@ void IdeRuntime::RegisterCoreCommands() {
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_clean_failed_fmt,
-                                                         res.Error().message),
-                                   "Clean failed: " + res.Error().message),
+                      StringVariant::Format(::huxerui_ide::strings::msg_clean_failed_fmt, res.Error().message),
+                      "Clean failed: " + res.Error().message),
                   true);
             } else if (res.Value() == 0) {
               self->Workbench()->SetStatusMessage(
@@ -1939,8 +1916,8 @@ void IdeRuntime::RegisterCoreCommands() {
             } else {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_clean_exit_fmt, res.Value()),
-                                   "Clean failed (exit " + std::to_string(res.Value()) + ")"),
+                      StringVariant::Format(::huxerui_ide::strings::msg_clean_exit_fmt, res.Value()),
+                      "Clean failed (exit " + std::to_string(res.Value()) + ")"),
                   true);
             }
           });
@@ -1968,9 +1945,8 @@ void IdeRuntime::RegisterCoreCommands() {
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_run_failed_fmt,
-                                                         res.Error().message),
-                                   "Run failed: " + res.Error().message),
+                      StringVariant::Format(::huxerui_ide::strings::msg_run_failed_fmt, res.Error().message),
+                      "Run failed: " + res.Error().message),
                   true);
             } else if (res.Value() == 0) {
               self->Workbench()->SetStatusMessage(
@@ -1979,8 +1955,8 @@ void IdeRuntime::RegisterCoreCommands() {
             } else {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_run_exit_fmt, res.Value()),
-                                   "Run exited with code " + std::to_string(res.Value())),
+                      StringVariant::Format(::huxerui_ide::strings::msg_run_exit_fmt, res.Value()),
+                      "Run exited with code " + std::to_string(res.Value())),
                   true);
             }
           });
@@ -2019,15 +1995,15 @@ void IdeRuntime::RegisterCoreCommands() {
             auto devs = co_await self->Projects()->RefreshDevicesAsync();
             self->Workbench()->SetStatusMessage(
                 ui::GetIdeFormat(self.get(),
-                                 StringVariant::Format(::huxerui_ide::strings::msg_devices_detected_fmt, devs.size()),
-                                 "Detected " + std::to_string(devs.size()) + " target device(s)"),
+                    StringVariant::Format(::huxerui_ide::strings::msg_devices_detected_fmt, devs.size()),
+                    "Detected " + std::to_string(devs.size()) + " target device(s)"),
                 false);
           });
         }
       }
   );
 
-  // -- Language Intelligence Commands (Problems / Outline / Navigation / Refactor) --
+  // Language Intelligence Commands (Problems / Outline / Navigation / Refactor)
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.panel.problems",
@@ -2218,7 +2194,7 @@ void IdeRuntime::RegisterCoreCommands() {
       }
   );
 
-  // -- Debug Commands (DAP Session, Stepping & Breakpoints) --
+  // Debug Commands (DAP Session, Stepping & Breakpoints)
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.start",
@@ -2253,9 +2229,8 @@ void IdeRuntime::RegisterCoreCommands() {
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   ui::GetIdeFormat(self.get(),
-                                   StringVariant::Format(::huxerui_ide::strings::msg_debug_failed_fmt,
-                                                         res.Error().message),
-                                   "Debug failed: " + res.Error().message),
+                      StringVariant::Format(::huxerui_ide::strings::msg_debug_failed_fmt, res.Error().message),
+                      "Debug failed: " + res.Error().message),
                   true);
             } else {
               self->Workbench()->SetStatusMessage(
@@ -2432,7 +2407,7 @@ void IdeRuntime::RegisterCoreCommands() {
           self->Debug()->ClearAllBreakpoints();
           self->Workbench()->SetStatusMessage(
               ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_breakpoints_cleared,
-                               "All breakpoints removed"),
+                  "All breakpoints removed"),
               false);
         }
       }
@@ -2481,10 +2456,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("view", {.label = "Toggle Light / Dark Theme", .command_id = "ide.view.toggleTheme", .group = "6_theme", .order = 10});
 }
 
-Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(
-    std::shared_ptr<VirtualFile> folder,
-    std::optional<std::string> remember_key
-) {
+Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shared_ptr<VirtualFile> folder,
+    std::optional<std::string> remember_key) {
   auto opened = co_await impl_->workspace->OpenFolderAsync(folder, remember_key);
   if (!opened.Succeeded()) {
     co_return opened;
@@ -2757,7 +2730,7 @@ Task<void> IdeRuntime::RestoreSessionAsync() {
     auto opened = co_await impl_->documents->OpenUriAsync(tab.uri);
     if (opened.Succeeded()) {
       impl_->documents->UpdateCursor(opened.Value()->uri, TextPosition{tab.cursor_line, tab.cursor_column},
-                                     tab.scroll_y);
+          tab.scroll_y);
       if (tab.pinned) {
         (void)impl_->documents->SetPinned(opened.Value()->uri, true);
       }

@@ -542,10 +542,6 @@ ThemeDefinition BuildStudioThemeDefinition(bool dark) {
   return definition;
 }
 
-// ---------------------------------------------------------------------------
-// IdeThemeRegistry
-// ---------------------------------------------------------------------------
-
 struct IdeThemeRegistry::Impl final {
   struct Entry {
     IdeThemeDescriptor descriptor;

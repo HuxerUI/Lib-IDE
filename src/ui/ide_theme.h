@@ -54,9 +54,8 @@ inline IdeWorkbenchPalette UseIdePalette() {
 }
 
 /// Resolves the effective syntax preset (`"geist"`, `"github"`, `"everforest"`) when `configured` is `"auto"`.
-inline std::string ResolveEffectiveSyntaxTheme(std::string_view configured,
-                                               const IdeWorkbenchStyle& wb_style,
-                                               const std::shared_ptr<IdeThemeRegistry>& themes) {
+inline std::string ResolveEffectiveSyntaxTheme(std::string_view configured, const IdeWorkbenchStyle& wb_style,
+    const std::shared_ptr<IdeThemeRegistry>& themes) {
   if (!configured.empty() && configured != "auto") {
     return std::string(configured);
   }
@@ -271,11 +270,9 @@ inline void RegisterSemanticDeprecatedStyles(codeeditor::EditorTheme& ed) {
 
 /// Builds a modern `EditorTheme` harmonized with the ambient `ThemeSpec`, `IdeWorkbenchPalette`,
 /// and optional theme-provided `IdeSyntaxPalette` (used automatically when `syntax_theme == "auto"`).
-inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
-                                                   const IdeWorkbenchPalette& pal,
-                                                   std::string_view syntax_theme = "geist",
-                                                   bool rainbow_brackets = false,
-                                                   const std::optional<IdeSyntaxPalette>& custom_syntax = std::nullopt) {
+inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme, const IdeWorkbenchPalette& pal,
+    std::string_view syntax_theme = "geist", bool rainbow_brackets = false,
+    const std::optional<IdeSyntaxPalette>& custom_syntax = std::nullopt) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   using ES = codeeditor::EditorStyle;
   using ETS = codeeditor::EditorTextStyle;
@@ -359,7 +356,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = s.keyword});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = s.string_literal});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = s.number});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = s.builtin});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = s.type_name});
@@ -374,7 +371,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(255, 123, 114)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(165, 214, 255)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = Color::Rgb(126, 134, 148), .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = Color::Rgb(126, 134, 148), .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(121, 192, 255)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(121, 192, 255)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(121, 192, 255)});
@@ -389,7 +386,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(247, 95, 143)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(88, 213, 163)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = Color::Rgb(104, 110, 126), .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = Color::Rgb(104, 110, 126), .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(242, 163, 101)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(242, 163, 101)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(82, 168, 255)});
@@ -415,7 +412,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
     const Color heading_fg = ed.text_styles.at(static_cast<std::uint32_t>(ES::Class)).foreground;
     for (std::uint32_t i = 0; i < 6; ++i) {
       ed.DefineTextStyle(codeeditor::markdown_heading_style_base + i,
-                         ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
+          ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
     }
   } else {
     if (is_everforest_light) {
@@ -470,7 +467,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = s.keyword});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = s.string_literal});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = s.comment, .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = s.number});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = s.builtin});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = s.type_name});
@@ -485,7 +482,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(207, 34, 46)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(10, 48, 105)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = Color::Rgb(110, 119, 129), .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = Color::Rgb(110, 119, 129), .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(5, 80, 174)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(5, 80, 174)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(5, 80, 174)});
@@ -501,7 +498,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(218, 98, 99)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(112, 148, 56)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = Color::Rgb(147, 159, 145), .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = Color::Rgb(147, 159, 145), .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(214, 114, 62)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(58, 148, 197)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(53, 167, 124)});
@@ -516,7 +513,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Keyword), ETS{.foreground = Color::Rgb(214, 31, 105)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::String), ETS{.foreground = Color::Rgb(14, 124, 91)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Comment),
-                         ETS{.foreground = Color::Rgb(142, 149, 162), .font_style = codeeditor::FONT_STYLE_ITALIC});
+          ETS{.foreground = Color::Rgb(142, 149, 162), .font_style = codeeditor::FONT_STYLE_ITALIC});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Number), ETS{.foreground = Color::Rgb(194, 87, 10)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Builtin), ETS{.foreground = Color::Rgb(0, 104, 214)});
       ed.DefineTextStyle(static_cast<std::uint32_t>(ES::Type), ETS{.foreground = Color::Rgb(0, 104, 214)});
@@ -542,7 +539,7 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme,
     const Color heading_fg = ed.text_styles.at(static_cast<std::uint32_t>(ES::Class)).foreground;
     for (std::uint32_t i = 0; i < 6; ++i) {
       ed.DefineTextStyle(codeeditor::markdown_heading_style_base + i,
-                         ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
+          ETS{.foreground = heading_fg, .font_style = codeeditor::FONT_STYLE_BOLD});
     }
   }
   RegisterSemanticDeprecatedStyles(ed);
@@ -606,7 +603,7 @@ inline terminal::TerminalStyle BuildIdeTerminalStyle(const ThemeSpec& theme, con
 
 /// Returns a refined semantic tint for a file icon based on filename/extension.
 inline Color ResolveFileIconTint(std::string_view filename, bool is_directory, const IdePalette& pal,
-                                 const ColorScheme& colors) noexcept {
+    const ColorScheme& colors) noexcept {
   if (is_directory) {
     return colors.on_surface_variant;
   }

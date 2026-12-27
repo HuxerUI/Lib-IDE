@@ -77,10 +77,8 @@ public:
   explicit MockLanguageProvider(std::string id, sdk::DiagnosticSeverity diag_sev, std::string diag_msg)
       : id_(std::move(id)), diag_sev_(diag_sev), diag_msg_(std::move(diag_msg)) {}
 
-  Task<sdk::Subscription<>> SubscribeEventsAsync(
-      sdk::LanguageWorkspaceEnv env,
-      std::shared_ptr<sdk::DiagnosticSink> sink
-  ) override {
+  Task<sdk::Subscription<>> SubscribeEventsAsync(sdk::LanguageWorkspaceEnv env,
+      std::shared_ptr<sdk::DiagnosticSink> sink) override {
     ++subscribe_count;
     last_env = std::move(env);
     sink_ = std::move(sink);
@@ -91,12 +89,8 @@ public:
 #endif
   }
 
-  Task<sdk::DocumentSyncResult> DidOpenAsync(
-      std::string uri,
-      std::string,
-      std::uint64_t version,
-      std::string
-  ) override {
+  Task<sdk::DocumentSyncResult> DidOpenAsync(std::string uri, std::string, std::uint64_t version,
+      std::string) override {
     ++did_open_count;
     last_opened_uri = uri;
     if (sink_) {
@@ -114,11 +108,8 @@ public:
     co_return sdk::DocumentSyncResult{.diagnostics_revision = version, .has_diagnostics_update = false};
   }
 
-  Task<sdk::DocumentSyncResult> DidChangeAsync(
-      std::string,
-      std::uint64_t version,
-      std::vector<sdk::DocumentChange>
-  ) override {
+  Task<sdk::DocumentSyncResult> DidChangeAsync(std::string, std::uint64_t version,
+      std::vector<sdk::DocumentChange>) override {
     ++did_change_count;
     co_return sdk::DocumentSyncResult{.diagnostics_revision = version, .has_diagnostics_update = false};
   }
@@ -137,11 +128,8 @@ public:
     co_return sdk::DiagnosticsReport{.uri = std::move(req.uri), .document_version = req.document_version};
   }
 
-  Task<std::vector<sdk::CompletionItem>> CompleteAsync(
-      std::string,
-      sdk::TextPosition,
-      std::optional<std::string>
-  ) override {
+  Task<std::vector<sdk::CompletionItem>> CompleteAsync(std::string, sdk::TextPosition,
+      std::optional<std::string>) override {
     co_return std::vector<sdk::CompletionItem>{
         sdk::CompletionItem{
             .label = "computeSum",
@@ -171,11 +159,7 @@ public:
     };
   }
 
-  Task<std::vector<sdk::FileTextEdits>> RenameAsync(
-      std::string uri,
-      sdk::TextPosition,
-      std::string new_name
-  ) override {
+  Task<std::vector<sdk::FileTextEdits>> RenameAsync(std::string uri, sdk::TextPosition, std::string new_name) override {
     co_return std::vector<sdk::FileTextEdits>{
         sdk::FileTextEdits{
             .uri = uri,
@@ -208,11 +192,8 @@ public:
     };
   }
 
-  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(
-      std::string uri,
-      sdk::TextRange,
-      std::vector<sdk::Diagnostic>
-  ) override {
+  Task<std::vector<sdk::CodeAction>> CodeActionsAsync(std::string uri, sdk::TextRange,
+      std::vector<sdk::Diagnostic>) override {
     co_return std::vector<sdk::CodeAction>{
         sdk::CodeAction{
             .title = "Fix missing semicolon",
@@ -235,10 +216,7 @@ public:
     };
   }
 
-  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(
-      std::string,
-      std::optional<sdk::TextRange>
-  ) override {
+  Task<std::vector<sdk::SemanticToken>> SemanticTokensAsync(std::string, std::optional<sdk::TextRange>) override {
     co_return std::vector<sdk::SemanticToken>{
         sdk::SemanticToken{
             .line = 0,
@@ -257,10 +235,7 @@ public:
     };
   }
 
-  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(
-      std::string,
-      sdk::TextPosition
-  ) override {
+  Task<std::vector<sdk::DocumentHighlight>> DocumentHighlightsAsync(std::string, sdk::TextPosition) override {
     co_return std::vector<sdk::DocumentHighlight>{
         sdk::DocumentHighlight{
             .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}},
@@ -273,11 +248,8 @@ public:
     };
   }
 
-  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(
-      std::string,
-      sdk::TextPosition,
-      std::optional<std::string>
-  ) override {
+  Task<std::optional<sdk::SignatureHelp>> SignatureHelpAsync(std::string, sdk::TextPosition,
+      std::optional<std::string>) override {
     co_return sdk::SignatureHelp{
         .signatures = {
             sdk::SignatureInfo{
@@ -302,11 +274,8 @@ public:
     };
   }
 
-  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(
-      std::string,
-      std::optional<sdk::TextRange>,
-      sdk::FormattingOptions
-  ) override {
+  Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(std::string, std::optional<sdk::TextRange>,
+      sdk::FormattingOptions) override {
     co_return std::vector<sdk::TextEdit>{
         sdk::TextEdit{
             .range = sdk::TextRange{sdk::TextPosition{1, 0}, sdk::TextPosition{1, 2}},
@@ -354,12 +323,12 @@ int main() {
   std::atomic<bool> high_available{true};
   std::atomic<int> high_probe_calls{0};
 
-  auto high_primary = std::make_shared<MockLanguageProvider>(
-      "mock.clice", sdk::DiagnosticSeverity::Error, "expected ';' at end of declaration");
-  auto low_primary = std::make_shared<MockLanguageProvider>(
-      "mock.clangd", sdk::DiagnosticSeverity::Error, "clangd fallback diagnostic");
-  auto supplement = std::make_shared<MockLanguageProvider>(
-      "mock.linter", sdk::DiagnosticSeverity::Warning, "unused variable 'x'");
+  auto high_primary = std::make_shared<MockLanguageProvider>("mock.clice", sdk::DiagnosticSeverity::Error,
+      "expected ';' at end of declaration");
+  auto low_primary = std::make_shared<MockLanguageProvider>("mock.clangd", sdk::DiagnosticSeverity::Error,
+      "clangd fallback diagnostic");
+  auto supplement = std::make_shared<MockLanguageProvider>("mock.linter", sdk::DiagnosticSeverity::Warning,
+      "unused variable 'x'");
 
   const Application app{
       LanguageTestHostApp,

@@ -130,12 +130,8 @@ struct DetectedProjectEntry final {
   ProjectSnapshot snapshot;
 };
 
-bool MatchesProjectManifest(
-    const DetectedProjectEntry& entry,
-    const std::vector<std::string>& manifest_patterns,
-    std::string_view norm_uri,
-    const WorkspaceService* workspace
-) {
+bool MatchesProjectManifest(const DetectedProjectEntry& entry, const std::vector<std::string>& manifest_patterns,
+    std::string_view norm_uri, const WorkspaceService* workspace) {
   for (const auto& marker : entry.marker_uris) {
     if (marker == norm_uri) {
       return true;
@@ -419,12 +415,8 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     }
   }
 
-  BuildLogLine ParseLineWithCustomParsers(
-      std::string_view raw_line,
-      bool is_stderr,
-      std::string_view base_dir,
-      const std::vector<BuildLogParser>& custom_parsers
-  ) const {
+  BuildLogLine ParseLineWithCustomParsers(std::string_view raw_line, bool is_stderr, std::string_view base_dir,
+      const std::vector<BuildLogParser>& custom_parsers) const {
     if (!custom_parsers.empty()) {
       const std::string clean = StripAnsiSequences(raw_line);
       for (const auto& parser : custom_parsers) {
@@ -772,10 +764,6 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   }
 };
 
-// ---------------------------------------------------------------------------
-// ProjectManager Public API
-// ---------------------------------------------------------------------------
-
 ProjectManager::ProjectManager(std::shared_ptr<WorkspaceService> workspace)
     : impl_(std::make_shared<Impl>(std::move(workspace))) {}
 
@@ -1030,10 +1018,8 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
   co_return result;
 }
 
-Task<IoResult<ProjectSnapshot>> ProjectManager::SyncProjectAsync(
-    std::string project_key,
-    std::optional<std::string> requested_variant_id
-) {
+Task<IoResult<ProjectSnapshot>> ProjectManager::SyncProjectAsync(std::string project_key,
+    std::optional<std::string> requested_variant_id) {
   std::shared_ptr<sdk::ProjectSystem> system;
   std::string system_id;
   std::string root_uri;
@@ -1389,11 +1375,8 @@ Task<IoResult<std::int32_t>> ProjectManager::RunActiveAsync() {
   co_return co_await RunConfigurationAsync(std::move(project_key), std::move(run_config_id), std::move(device_id));
 }
 
-Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(
-    std::string project_key,
-    std::string task_id,
-    std::optional<std::string> device_id
-) {
+Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(std::string project_key, std::string task_id,
+    std::optional<std::string> device_id) {
   std::shared_ptr<sdk::ProjectSystem> system;
   std::string root_uri;
   std::string task_name = task_id;
@@ -1497,11 +1480,8 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(
   co_return IoResult<std::int32_t>::Success(exit_code);
 }
 
-Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
-    std::string project_key,
-    std::string run_config_id,
-    std::optional<std::string> device_id
-) {
+Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string project_key, std::string run_config_id,
+    std::optional<std::string> device_id) {
   std::shared_ptr<sdk::ProjectSystem> system;
   std::string root_uri;
   std::string run_name = run_config_id;
@@ -1605,11 +1585,8 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(
   co_return IoResult<std::int32_t>::Success(exit_code);
 }
 
-Task<IoResult<sdk::DapLaunchSpec>> ProjectManager::PrepareDebugAsync(
-    std::string project_key,
-    std::string run_config_id,
-    std::optional<std::string> device_id
-) {
+Task<IoResult<sdk::DapLaunchSpec>> ProjectManager::PrepareDebugAsync(std::string project_key, std::string run_config_id,
+    std::optional<std::string> device_id) {
   std::shared_ptr<sdk::ProjectSystem> system;
   std::string root_uri;
   {
@@ -1752,9 +1729,7 @@ std::vector<sdk::LanguageWorkspaceEnv> ProjectManager::AllLanguageEnvs() const {
   return impl_->CollectLanguageEnvsLocked();
 }
 
-IdeSubscription ProjectManager::SubscribeSnapshotChanged(
-    std::function<void(const ProjectServiceSnapshot&)> listener
-) {
+IdeSubscription ProjectManager::SubscribeSnapshotChanged(std::function<void(const ProjectServiceSnapshot&)> listener) {
   if (!listener) {
     return {};
   }
@@ -1774,8 +1749,7 @@ IdeSubscription ProjectManager::SubscribeSnapshotChanged(
 }
 
 IdeSubscription ProjectManager::SubscribeLanguageEnvsChanged(
-    std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)> listener
-) {
+    std::function<void(std::vector<sdk::LanguageWorkspaceEnv>)> listener) {
   if (!listener) {
     return {};
   }

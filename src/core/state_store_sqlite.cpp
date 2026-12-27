@@ -147,8 +147,7 @@ public:
     }
 
     auto r4 = co_await db.ExecuteAsync(
-        "CREATE INDEX IF NOT EXISTS idx_ide_recents_time ON ide_recents(last_opened_epoch_ms DESC)"
-    );
+        "CREATE INDEX IF NOT EXISTS idx_ide_recents_time ON ide_recents(last_opened_epoch_ms DESC)");
     if (!r4) {
       co_return IoResult<void>::Failure(ToIoError(r4.Error()));
     }
@@ -252,8 +251,7 @@ public:
       co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(std::nullopt);
     }
     co_return IoResult<std::optional<WorkspaceSessionRecord>>::Success(
-        DeserializeSessionPayload(std::move(workspace_uri), rows->front())
-    );
+        DeserializeSessionPayload(std::move(workspace_uri), rows->front()));
   }
 
   Task<IoResult<void>> SaveSessionAsync(WorkspaceSessionRecord session) override {
@@ -265,8 +263,7 @@ public:
     }
     const std::string payload = SerializeSessionPayload(session).dump();
     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::system_clock::now().time_since_epoch()
-                        )
+        std::chrono::system_clock::now().time_since_epoch())
                             .count();
     auto res = co_await db_->ExecuteAsync(
         "INSERT INTO ide_sessions(workspace_uri, payload_json, updated_epoch_ms) VALUES(?, ?, ?) "

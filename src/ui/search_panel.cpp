@@ -50,11 +50,8 @@ std::string LowerAscii(std::string_view input) {
 }
 
 /// Builds an AttributedText highlighting the first occurrence of `needle` inside `preview`.
-AttributedText BuildHighlightedPreview(const std::string& preview,
-                                       const std::string& needle,
-                                       bool case_sensitive,
-                                       bool use_regex,
-                                       const IdePalette& pal) {
+AttributedText BuildHighlightedPreview(const std::string& preview, const std::string& needle, bool case_sensitive,
+    bool use_regex, const IdePalette& pal) {
   if (preview.empty() || needle.empty() || use_regex) {
     return AttributedText(preview);
   }
@@ -88,11 +85,8 @@ AttributedText BuildHighlightedPreview(const std::string& preview,
 }
 
 [[huxerui::composable]]
-View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
-                         std::string uri,
-                         std::string relative_path,
-                         std::size_t match_count,
-                         std::function<void()> on_dismiss) {
+View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::string relative_path,
+    std::size_t match_count, std::function<void()> on_dismiss) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
@@ -157,13 +151,8 @@ View SearchFileHeaderRow(std::shared_ptr<IdeRuntime> runtime,
 }
 
 [[huxerui::composable]]
-View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime,
-                    std::string uri,
-                    std::uint32_t line_zero_based,
-                    std::string preview,
-                    std::string needle,
-                    bool case_sensitive,
-                    bool use_regex) {
+View SearchMatchRow(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::uint32_t line_zero_based,
+    std::string preview, std::string needle, bool case_sensitive, bool use_regex) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
@@ -226,14 +215,8 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
   }
   const auto state = holder.Get();
 
-  auto trigger_search = [runtime, tasks, state, searching, error_text, results](
-                            std::string pattern,
-                            bool cs,
-                            bool ww,
-                            bool rx,
-                            std::string inc,
-                            std::string exc
-                        ) {
+  auto trigger_search = [runtime, tasks, state, searching, error_text, results](std::string pattern, bool cs, bool ww,
+      bool rx, std::string inc, std::string exc) {
     state->active_job.Cancel();
     const std::uint64_t gen = state->generation.fetch_add(1, std::memory_order_relaxed) + 1;
     state->dismissed_uris.clear();

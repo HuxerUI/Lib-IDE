@@ -198,7 +198,7 @@ public:
   DocumentManager& operator=(const DocumentManager&) = delete;
   ~DocumentManager();
 
-  // -- Open, Create, Edit, Save, Close -------------------------------------
+  // Open, Create, Edit, Save, Close
 
   /// @brief Opens a `VirtualFile` (or focuses it if already open) and publishes `DidOpen` / `DidActivate`.
   ///
@@ -219,11 +219,8 @@ public:
   /// @param suggested_name Optional tab filename (auto-generates `Untitled-N` when empty).
   /// @param language_id Optional canonical language identifier (auto-detected from `suggested_name` when empty).
   /// @return Newly created and activated `DocumentModel`.
-  std::shared_ptr<DocumentModel> CreateDraft(
-      std::string initial_text = {},
-      std::string suggested_name = {},
-      std::string language_id = {}
-  );
+  std::shared_ptr<DocumentModel> CreateDraft(std::string initial_text = {}, std::string suggested_name = {},
+      std::string language_id = {});
 
   /// @brief Opens (or updates and focuses) a synthetic non-file document tab synchronously.
   ///
@@ -234,12 +231,8 @@ public:
   /// @param language_id Canonical lowercase language identifier (default `"plaintext"`).
   /// @param read_only Whether editing is disabled on this synthetic document (default `true`).
   /// @return Opened or updated `DocumentModel`.
-  std::shared_ptr<DocumentModel> OpenSyntheticDocument(
-      std::string uri,
-      std::string display_name,
-      std::string language_id = "plaintext",
-      bool read_only = true
-  );
+  std::shared_ptr<DocumentModel> OpenSyntheticDocument(std::string uri, std::string display_name,
+      std::string language_id = "plaintext", bool read_only = true);
 
   /// @brief Records a document mutation, increments `DocumentModel::version`, and publishes `DidChange`.
   ///
@@ -252,12 +245,8 @@ public:
   /// @param changes Incremental edit descriptors forwarded to language providers and split previews.
   /// @param origin_view_id Identifier of the originating editor/pane to avoid echo loops.
   /// @return `true` if the open document existed and was updated, `false` otherwise.
-  bool UpdateDocumentText(
-      std::string_view uri,
-      std::optional<std::string> new_text,
-      std::vector<DocumentChange> changes = {},
-      std::string origin_view_id = {}
-  );
+  bool UpdateDocumentText(std::string_view uri, std::optional<std::string> new_text,
+      std::vector<DocumentChange> changes = {}, std::string origin_view_id = {});
 
   /// @brief Updates the tracked cursor coordinate and vertical scroll position for an open document.
   /// @param uri Canonical document URI.
@@ -316,11 +305,8 @@ public:
   /// @param destination Target `VirtualFile` handle to write into.
   /// @param text_override Optional live UTF-8 buffer snapshot overriding `DocumentModel::text`.
   /// @return Lazy `Task` resolving to the rebound `DocumentModel`, or an `IoError`.
-  Task<IoResult<std::shared_ptr<DocumentModel>>> SaveAsAsync(
-      std::string source_uri,
-      std::shared_ptr<VirtualFile> destination,
-      std::optional<std::string> text_override = std::nullopt
-  );
+  Task<IoResult<std::shared_ptr<DocumentModel>>> SaveAsAsync(std::string source_uri,
+      std::shared_ptr<VirtualFile> destination, std::optional<std::string> text_override = std::nullopt);
 
   /// @brief Closes an open document, publishes `DidClose`, and activates a neighbor tab if needed.
   /// @param uri Canonical URI of the document to close.
@@ -354,7 +340,7 @@ public:
   /// @return Lazy `Task` resolving to the reopened `DocumentModel`, or `IoErrorCode::NotFound` if history is empty.
   Task<IoResult<std::shared_ptr<DocumentModel>>> ReopenLastClosedAsync();
 
-  // -- Queries, Active Tab, and Observables --------------------------------
+  // Queries, Active Tab, and Observables
 
   /// @brief Looks up an open `DocumentModel` by canonical URI.
   /// @param uri Canonical or raw document URI.
@@ -390,7 +376,7 @@ public:
   /// @return Observable `State<std::string>` (empty string when no document is open).
   State<std::string> ObservableActiveUri() const;
 
-  // -- Extensible File/Language Associations & Static Utilities ------------
+  // Extensible File/Language Associations & Static Utilities
 
   /// @brief Registers a custom file extension -> canonical language identifier mapping on this manager.
   ///
@@ -438,10 +424,6 @@ private:
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
-
-// ---------------------------------------------------------------------------
-// Syntax Grammar Registry
-// ---------------------------------------------------------------------------
 
 /// @brief Thread-safe registry storing SweetLine syntax grammar JSON definitions by canonical language ID.
 ///

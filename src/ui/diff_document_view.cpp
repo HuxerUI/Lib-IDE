@@ -157,8 +157,8 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
   auto deleted_lines = UseState<std::size_t>(0);
   const auto initial_jump_done = UseState(std::make_shared<bool>(false)).Get();
 
-  auto build_diff_settings = [](bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline,
-                                bool is_sync, ce::DiffWhitespaceMode whitespace, bool show_hunk_actions) {
+  auto build_diff_settings = [](bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline, bool is_sync,
+      ce::DiffWhitespaceMode whitespace, bool show_hunk_actions) {
     ce::DiffSettings ds;
     ds.view_mode = is_unified ? ce::DiffViewMode::Unified : ce::DiffViewMode::SideBySide;
     ds.alignment_mode = is_aligned ? ce::DiffAlignmentMode::AlignedSpacers : ce::DiffAlignmentMode::JetBrains;
@@ -180,11 +180,10 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
   opts.modified.document = detail::SanitizeUtf8Lossy(session->modified_text);
   opts.modified.read_only = session->modified_read_only;
   opts.diff_settings = build_diff_settings(static_cast<bool>(unified), static_cast<bool>(aligned),
-                                           static_cast<bool>(collapse_unchanged), static_cast<bool>(inline_changes),
-                                           static_cast<bool>(sync_scroll), static_cast<ce::DiffWhitespaceMode>(ws_mode),
-                                           can_edit_modified);
-  opts.theme = BuildIdeEditorTheme(
-      theme, pal, syntax_theme, rainbow_brackets, use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
+      static_cast<bool>(collapse_unchanged), static_cast<bool>(inline_changes), static_cast<bool>(sync_scroll),
+      static_cast<ce::DiffWhitespaceMode>(ws_mode), can_edit_modified);
+  opts.theme = BuildIdeEditorTheme(theme, pal, syntax_theme, rainbow_brackets,
+      use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
   opts.editor_settings.editor_text_size = font_size;
   opts.editor_settings.line_spacing_mult = line_height_mult;
   opts.editor_settings.tab_size = tab_size;
@@ -208,9 +207,8 @@ View TextDiffDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string sessi
   }
 #endif
 
-  auto apply_settings = [diff_ctrl, build_diff_settings, can_edit_modified](
-                            bool is_unified, bool is_aligned, bool is_collapsed, bool show_inline, bool is_sync,
-                            ce::DiffWhitespaceMode whitespace) {
+  auto apply_settings = [diff_ctrl, build_diff_settings, can_edit_modified](bool is_unified, bool is_aligned,
+      bool is_collapsed, bool show_inline, bool is_sync, ce::DiffWhitespaceMode whitespace) {
     (void)diff_ctrl.ApplyDiffSettings(
         build_diff_settings(is_unified, is_aligned, is_collapsed, show_inline, is_sync, whitespace, can_edit_modified));
   };

@@ -21,10 +21,6 @@
 
 namespace huxerui::ide {
 
-// ---------------------------------------------------------------------------
-// IdeProcessCancelToken
-// ---------------------------------------------------------------------------
-
 struct IdeProcessCancelToken::Impl final {
   std::atomic<bool> cancelled{false};
   std::mutex mutex;
@@ -95,9 +91,7 @@ void IdeProcessCancelToken::RemoveCallback(std::uint64_t token) noexcept {
   impl_->callbacks.erase(token);
 }
 
-// ---------------------------------------------------------------------------
 // Streaming & Capture Process Execution
-// ---------------------------------------------------------------------------
 
 bool IsSubprocessSupported() noexcept {
   return huxerui::process::Process::IsSupported();
@@ -186,23 +180,17 @@ void PumpPipeToQueue(InputStream stream, bool is_stderr, std::shared_ptr<StreamQ
 
 } // namespace
 
-Task<IoResult<std::int32_t>> RunProcessStreamingAsync(
-    IdeProcessSpec spec,
-    std::shared_ptr<sdk::OutputSink> output,
-    std::shared_ptr<IdeProcessCancelToken> cancel
-) {
+Task<IoResult<std::int32_t>> RunProcessStreamingAsync(IdeProcessSpec spec, std::shared_ptr<sdk::OutputSink> output,
+    std::shared_ptr<IdeProcessCancelToken> cancel) {
   if (!huxerui::process::Process::IsSupported()) {
     co_return IoResult<std::int32_t>::Failure(
-        {IoErrorCode::Unsupported, "Subprocess execution is unavailable on this platform"}
-    );
+        {IoErrorCode::Unsupported, "Subprocess execution is unavailable on this platform"});
   }
 #if defined(__EMSCRIPTEN__)
   (void)spec;
   (void)output;
   (void)cancel;
-  co_return IoResult<std::int32_t>::Failure(
-      {IoErrorCode::Unsupported, "Subprocess execution is unavailable on Web"}
-  );
+  co_return IoResult<std::int32_t>::Failure({IoErrorCode::Unsupported, "Subprocess execution is unavailable on Web"});
 #else
   if (cancel && cancel->IsCancelled()) {
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, "Execution cancelled before start"});
@@ -328,15 +316,11 @@ Task<IoResult<std::int32_t>> RunProcessStreamingAsync(
 Task<IoResult<std::string>> RunProcessCaptureAsync(IdeProcessSpec spec, std::size_t max_output_bytes) {
   if (!huxerui::process::Process::IsSupported()) {
     co_return IoResult<std::string>::Failure(
-        {IoErrorCode::Unsupported, "Subprocess execution is unavailable on this platform"}
-    );
+        {IoErrorCode::Unsupported, "Subprocess execution is unavailable on this platform"});
   }
   const auto timeout = std::chrono::milliseconds(spec.timeout_ms > 0 ? spec.timeout_ms : 15000);
-  auto res = co_await huxerui::process::Process::RunToCompletionAsync(
-      ToProcessOptions(spec),
-      timeout,
-      max_output_bytes
-  );
+  auto res = co_await huxerui::process::Process::RunToCompletionAsync(ToProcessOptions(spec), timeout,
+      max_output_bytes);
   if (!res.Succeeded()) {
     co_return IoResult<std::string>::Failure(res.Error());
   }

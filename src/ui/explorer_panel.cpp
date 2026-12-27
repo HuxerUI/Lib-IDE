@@ -68,10 +68,8 @@ std::string BasenameOfUri(std::string_view uri) {
   return slash == std::string_view::npos ? std::string(uri) : std::string(uri.substr(slash + 1));
 }
 
-std::vector<std::shared_ptr<ExplorerNode>> BuildChildNodes(
-    const std::vector<std::shared_ptr<VirtualFile>>& files,
-    ExplorerController& ctrl
-) {
+std::vector<std::shared_ptr<ExplorerNode>> BuildChildNodes(const std::vector<std::shared_ptr<VirtualFile>>& files,
+    ExplorerController& ctrl) {
   std::vector<std::shared_ptr<ExplorerNode>> result;
   result.reserve(files.size());
   for (const auto& vf : files) {
@@ -107,11 +105,8 @@ std::vector<std::shared_ptr<ExplorerNode>> BuildChildNodes(
   return result;
 }
 
-Task<void> ReloadNodeChildrenAsync(
-    std::shared_ptr<ExplorerController> ctrl,
-    std::shared_ptr<ExplorerNode> node,
-    State<std::uint64_t> revision
-) {
+Task<void> ReloadNodeChildrenAsync(std::shared_ptr<ExplorerController> ctrl, std::shared_ptr<ExplorerNode> node,
+    State<std::uint64_t> revision) {
   if (!ctrl || !node || !node->file || !node->is_directory) {
     co_return;
   }
@@ -125,12 +120,8 @@ Task<void> ReloadNodeChildrenAsync(
   }
 }
 
-Task<void> ReloadRootAsync(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::shared_ptr<ExplorerController> ctrl,
-    std::string folder_uri,
-    State<std::uint64_t> revision
-) {
+Task<void> ReloadRootAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<ExplorerController> ctrl,
+    std::string folder_uri, State<std::uint64_t> revision) {
   if (folder_uri.empty()) {
     ctrl->root_file.reset();
     ctrl->root_uri.clear();
@@ -161,11 +152,8 @@ Task<void> ReloadRootAsync(
   }
 }
 
-Task<void> RevealUriInTreeAsync(
-    std::shared_ptr<ExplorerController> ctrl,
-    std::string target_uri,
-    State<std::uint64_t> revision
-) {
+Task<void> RevealUriInTreeAsync(std::shared_ptr<ExplorerController> ctrl, std::string target_uri,
+    State<std::uint64_t> revision) {
   const std::string norm = VfsRegistry::NormalizeUri(target_uri);
   const std::string rel = ExtractRelativePath(ctrl->root_uri, norm);
   if (rel.empty()) {
@@ -196,12 +184,8 @@ Task<void> RevealUriInTreeAsync(
   revision = static_cast<std::uint64_t>(revision) + 1;
 }
 
-Task<void> ApplyFileChangesToPathIndexAsync(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::shared_ptr<VirtualFile> root_file,
-    std::string root_uri,
-    std::vector<WorkspaceFileChange> changes
-) {
+Task<void> ApplyFileChangesToPathIndexAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<VirtualFile> root_file,
+    std::string root_uri, std::vector<WorkspaceFileChange> changes) {
   bool needs_rescan = false;
   for (const auto& ch : changes) {
     if (ch.kind == "rescan") {
@@ -261,10 +245,8 @@ bool NodeMatchesFilter(const std::shared_ptr<ExplorerNode>& node, std::string_vi
   return false;
 }
 
-std::vector<std::shared_ptr<ExplorerNode>> FilterNodes(
-    const std::vector<std::shared_ptr<ExplorerNode>>& input,
-    std::string_view lower_filter
-) {
+std::vector<std::shared_ptr<ExplorerNode>> FilterNodes(const std::vector<std::shared_ptr<ExplorerNode>>& input,
+    std::string_view lower_filter) {
   if (lower_filter.empty()) {
     return input;
   }
@@ -278,10 +260,8 @@ std::vector<std::shared_ptr<ExplorerNode>> FilterNodes(
 }
 
 [[huxerui::composable]]
-View ExplorerRow(const std::shared_ptr<ExplorerNode>& node,
-                 bool expanded,
-                 std::optional<GitDecoration> git_deco,
-                 std::function<void(Point)> on_context_menu) {
+View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::optional<GitDecoration> git_deco,
+    std::function<void(Point)> on_context_menu) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto icon = ResolveFileIcon(node->name, node->is_directory, expanded, 14.0F);
@@ -310,11 +290,7 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node,
 /// Keyed by active folder URI so switching folders cleanly remounts Lifecycle without
 /// ever launching tasks during composition.
 [[huxerui::composable]]
-View ExplorerTreeBody(
-    std::shared_ptr<IdeRuntime> runtime,
-    std::string folder_uri,
-    std::string workspace_title
-) {
+View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_uri, std::string workspace_title) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
@@ -416,8 +392,8 @@ View ExplorerTreeBody(
     inline_focus.RequestFocus();
   };
 
-  auto begin_rename = [inline_mode, inline_target_uri, inline_input, inline_focus](
-                          std::string node_uri, std::string current_name) {
+  auto begin_rename = [inline_mode, inline_target_uri, inline_input, inline_focus](std::string node_uri,
+      std::string current_name) {
     inline_target_uri = std::move(node_uri);
     inline_input = TextEditingValue{.text = std::move(current_name)};
     inline_mode = 3;
@@ -512,8 +488,7 @@ View ExplorerTreeBody(
     }
     namespace s = ::huxerui_ide::strings;
     const std::string title = GetIdeString(runtime.get(), s::explorer_delete_title, "Delete Item?");
-    const std::string msg = GetIdeFormat(
-        runtime.get(),
+    const std::string msg = GetIdeFormat(runtime.get(),
         StringVariant::Format(s::explorer_delete_body_fmt, node->rel_path.empty() ? node->name : node->rel_path),
         "Permanently delete \"" + (node->rel_path.empty() ? node->name : node->rel_path) + "\"?");
     dialog.Show(
@@ -542,8 +517,8 @@ View ExplorerTreeBody(
   };
 
   auto open_node_context_menu = [runtime, ctrl, tasks, menu, clipboard, folder_uri, revision, git_summary,
-                                 begin_create, begin_rename, confirm_delete](
-                                    const std::shared_ptr<ExplorerNode>& node, Point pt) {
+                                 begin_create, begin_rename, confirm_delete](const std::shared_ptr<ExplorerNode>& node,
+                                     Point pt) {
     if (!node || !node->file) {
       return;
     }

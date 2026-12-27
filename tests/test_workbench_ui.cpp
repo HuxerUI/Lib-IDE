@@ -217,7 +217,7 @@ int main() {
                       }
                       return VectorAsset::Create({0.0F, 0.0F, 24.0F, 24.0F}, {size_dp, size_dp}, [](VectorBuilder& b) {
                         b.FillPath(Path::RoundedRect({2.0F, 2.0F, 20.0F, 20.0F}, CornerRadii{5.0F}),
-                                   Color::Rgb(14, 165, 233));
+                            Color::Rgb(14, 165, 233));
                       });
                     },
                 .modules = {[&](IdeRuntime& runtime) {

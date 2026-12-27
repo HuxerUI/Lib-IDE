@@ -85,10 +85,6 @@ std::string MemoryUriFromRelative(std::string_view rel) {
   return norm.empty() ? "memory:///" : "memory:///" + norm;
 }
 
-// ---------------------------------------------------------------------------
-// LocalVirtualFile (`file://`)
-// ---------------------------------------------------------------------------
-
 class LocalVirtualFile final : public VirtualFile {
 public:
   LocalVirtualFile(File file, VirtualFileKind kind, std::optional<FileReference> retained_ref = std::nullopt)
@@ -164,31 +160,27 @@ public:
   Task<IoResult<std::shared_ptr<VirtualFile>>> CreateChildFileAsync(std::string name) const override {
     if (kind_ != VirtualFileKind::Directory) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-          {IoErrorCode::NotDirectory, "Cannot create child inside a non-directory"}
-      );
+          {IoErrorCode::NotDirectory, "Cannot create child inside a non-directory"});
     }
     File child = file_.Child(name);
     if (!co_await child.WriteBytesAsync(Bytes{})) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure({IoErrorCode::Io, "Failed to create child file"});
     }
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-        std::make_shared<LocalVirtualFile>(std::move(child), VirtualFileKind::File, retained_ref_)
-    );
+        std::make_shared<LocalVirtualFile>(std::move(child), VirtualFileKind::File, retained_ref_));
   }
 
   Task<IoResult<std::shared_ptr<VirtualFile>>> CreateChildDirectoryAsync(std::string name) const override {
     if (kind_ != VirtualFileKind::Directory) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-          {IoErrorCode::NotDirectory, "Cannot create directory inside a non-directory"}
-      );
+          {IoErrorCode::NotDirectory, "Cannot create directory inside a non-directory"});
     }
     File child = file_.Child(name);
     if (!co_await child.CreateDirectoryAsync()) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure({IoErrorCode::Io, "Failed to create child directory"});
     }
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-        std::make_shared<LocalVirtualFile>(std::move(child), VirtualFileKind::Directory, retained_ref_)
-    );
+        std::make_shared<LocalVirtualFile>(std::move(child), VirtualFileKind::Directory, retained_ref_));
   }
 
   Task<IoResult<void>> DeleteAsync() const override {
@@ -204,16 +196,14 @@ public:
     const auto parent = file_.Parent();
     if (!parent) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-          {IoErrorCode::Unsupported, "Cannot rename filesystem root"}
-      );
+          {IoErrorCode::Unsupported, "Cannot rename filesystem root"});
     }
     File dest = parent->Child(new_name);
     if (!co_await file_.MoveToAsync(dest, false)) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure({IoErrorCode::Io, "Failed to rename entry"});
     }
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-        std::make_shared<LocalVirtualFile>(std::move(dest), kind_, retained_ref_)
-    );
+        std::make_shared<LocalVirtualFile>(std::move(dest), kind_, retained_ref_));
   }
 
   Task<IoResult<std::optional<std::shared_ptr<VirtualFile>>>> ParentAsync() const override {
@@ -222,8 +212,7 @@ public:
       co_return IoResult<std::optional<std::shared_ptr<VirtualFile>>>::Success(std::nullopt);
     }
     co_return IoResult<std::optional<std::shared_ptr<VirtualFile>>>::Success(
-        std::make_shared<LocalVirtualFile>(*parent, VirtualFileKind::Directory, retained_ref_)
-    );
+        std::make_shared<LocalVirtualFile>(*parent, VirtualFileKind::Directory, retained_ref_));
   }
 
 private:
@@ -244,15 +233,13 @@ public:
     const auto local_path = VfsRegistry::UriToLocalPath(uri);
     if (!local_path) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-          {IoErrorCode::InvalidEncoding, "Malformed file:// URI"}
-      );
+          {IoErrorCode::InvalidEncoding, "Malformed file:// URI"});
     }
     File file(*local_path);
     auto st = co_await file.StatAsync();
     const VirtualFileKind kind = st.Succeeded() ? ConvertFileType(st->type) : VirtualFileKind::File;
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-        std::make_shared<LocalVirtualFile>(std::move(file), kind)
-    );
+        std::make_shared<LocalVirtualFile>(std::move(file), kind));
   }
 
   Task<IoResult<bool>> ExistsAsync(std::string uri) const override {
@@ -265,20 +252,14 @@ public:
   }
 };
 
-// ---------------------------------------------------------------------------
 // ScopedVirtualFile (`ref://`, Android SAF / Web File System Access)
-// ---------------------------------------------------------------------------
 
 class ScopedFileSystem;
 
 class ScopedVirtualFile final : public VirtualFile, public std::enable_shared_from_this<ScopedVirtualFile> {
 public:
-  ScopedVirtualFile(
-      std::string uri,
-      FileReference ref,
-      std::weak_ptr<VirtualFile> parent = {},
-      std::weak_ptr<ScopedFileSystem> owner = {}
-  )
+  ScopedVirtualFile(std::string uri, FileReference ref, std::weak_ptr<VirtualFile> parent = {},
+      std::weak_ptr<ScopedFileSystem> owner = {})
       : uri_(std::move(uri)),
         ref_(std::move(ref)),
         parent_(std::move(parent)),
@@ -368,8 +349,7 @@ public:
       }
     }
     co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-        {IoErrorCode::NotFound, "Scoped FileReference URI is no longer registered"}
-    );
+        {IoErrorCode::NotFound, "Scoped FileReference URI is no longer registered"});
   }
 
   Task<IoResult<bool>> ExistsAsync(std::string uri) const override {
@@ -417,8 +397,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> ScopedVirtualFile::CreateChildDirec
   }
   if (const auto local = created->AsFile()) {
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-        std::make_shared<LocalVirtualFile>(*local, VirtualFileKind::Directory, created.Value())
-    );
+        std::make_shared<LocalVirtualFile>(*local, VirtualFileKind::Directory, created.Value()));
   }
   if (auto owner = owner_.lock()) {
     auto self_weak = std::const_pointer_cast<ScopedVirtualFile>(shared_from_this());
@@ -429,9 +408,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> ScopedVirtualFile::CreateChildDirec
 
 } // namespace
 
-// ---------------------------------------------------------------------------
 // VirtualFile default convenience implementations
-// ---------------------------------------------------------------------------
 
 Task<IoResult<Bytes>> VirtualFile::ReadAllBytesAsync() const {
   auto stream_res = co_await OpenReadAsync();
@@ -495,14 +472,12 @@ Task<IoResult<void>> VirtualFile::WriteTextAsync(std::string text) const {
 
 Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::CreateChildFileAsync(std::string) const {
   co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-      {IoErrorCode::Unsupported, "Creating child files is unsupported for this VirtualFile"}
-  );
+      {IoErrorCode::Unsupported, "Creating child files is unsupported for this VirtualFile"});
 }
 
 Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::CreateChildDirectoryAsync(std::string) const {
   co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-      {IoErrorCode::Unsupported, "Creating child directories is unsupported for this VirtualFile"}
-  );
+      {IoErrorCode::Unsupported, "Creating child directories is unsupported for this VirtualFile"});
 }
 
 Task<IoResult<void>> VirtualFile::DeleteAsync() const {
@@ -511,17 +486,14 @@ Task<IoResult<void>> VirtualFile::DeleteAsync() const {
 
 Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::RenameAsync(std::string) const {
   co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-      {IoErrorCode::Unsupported, "Renaming entries is unsupported for this VirtualFile"}
-  );
+      {IoErrorCode::Unsupported, "Renaming entries is unsupported for this VirtualFile"});
 }
 
 Task<IoResult<std::optional<std::shared_ptr<VirtualFile>>>> VirtualFile::ParentAsync() const {
   co_return IoResult<std::optional<std::shared_ptr<VirtualFile>>>::Success(std::nullopt);
 }
 
-// ---------------------------------------------------------------------------
 // MemoryFileSystem (`memory://`)
-// ---------------------------------------------------------------------------
 
 struct MemoryEntry {
   VirtualFileKind kind = VirtualFileKind::File;
@@ -571,8 +543,7 @@ struct MemoryFileSystem::Impl final {
     Task<IoResult<std::vector<std::shared_ptr<VirtualFile>>>> ListChildrenAsync() const override {
       if (kind_ != VirtualFileKind::Directory) {
         co_return IoResult<std::vector<std::shared_ptr<VirtualFile>>>::Failure(
-            {IoErrorCode::NotDirectory, "Memory entry is not a directory"}
-        );
+            {IoErrorCode::NotDirectory, "Memory entry is not a directory"});
       }
       std::vector<std::shared_ptr<VirtualFile>> children;
       {
@@ -660,8 +631,7 @@ struct MemoryFileSystem::Impl final {
     Task<IoResult<std::shared_ptr<VirtualFile>>> CreateChildFileAsync(std::string name) const override {
       if (kind_ != VirtualFileKind::Directory) {
         co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-            {IoErrorCode::NotDirectory, "Cannot create child in memory file"}
-        );
+            {IoErrorCode::NotDirectory, "Cannot create child in memory file"});
       }
       const std::string child_rel = rel_path_.empty() ? name : rel_path_ + "/" + name;
       {
@@ -671,15 +641,13 @@ struct MemoryFileSystem::Impl final {
             MemoryEntry{.kind = VirtualFileKind::File, .modified_epoch_ms = MemoryFileSystem::Impl::NowMs()};
       }
       co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-          std::make_shared<EntryFile>(store_, child_rel, VirtualFileKind::File)
-      );
+          std::make_shared<EntryFile>(store_, child_rel, VirtualFileKind::File));
     }
 
     Task<IoResult<std::shared_ptr<VirtualFile>>> CreateChildDirectoryAsync(std::string name) const override {
       if (kind_ != VirtualFileKind::Directory) {
         co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-            {IoErrorCode::NotDirectory, "Cannot create subdirectory in memory file"}
-        );
+            {IoErrorCode::NotDirectory, "Cannot create subdirectory in memory file"});
       }
       const std::string child_rel = rel_path_.empty() ? name : rel_path_ + "/" + name;
       {
@@ -689,8 +657,7 @@ struct MemoryFileSystem::Impl final {
             MemoryEntry{.kind = VirtualFileKind::Directory, .modified_epoch_ms = MemoryFileSystem::Impl::NowMs()};
       }
       co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
-          std::make_shared<EntryFile>(store_, child_rel, VirtualFileKind::Directory)
-      );
+          std::make_shared<EntryFile>(store_, child_rel, VirtualFileKind::Directory));
     }
 
     Task<IoResult<void>> DeleteAsync() const override {
@@ -730,8 +697,7 @@ struct MemoryFileSystem::Impl final {
       const std::size_t slash = rel_path_.rfind('/');
       const std::string parent = slash == std::string::npos ? std::string{} : rel_path_.substr(0, slash);
       co_return IoResult<std::optional<std::shared_ptr<VirtualFile>>>::Success(
-          std::make_shared<EntryFile>(store_, parent, VirtualFileKind::Directory)
-      );
+          std::make_shared<EntryFile>(store_, parent, VirtualFileKind::Directory));
     }
 
   private:
@@ -752,9 +718,7 @@ struct MemoryFileSystem::Impl final {
   }
 
   static std::int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch()
-    )
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
   }
 
@@ -836,10 +800,6 @@ Task<IoResult<bool>> MemoryFileSystem::ExistsAsync(std::string uri) const {
   co_return IoResult<bool>::Success(impl_->entries.find(rel) != impl_->entries.end());
 }
 
-// ---------------------------------------------------------------------------
-// VfsRegistry
-// ---------------------------------------------------------------------------
-
 struct VfsRegistry::Impl final {
   mutable std::mutex mutex;
   std::map<std::string, std::shared_ptr<VirtualFileSystem>, std::less<>> schemes;
@@ -899,8 +859,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> VfsRegistry::ResolveAsync(std::stri
   const auto fs = FindScheme(scheme);
   if (!fs) {
     co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
-        {IoErrorCode::Unsupported, "No VirtualFileSystem registered for scheme: " + scheme}
-    );
+        {IoErrorCode::Unsupported, "No VirtualFileSystem registered for scheme: " + scheme});
   }
   co_return co_await fs->ResolveAsync(norm);
 }

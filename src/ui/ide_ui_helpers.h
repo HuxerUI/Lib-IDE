@@ -20,9 +20,8 @@ namespace huxerui::ide::ui {
 
 namespace detail_helpers {
 
-inline Task<void> AwaitClipboardWriteAsync(std::shared_ptr<IdeRuntime> runtime,
-                                           Task<bool> write_task,
-                                           std::string feedback_label) {
+inline Task<void> AwaitClipboardWriteAsync(std::shared_ptr<IdeRuntime> runtime, Task<bool> write_task,
+    std::string feedback_label) {
   bool ok = false;
   try {
     ok = co_await std::move(write_task);
@@ -55,7 +54,7 @@ inline std::string RelativePathForUri(const std::shared_ptr<IdeRuntime>& runtime
     const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
     if (!ws.active_folder_uri.empty() && norm_uri.starts_with(ws.active_folder_uri)) {
       std::string_view rel(norm_uri.data() + ws.active_folder_uri.size(),
-                           norm_uri.size() - ws.active_folder_uri.size());
+          norm_uri.size() - ws.active_folder_uri.size());
       while (!rel.empty() && rel.front() == '/') {
         rel.remove_prefix(1);
       }
@@ -70,9 +69,7 @@ inline std::string RelativePathForUri(const std::shared_ptr<IdeRuntime>& runtime
 /// Copies UTF-8 text to the system clipboard (sync on desktop/mobile, async TransferItem on Web)
 /// and posts subtle status feedback.
 inline void CopyTextWithFeedback(const std::shared_ptr<IdeRuntime>& runtime,
-                                 const std::shared_ptr<Clipboard>& clipboard,
-                                 std::string_view text,
-                                 std::string_view feedback_label) {
+    const std::shared_ptr<Clipboard>& clipboard, std::string_view text, std::string_view feedback_label) {
   if (clipboard && clipboard->SupportsSynchronousText()) {
     bool ok = false;
     try {
@@ -118,10 +115,8 @@ inline std::shared_ptr<Clipboard> TryUseClipboard() {
 }
 
 /// Creates a `MenuItem` optionally decorated with a crisp 14dp Lucide icon when available.
-inline MenuItem MakeIdeMenuItem(std::string_view icon_id,
-                                std::string label,
-                                std::function<void()> on_click,
-                                bool enabled = true) {
+inline MenuItem MakeIdeMenuItem(std::string_view icon_id, std::string label, std::function<void()> on_click,
+    bool enabled = true) {
   if (!icon_id.empty()) {
     if (auto icon = ResolveIdeIcon(icon_id, 14.0F)) {
       return MenuItem(std::move(*icon), std::move(label), std::move(on_click)).Enabled(enabled);

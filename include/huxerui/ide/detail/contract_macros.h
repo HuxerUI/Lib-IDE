@@ -217,8 +217,7 @@ public:
   /// @param on_close Optional teardown callback invoked on normal host close or destruction.
   /// @return Pair of the open `Subscription<void>` handle and a notifier closing it with an error reason.
   static std::pair<Subscription, std::function<void(std::string)>> CreateWithNotifier(
-      std::function<void()> on_close = {}
-  ) {
+      std::function<void()> on_close = {}) {
     auto core = std::make_shared<detail::SubscriptionCore>();
     core->on_close = std::move(on_close);
     std::weak_ptr<detail::SubscriptionCore> weak_core = core;

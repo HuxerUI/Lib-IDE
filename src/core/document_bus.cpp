@@ -42,10 +42,6 @@ DocumentTabSummary MakeSummary(const DocumentModel& model) {
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// DocumentEventBus
-// ---------------------------------------------------------------------------
-
 struct DocumentEventBus::Impl final {
   struct ListenerEntry {
     std::uint64_t id = 0;
@@ -98,10 +94,6 @@ bool DocumentEventBus::Publish(const DocumentEvent& event) {
 std::size_t DocumentEventBus::SubscriberCount() const noexcept {
   return impl_->listeners.size();
 }
-
-// ---------------------------------------------------------------------------
-// DocumentManager
-// ---------------------------------------------------------------------------
 
 struct DocumentManager::Impl final {
   std::shared_ptr<VfsRegistry> vfs;
@@ -394,11 +386,8 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::OpenUriAsync(std
   co_return co_await OpenFileAsync(std::move(resolved).Value());
 }
 
-std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(
-    std::string initial_text,
-    std::string suggested_name,
-    std::string language_id
-) {
+std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(std::string initial_text, std::string suggested_name,
+    std::string language_id) {
   const std::uint64_t id = impl_->next_draft_id++;
   const std::string name = suggested_name.empty() ? ("Untitled-" + std::to_string(id)) : std::move(suggested_name);
   auto file = impl_->vfs->Memory()->PutFile("drafts/" + std::to_string(id) + "/" + name, initial_text);
@@ -439,12 +428,8 @@ std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(
   return model;
 }
 
-std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
-    std::string uri,
-    std::string display_name,
-    std::string language_id,
-    bool read_only
-) {
+std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(std::string uri, std::string display_name,
+    std::string language_id, bool read_only) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
   if (auto existing = Find(canonical)) {
     existing->display_name = std::move(display_name);
@@ -499,12 +484,8 @@ std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(
   return model;
 }
 
-bool DocumentManager::UpdateDocumentText(
-    std::string_view uri,
-    std::optional<std::string> new_text,
-    std::vector<DocumentChange> changes,
-    std::string origin_view_id
-) {
+bool DocumentManager::UpdateDocumentText(std::string_view uri, std::optional<std::string> new_text,
+    std::vector<DocumentChange> changes, std::string origin_view_id) {
   auto model = Find(uri);
   if (!model || model->is_read_only) {
     return false;
@@ -771,11 +752,8 @@ Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<s
   co_return IoResult<void>::Success();
 }
 
-Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(
-    std::string source_uri,
-    std::shared_ptr<VirtualFile> destination,
-    std::optional<std::string> text_override
-) {
+Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(std::string source_uri,
+    std::shared_ptr<VirtualFile> destination, std::optional<std::string> text_override) {
   auto model = Find(source_uri);
   if (!model || !destination) {
     co_return IoResult<std::shared_ptr<DocumentModel>>::Failure({IoErrorCode::NotFound, "Source or destination missing"});
@@ -935,8 +913,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::ReopenLastClosed
     }
   }
   co_return IoResult<std::shared_ptr<DocumentModel>>::Failure(
-      {IoErrorCode::NotFound, "No recently closed tab available"}
-  );
+      {IoErrorCode::NotFound, "No recently closed tab available"});
 }
 
 std::shared_ptr<DocumentModel> DocumentManager::Find(std::string_view uri) const {

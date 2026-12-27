@@ -168,9 +168,8 @@ std::optional<std::size_t> SelectedSelectableIndex(const std::vector<PickerItem>
   return FirstSelectableIndex(items);
 }
 
-std::optional<std::size_t> StepSelectableIndex(const std::vector<PickerItem>& items,
-                                               std::optional<std::size_t> current,
-                                               int delta) {
+std::optional<std::size_t> StepSelectableIndex(const std::vector<PickerItem>& items, std::optional<std::size_t> current,
+    int delta) {
   if (items.empty()) {
     return std::nullopt;
   }
@@ -190,11 +189,8 @@ std::optional<std::size_t> StepSelectableIndex(const std::vector<PickerItem>& it
 }
 
 [[huxerui::composable]]
-View PickerRowView(PickerItem item,
-                   bool highlighted,
-                   float row_height,
-                   std::function<void()> on_hover,
-                   std::function<void()> on_activate) {
+View PickerRowView(PickerItem item, bool highlighted, float row_height, std::function<void()> on_hover,
+    std::function<void()> on_activate) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -294,12 +290,8 @@ View PickerRowView(PickerItem item,
 
 /// Recessed segmented pill item used inside a unified track (e.g. Targets | Tasks, Debug | Release).
 [[huxerui::composable]]
-View SegmentedTrackItem(std::string label,
-                        std::optional<std::size_t> count,
-                        bool active,
-                        float item_height,
-                        std::function<void()> on_click,
-                        std::string key) {
+View SegmentedTrackItem(std::string label, std::optional<std::size_t> count, bool active, float item_height,
+    std::function<void()> on_click, std::string key) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -381,12 +373,8 @@ View SegmentedTrack(std::vector<View> items, const IdeWorkbenchStyle& wb_style, 
 }
 
 [[huxerui::composable]]
-View CompactActionPill(std::string label,
-                       std::string icon_id,
-                       bool accented,
-                       std::string tooltip,
-                       std::function<void()> on_click,
-                       std::string key) {
+View CompactActionPill(std::string label, std::string icon_id, bool accented, std::string tooltip,
+    std::function<void()> on_click, std::string key) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -438,12 +426,8 @@ View CompactActionPill(std::string label,
 
 /// Full-width clickable key-value drill-down row (e.g. `Device    💻 This Mac (macOS) ▸`).
 [[huxerui::composable]]
-View DrilldownFooterRow(std::string title,
-                        std::string value_label,
-                        std::string value_icon_id,
-                        std::string tooltip,
-                        std::function<void()> on_click,
-                        std::string key) {
+View DrilldownFooterRow(std::string title, std::string value_label, std::string value_icon_id, std::string tooltip,
+    std::function<void()> on_click, std::string key) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -545,18 +529,9 @@ View PickerFooterActionRow(PickerFooterAction action, PopupContext ctx, std::str
 /// Shared searchable, height-capped, keyboard-navigable popover card shell.
 /// Reserves a clean 1px inset inside the outer bordered frame so inner section backgrounds never paint over the card border.
 [[huxerui::composable]]
-View IdePickerCard(std::vector<PickerItem> all_items,
-                   PopupContext ctx,
-                   float width_dp,
-                   float max_list_height_dp,
-                   std::string search_placeholder,
-                   std::string empty_message,
-                   std::string card_key,
-                   int scope_epoch,
-                   bool dismiss_on_select,
-                   std::function<void()> on_escape,
-                   View header_view,
-                   View footer_view) {
+View IdePickerCard(std::vector<PickerItem> all_items, PopupContext ctx, float width_dp, float max_list_height_dp,
+    std::string search_placeholder, std::string empty_message, std::string card_key, int scope_epoch,
+    bool dismiss_on_select, std::function<void()> on_escape, View header_view, View footer_view) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
@@ -827,7 +802,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
   const std::string back_label = UseIdeString(s::common_back, "Back");
   const std::string refresh_devices_label = UseIdeString(s::cmd_refresh_devices, "Refresh Target Devices");
 
-  // -- Sub-view: Target Devices (in-place drill-down, vertical VirtualList + auto search + Refresh) --
+  // Sub-view: Target Devices (in-place drill-down, vertical VirtualList + auto search + Refresh)
   if (current_page == RunPopoverPage::Devices) {
     std::vector<PickerItem> device_items;
     device_items.reserve(snap.devices.size());
@@ -895,7 +870,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     );
   }
 
-  // -- Sub-view: Build Variants (in-place drill-down for 3+ variants or long flavor names) --
+  // Sub-view: Build Variants (in-place drill-down for 3+ variants or long flavor names)
   if (current_page == RunPopoverPage::Variants) {
     std::vector<PickerItem> variant_items;
     if (sel_proj) {
@@ -961,7 +936,7 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     );
   }
 
-  // -- Main View: Targets / Tasks --
+  // Main View: Targets / Tasks
   std::vector<PickerItem> target_items;
   const bool multi_project = snap.projects.size() > 1;
   for (std::size_t p_idx = 0; p_idx < snap.projects.size() && p_idx < snap.project_keys.size(); ++p_idx) {
@@ -1235,11 +1210,8 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
 }
 
 [[huxerui::composable]]
-View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime,
-                          std::vector<GitBranchInfo> branches,
-                          PickerFooterAction footer_action,
-                          std::function<void(const std::string&)> on_switched,
-                          PopupContext ctx) {
+View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime, std::vector<GitBranchInfo> branches,
+    PickerFooterAction footer_action, std::function<void(const std::string&)> on_switched, PopupContext ctx) {
   const bool compact = UseViewportClass() == ViewportClass::Compact;
   // Launch branch-switch coroutines on the application scope so dismissing the popover never cancels them.
   const auto tasks = UseApplicationTaskScope();
@@ -1303,10 +1275,8 @@ View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime,
 
 } // namespace
 
-void ShowRunConfigPickerPopup(const PopupHandle& popup,
-                              const ViewHandle& anchor,
-                              std::shared_ptr<IdeRuntime> runtime,
-                              AnchorPlacement placement) {
+void ShowRunConfigPickerPopup(const PopupHandle& popup, const ViewHandle& anchor, std::shared_ptr<IdeRuntime> runtime,
+    AnchorPlacement placement) {
   (void)popup.Show(
       anchor,
       [runtime = std::move(runtime)](PopupContext ctx) -> View {
@@ -1322,13 +1292,9 @@ void ShowRunConfigPickerPopup(const PopupHandle& popup,
   );
 }
 
-void ShowGitBranchPickerPopup(const PopupHandle& popup,
-                              const ViewHandle& anchor,
-                              std::shared_ptr<IdeRuntime> runtime,
-                              std::vector<GitBranchInfo> branches,
-                              AnchorPlacement placement,
-                              PickerFooterAction footer_action,
-                              std::function<void(const std::string&)> on_switched) {
+void ShowGitBranchPickerPopup(const PopupHandle& popup, const ViewHandle& anchor, std::shared_ptr<IdeRuntime> runtime,
+    std::vector<GitBranchInfo> branches, AnchorPlacement placement, PickerFooterAction footer_action,
+    std::function<void(const std::string&)> on_switched) {
   (void)popup.Show(
       anchor,
       [runtime = std::move(runtime),

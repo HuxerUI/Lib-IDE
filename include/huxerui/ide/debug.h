@@ -35,9 +35,7 @@
 
 namespace huxerui::ide {
 
-// ---------------------------------------------------------------------------
 // Lifecycle & Console Classifications
-// ---------------------------------------------------------------------------
 
 /// @brief Operational lifecycle status of the active DAP debug session managed by `DebugManager`.
 enum class DebugSessionStatus : std::uint8_t {
@@ -71,9 +69,7 @@ enum class DebugConsoleCategory : std::uint8_t {
   Error = 5,
 };
 
-// ---------------------------------------------------------------------------
 // Provider Metadata & Debug Domain Models
-// ---------------------------------------------------------------------------
 
 /// @brief Static metadata describing a registered `sdk::DebugProvider`.
 struct DebugProviderDescriptor {
@@ -271,10 +267,6 @@ struct DebugServiceSnapshot {
   bool operator==(const DebugServiceSnapshot&) const = default;
 };
 
-// ---------------------------------------------------------------------------
-// DebugManager
-// ---------------------------------------------------------------------------
-
 /// @brief Coordinates DAP debug adapters, breakpoints, execution stepping, call stacks,
 ///        lazy variable trees, watches, and Debug Console evaluation across the workbench.
 class DebugManager final {
@@ -283,16 +275,13 @@ public:
   /// @param workspace Shared `WorkspaceService` supplying the active workspace root for persistence.
   /// @param documents Shared `DocumentManager` used to track document edits for breakpoint shifting.
   /// @param projects Shared `ProjectManager` used for pre-launch builds and `PrepareDebugAsync()`.
-  DebugManager(
-      std::shared_ptr<WorkspaceService> workspace,
-      std::shared_ptr<DocumentManager> documents,
-      std::shared_ptr<ProjectManager> projects
-  );
+  DebugManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
+      std::shared_ptr<ProjectManager> projects);
   DebugManager(const DebugManager&) = delete;
   DebugManager& operator=(const DebugManager&) = delete;
   ~DebugManager();
 
-  // -- Runtime Binding & Configuration -------------------------------------
+  // Runtime Binding & Configuration
 
   /// @brief Binds the owning application `TaskScope` so background DAP I/O marshals onto the UI thread.
   /// @param scope Active UI-thread `TaskScope`.
@@ -318,7 +307,7 @@ public:
   /// @return `true` when pre-launch build is active.
   bool IsBuildBeforeLaunchEnabled() const noexcept;
 
-  // -- DebugProvider Registration ------------------------------------------
+  // DebugProvider Registration
 
   /// @brief Registers a `sdk::DebugProvider` responsible for resolving one or more DAP adapter IDs.
   /// @param descriptor Provider metadata including supported `adapter_ids` and priority.
@@ -344,7 +333,7 @@ public:
   /// @return Ordered vector of `DebugProviderDescriptor`.
   std::vector<DebugProviderDescriptor> RegisteredProviders() const;
 
-  // -- Session Launch & Execution Controls ---------------------------------
+  // Session Launch & Execution Controls
 
   /// @brief Reports whether the currently active project run configuration supports debugging on this host.
   /// @return `true` when debugging can be initiated.
@@ -392,7 +381,7 @@ public:
   /// @return Lazy `Task` completing once the adapter and debuggee process tree have exited.
   Task<void> StopAsync();
 
-  // -- Breakpoint Management -----------------------------------------------
+  // Breakpoint Management
 
   /// @brief Toggles a breakpoint at `(uri, line)`: removes existing breakpoint on that line or adds a new one.
   /// @param uri Canonical document URI.
@@ -417,12 +406,8 @@ public:
   /// @param hit_condition Optional hit-count condition expression.
   /// @param log_message Optional logpoint message template.
   /// @return `true` if the breakpoint was found and updated.
-  bool SetBreakpointCondition(
-      std::uint64_t id,
-      std::string condition,
-      std::string hit_condition = {},
-      std::string log_message = {}
-  );
+  bool SetBreakpointCondition(std::uint64_t id, std::string condition, std::string hit_condition = {},
+      std::string log_message = {});
 
   /// @brief Removes a single breakpoint by identifier.
   /// @param id Breakpoint identifier.
@@ -445,7 +430,7 @@ public:
   /// @return Ordered snapshot vector of `DebugBreakpoint`s.
   std::vector<DebugBreakpoint> AllBreakpoints() const;
 
-  // -- Stack, Variables, Watches & Debug Console ---------------------------
+  // Stack, Variables, Watches & Debug Console
 
   /// @brief Switches the inspected thread and refreshes its call stack, scopes, locals, and watches.
   /// @param thread_id Target `DebugThread::id`.
@@ -496,7 +481,7 @@ public:
   /// @brief Clears all buffered entries in the Debug Console.
   void ClearConsole();
 
-  // -- Workspace & Document Lifecycle Hooks --------------------------------
+  // Workspace & Document Lifecycle Hooks
 
   /// @brief Adjusts stored breakpoint line numbers in response to incremental `DocumentEventBus` edits.
   /// @param evt Document event emitted by `DocumentManager`.
@@ -506,7 +491,7 @@ public:
   /// @return Lazy `Task` completing once persistence load finishes.
   Task<void> ResetAndRestoreForWorkspaceAsync();
 
-  // -- Snapshots & Event Subscriptions -------------------------------------
+  // Snapshots & Event Subscriptions
 
   /// @brief Returns a thread-safe copy of the latest `DebugServiceSnapshot`.
   /// @return Immutable snapshot copy.
@@ -524,9 +509,7 @@ public:
   /// @brief Subscribes to active stopped-frame changes (fires with `std::nullopt` when running or idle).
   /// @param listener Callback invoked whenever `active_frame` changes.
   /// @return Move-only RAII `IdeSubscription` cancelling the registration on destruction or `Reset()`.
-  IdeSubscription SubscribeStoppedFrameChanged(
-      std::function<void(const std::optional<DebugStackFrame>&)> listener
-  );
+  IdeSubscription SubscribeStoppedFrameChanged(std::function<void(const std::optional<DebugStackFrame>&)> listener);
 
 private:
   struct Impl;

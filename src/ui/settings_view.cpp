@@ -52,10 +52,7 @@ std::string FormatNumericValue(const SettingDescriptor& desc, const SettingValue
 }
 
 [[huxerui::composable]]
-View SettingsToolbarButton(std::string label,
-                           bool active,
-                           std::string tooltip,
-                           std::function<void()> on_click) {
+View SettingsToolbarButton(std::string label, bool active, std::string tooltip, std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -104,9 +101,7 @@ View SettingsToolbarButton(std::string label,
 }
 
 [[huxerui::composable]]
-View SettingsToolbarIconButton(VectorAsset icon,
-                               std::string tooltip,
-                               std::function<void()> on_click) {
+View SettingsToolbarIconButton(VectorAsset icon, std::string tooltip, std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -191,9 +186,7 @@ View SettingsNavRow(const std::shared_ptr<SettingsNavNode>& node, bool selected)
 }
 
 [[huxerui::composable]]
-View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry,
-                        SettingDescriptor desc,
-                        bool show_plugin_badge) {
+View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc, bool show_plugin_badge) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -396,9 +389,8 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry,
 } // namespace
 
 [[huxerui::composable]]
-View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry,
-                              SettingDescriptor desc,
-                              bool show_plugin_badge) {
+View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc,
+    bool show_plugin_badge) {
   return SettingRowCardImpl(std::move(registry), std::move(desc), show_plugin_badge);
 }
 
@@ -595,10 +587,8 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   const bool show_cat_reset = (!cur_cat.empty() && current_cat_modified > 0 && reset_icon.has_value());
   const std::string reset_all_title = UseIdeString(s::settings_reset_all_title, "Reset All Settings?");
-  const std::string reset_all_body = UseIdeFormat(
-      StringVariant::Format(s::settings_reset_all_body_fmt, total_modified),
-      "Restore " + std::to_string(total_modified) + " modified setting(s) back to defaults?"
-  );
+  const std::string reset_all_body = UseIdeFormat(StringVariant::Format(s::settings_reset_all_body_fmt, total_modified),
+      "Restore " + std::to_string(total_modified) + " modified setting(s) back to defaults?");
   const std::string reset_all_label = UseIdeString(s::settings_reset_all, "Reset All");
   const std::string cancel_label = UseIdeString(s::common_cancel, "Cancel");
 
@@ -723,8 +713,8 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
             }
         )
             .Children([](const std::shared_ptr<SettingsNavNode>& node) { return node->children; })
-            .OnExpandedChanged([collapsed_cats, selected_cat, selected_sub](const std::shared_ptr<SettingsNavNode>& node,
-                                                                            bool expanded) {
+            .OnExpandedChanged([collapsed_cats, selected_cat, selected_sub](
+                const std::shared_ptr<SettingsNavNode>& node, bool expanded) {
               if (!node || node->children.empty()) {
                 return;
               }

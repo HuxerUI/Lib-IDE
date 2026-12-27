@@ -13,9 +13,8 @@ using namespace huxerui;
 
 namespace {
 
-std::string ResolveNibString(const ide::SettingsRegistry* settings,
-                             StringResource resource,
-                             std::string_view fallback) {
+std::string ResolveNibString(const ide::SettingsRegistry* settings, StringResource resource,
+    std::string_view fallback) {
   try {
     if (const auto resources = UseService<Resources>()) {
       const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
@@ -31,9 +30,7 @@ std::string ResolveNibString(const ide::SettingsRegistry* settings,
   return std::string(fallback);
 }
 
-std::string ResolveNibFormat(const ide::SettingsRegistry* settings,
-                             StringVariant value,
-                             std::string_view fallback) {
+std::string ResolveNibFormat(const ide::SettingsRegistry* settings, StringVariant value, std::string_view fallback) {
   try {
     if (const auto resources = UseService<Resources>()) {
       const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
@@ -69,8 +66,7 @@ void RegisterNibAboutCommand(ide::IdeRuntime& runtime) {
         [settings, wb, caps, syn, holder = std::move(holder)](std::string_view) {
           const auto count = syn->RegisteredLanguages().size();
           wb->SetStatusMessage(
-              ResolveNibFormat(
-                  settings.get(),
+              ResolveNibFormat(settings.get(),
                   StringVariant::Format(app::strings::about_status_fmt, caps.platform_name, count),
                   "Nib IDE · Platform: " + caps.platform_name + " · " + std::to_string(count) + " grammars"),
               false

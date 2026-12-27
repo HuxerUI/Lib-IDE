@@ -105,7 +105,7 @@ std::optional<SettingValue> NormalizeValue(const SettingDescriptor& desc, Settin
       }
       if (desc.max_value > desc.min_value) {
         v = std::clamp<std::int64_t>(v, static_cast<std::int64_t>(desc.min_value),
-                                     static_cast<std::int64_t>(desc.max_value));
+            static_cast<std::int64_t>(desc.max_value));
       }
       return SettingValue{v};
     }
@@ -142,10 +142,6 @@ std::optional<SettingValue> NormalizeValue(const SettingDescriptor& desc, Settin
 }
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-// SettingsRegistry::Impl
-// ---------------------------------------------------------------------------
 
 struct SettingsRegistry::Impl final {
   struct ListenerEntry {
@@ -202,10 +198,6 @@ struct SettingsRegistry::Impl final {
     });
   }
 };
-
-// ---------------------------------------------------------------------------
-// SettingsRegistry
-// ---------------------------------------------------------------------------
 
 SettingsRegistry::SettingsRegistry() : impl_(std::make_shared<Impl>()) {}
 
@@ -582,10 +574,8 @@ Task<void> SettingsRegistry::LoadFromStoreAsync() {
   }
 }
 
-SettingsRegistry::Subscription SettingsRegistry::Subscribe(
-    std::string id,
-    std::function<void(const std::string&, const SettingValue&)> listener
-) {
+SettingsRegistry::Subscription SettingsRegistry::Subscribe(std::string id,
+    std::function<void(const std::string&, const SettingValue&)> listener) {
   std::uint64_t token = 0;
   {
     std::lock_guard lock(impl_->mutex);

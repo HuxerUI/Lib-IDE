@@ -52,9 +52,7 @@ Color CommitDeltaColor(std::string_view letter, const IdePalette& pal) noexcept 
   return pal.git_modified;
 }
 
-// ---------------------------------------------------------------------------
 // Compacted Directory Tree Model (VS Code / JetBrains style folder compaction)
-// ---------------------------------------------------------------------------
 
 struct GitTreeLeaf {
   std::string rel_path;
@@ -136,9 +134,7 @@ std::unique_ptr<GitTreeNode> BuildCompactedTree(const std::vector<GitTreeLeaf>& 
   return root;
 }
 
-// ---------------------------------------------------------------------------
 // Unified SDK TreeView Model for Source Control (Sections, Folders, Files, Commits)
-// ---------------------------------------------------------------------------
 
 enum class GitScmItemKind : std::uint8_t {
   Section,
@@ -169,12 +165,8 @@ struct GitScmItem final {
 };
 
 [[huxerui::composable]]
-View GitSectionRow(std::string title,
-                   std::size_t count,
-                   bool show_count,
-                   bool staged_section,
-                   std::function<void()> on_stage_all,
-                   std::function<void()> on_discard_all) {
+View GitSectionRow(std::string title, std::size_t count, bool show_count, bool staged_section,
+    std::function<void()> on_stage_all, std::function<void()> on_discard_all) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto plus_icon = ResolveIdeIcon("plus", 13.0F);
@@ -215,17 +207,9 @@ View GitSectionRow(std::string title,
 }
 
 [[huxerui::composable]]
-View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
-                  std::string work_uri,
-                  std::string rel_path,
-                  std::string letter,
-                  Color badge_color,
-                  bool staged,
-                  bool flat_view,
-                  std::function<void()> on_open_diff,
-                  std::function<void()> on_open_file,
-                  std::function<void()> on_toggle_stage,
-                  std::function<void()> on_discard) {
+View GitChangeRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, std::string rel_path, std::string letter,
+    Color badge_color, bool staged, bool flat_view, std::function<void()> on_open_diff,
+    std::function<void()> on_open_file, std::function<void()> on_toggle_stage, std::function<void()> on_discard) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
@@ -322,13 +306,8 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime,
 }
 
 [[huxerui::composable]]
-View GitFolderRow(std::string folder_label,
-                  std::string full_dir_path,
-                  std::size_t file_count,
-                  bool expanded,
-                  bool staged,
-                  std::function<void()> on_toggle_stage_folder,
-                  std::function<void()> on_discard_folder) {
+View GitFolderRow(std::string folder_label, std::string full_dir_path, std::size_t file_count, bool expanded,
+    bool staged, std::function<void()> on_toggle_stage_folder, std::function<void()> on_discard_folder) {
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
@@ -421,11 +400,8 @@ View GitCommitItemRow(std::string subject, std::string short_id, std::string too
 }
 
 [[huxerui::composable]]
-View GitCommitFileRow(std::string label,
-                      std::string secondary,
-                      std::string rel_path,
-                      std::string status_letter,
-                      Color status_color) {
+View GitCommitFileRow(std::string label, std::string secondary, std::string rel_path, std::string status_letter,
+    Color status_color) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto fi = ResolveFileIcon(label, false, false, 12.5F);
@@ -750,7 +726,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const bool is_amend = amend_mode;
 
   auto build_change_children = [&](const std::vector<GitTreeLeaf>& leaves,
-                                   bool staged) -> std::vector<std::shared_ptr<GitScmItem>> {
+      bool staged) -> std::vector<std::shared_ptr<GitScmItem>> {
     std::vector<std::shared_ptr<GitScmItem>> out;
     if (leaves.empty()) {
       return out;
@@ -803,7 +779,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   };
 
   auto open_commit_delta = [runtime, tasks](const std::string& cid, const std::string& short_id,
-                                            const std::string& path) {
+      const std::string& path) {
     tasks.Launch([runtime, cid, short_id, path]() -> Task<void> {
       auto before = co_await runtime->Git()->ReadCommitFileTextAsync(cid + "~1", path);
       auto after = co_await runtime->Git()->ReadCommitFileTextAsync(cid, path);
@@ -1362,7 +1338,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         .Children([](const std::shared_ptr<GitScmItem>& item) { return item->children; })
         .OnExpandedChanged([runtime, tasks, staged_open, changes_open, commits_open, collapsed_dirs, load_commits,
                             expanded_commit_id, expanded_commit_files](const std::shared_ptr<GitScmItem>& item,
-                                                                       bool expanded) {
+                                bool expanded) {
           if (!item) {
             return;
           }
@@ -1402,8 +1378,8 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
             }
           }
         })
-        .OnSelectionChanged([selected_key, open_diff_for_path, open_commit_delta](const std::shared_ptr<GitScmItem>& item,
-                                                                                  bool selected) {
+        .OnSelectionChanged([selected_key, open_diff_for_path, open_commit_delta](
+            const std::shared_ptr<GitScmItem>& item, bool selected) {
           if (!item || !selected) {
             return;
           }

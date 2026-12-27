@@ -273,59 +273,28 @@ struct ResolvedCompletionDetails {
 
 /// Friend bridge exposing non-lossy language decoration queries and refresh hooks to editor views.
 struct LanguageInternal final {
-  static Task<DetailedCompletionResult> CompleteDetailedAsync(
-      LanguageManager& manager,
-      std::string uri,
-      TextPosition position,
-      int trigger_kind,
-      std::optional<std::string> trigger_character = std::nullopt
-  );
-  static Task<std::optional<ResolvedCompletionDetails>> ResolveCompletionItemAsync(
-      LanguageManager& manager,
-      std::string provider_id,
-      std::string raw_item_json
-  );
-  static Task<std::optional<std::vector<sdk::InlayHint>>> TryInlayHintsAsync(
-      LanguageManager& manager,
-      std::string uri,
-      TextRange range
-  );
-  static Task<std::optional<std::vector<sdk::SemanticToken>>> TrySemanticTokensAsync(
-      LanguageManager& manager,
-      std::string uri,
-      std::optional<TextRange> range = std::nullopt
-  );
+  static Task<DetailedCompletionResult> CompleteDetailedAsync(LanguageManager& manager, std::string uri,
+      TextPosition position, int trigger_kind, std::optional<std::string> trigger_character = std::nullopt);
+  static Task<std::optional<ResolvedCompletionDetails>> ResolveCompletionItemAsync(LanguageManager& manager,
+      std::string provider_id, std::string raw_item_json);
+  static Task<std::optional<std::vector<sdk::InlayHint>>> TryInlayHintsAsync(LanguageManager& manager, std::string uri,
+      TextRange range);
+  static Task<std::optional<std::vector<sdk::SemanticToken>>> TrySemanticTokensAsync(LanguageManager& manager,
+      std::string uri, std::optional<TextRange> range = std::nullopt);
   static bool HasActivePrimaryForUri(const LanguageManager& manager, std::string_view uri);
-  static IdeSubscription SubscribeDecorationsRefresh(
-      LanguageManager& manager,
-      std::function<void(LanguageDecorationRefreshKind kind)> listener
-  );
+  static IdeSubscription SubscribeDecorationsRefresh(LanguageManager& manager,
+      std::function<void(LanguageDecorationRefreshKind kind)> listener);
 
-  static Task<DetailedCompletionResult> TryAdapterCompleteDetailedAsync(
-      LspLanguageAdapter& adapter,
-      std::string uri,
-      sdk::TextPosition position,
-      int trigger_kind,
-      std::optional<std::string> trigger_character
-  );
-  static Task<std::optional<ResolvedCompletionDetails>> ResolveAdapterCompletionItemAsync(
-      LspLanguageAdapter& adapter,
-      std::string raw_item_json
-  );
-  static Task<std::optional<std::vector<sdk::InlayHint>>> TryAdapterInlayHintsAsync(
-      LspLanguageAdapter& adapter,
-      std::string uri,
-      sdk::TextRange range
-  );
-  static Task<std::optional<std::vector<sdk::SemanticToken>>> TryAdapterSemanticTokensAsync(
-      LspLanguageAdapter& adapter,
-      std::string uri,
-      std::optional<sdk::TextRange> range
-  );
-  static void SetAdapterDecorationsRefreshCallback(
-      LspLanguageAdapter& adapter,
-      std::function<void(LanguageDecorationRefreshKind kind)> callback
-  );
+  static Task<DetailedCompletionResult> TryAdapterCompleteDetailedAsync(LspLanguageAdapter& adapter, std::string uri,
+      sdk::TextPosition position, int trigger_kind, std::optional<std::string> trigger_character);
+  static Task<std::optional<ResolvedCompletionDetails>> ResolveAdapterCompletionItemAsync(LspLanguageAdapter& adapter,
+      std::string raw_item_json);
+  static Task<std::optional<std::vector<sdk::InlayHint>>> TryAdapterInlayHintsAsync(LspLanguageAdapter& adapter,
+      std::string uri, sdk::TextRange range);
+  static Task<std::optional<std::vector<sdk::SemanticToken>>> TryAdapterSemanticTokensAsync(LspLanguageAdapter& adapter,
+      std::string uri, std::optional<sdk::TextRange> range);
+  static void SetAdapterDecorationsRefreshCallback(LspLanguageAdapter& adapter,
+      std::function<void(LanguageDecorationRefreshKind kind)> callback);
 };
 
 /// Versioned category focus request emitted by `IdeRuntime::OpenSettingsTab(initial_category)`.
@@ -349,15 +318,9 @@ struct RuntimeInternal final {
   static std::optional<TaskScope> AppTaskScope(const IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-  static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(
-      IdeRuntime& runtime,
-      const std::shared_ptr<DocumentModel>& doc
-  );
-  static void FinishLargeFileLoad(
-      IdeRuntime& runtime,
-      std::string_view uri,
-      huxerui::codeeditor::Document loaded_doc
-  );
+  static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,
+      const std::shared_ptr<DocumentModel>& doc);
+  static void FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri, huxerui::codeeditor::Document loaded_doc);
   static std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> SharedKeyMap();
 #endif
 };

@@ -16,11 +16,8 @@
 namespace huxerui::ide::ui {
 
 [[huxerui::composable]]
-View IdeIconToggle(std::string icon_id,
-                   bool active,
-                   std::string tooltip,
-                   std::function<void()> on_click,
-                   float icon_size_dp) {
+View IdeIconToggle(std::string icon_id, bool active, std::string tooltip, std::function<void()> on_click,
+    float icon_size_dp) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -69,10 +66,7 @@ View IdeIconToggle(std::string icon_id,
 namespace {
 
 [[huxerui::composable]]
-View IconSegmentCell(IconSegmentOption opt,
-                     bool active,
-                     float icon_size_dp,
-                     std::function<void()> on_click) {
+View IconSegmentCell(IconSegmentOption opt, bool active, float icon_size_dp, std::function<void()> on_click) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -130,10 +124,8 @@ View IconSegmentCell(IconSegmentOption opt,
 } // namespace
 
 [[huxerui::composable]]
-View IdeIconSegmentGroup(std::vector<IconSegmentOption> options,
-                         std::size_t active_index,
-                         std::function<void(std::size_t)> on_select,
-                         float icon_size_dp) {
+View IdeIconSegmentGroup(std::vector<IconSegmentOption> options, std::size_t active_index,
+    std::function<void(std::size_t)> on_select, float icon_size_dp) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
@@ -305,11 +297,8 @@ struct OutputFollowTracker final {
 };
 
 [[huxerui::composable]]
-View OutputAutoScrollObserver(ScrollController scroll_ctrl,
-                              State<bool> auto_follow,
-                              std::shared_ptr<OutputFollowTracker> tracker,
-                              std::size_t row_count,
-                              std::uint64_t last_entry_id) {
+View OutputAutoScrollObserver(ScrollController scroll_ctrl, State<bool> auto_follow,
+    std::shared_ptr<OutputFollowTracker> tracker, std::size_t row_count, std::uint64_t last_entry_id) {
   const ScrollMetrics m = scroll_ctrl.Metrics();
   const bool follow_on = static_cast<bool>(auto_follow);
 

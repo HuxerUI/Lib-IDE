@@ -93,11 +93,8 @@ public:
     };
   }
 
-  Task<ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  Task<ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return ProjectSnapshot{
         .system_id = "mock-cmake",
         .root_uri = directory_uri,
@@ -112,15 +109,13 @@ public:
     co_return sdk::Subscription<>{};
   }
 
-  Task<std::int32_t> RunTaskAsync(
-      std::string, std::string, std::optional<std::string>, std::shared_ptr<sdk::OutputSink>
-  ) override {
+  Task<std::int32_t> RunTaskAsync(std::string, std::string, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(
-      std::string, std::string, std::optional<std::string>, std::shared_ptr<sdk::OutputSink>
-  ) override {
+  Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
@@ -128,9 +123,8 @@ public:
     co_return std::vector<sdk::TargetDevice>{};
   }
 
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string, std::string, std::optional<std::string>
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     co_return std::nullopt;
   }
 };
@@ -303,8 +297,7 @@ int main() {
     const std::filesystem::path ws_dir = temp_root / "hybrid_android_project";
     WriteTextFile(ws_dir / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.24)\nproject(DemoNative)\n");
     WriteTextFile(ws_dir / "settings.gradle", "rootProject.name = \"DemoAndroidApp\"\ninclude(\":app\")\n");
-    WriteTextFile(ws_dir / "build.gradle",
-                  "plugins { id 'com.android.application' version '8.5.0' apply false }\n");
+    WriteTextFile(ws_dir / "build.gradle", "plugins { id 'com.android.application' version '8.5.0' apply false }\n");
     WriteTextFile(ws_dir / "app" / "build.gradle",
                   "plugins { id 'com.android.application' }\n"
                   "android {\n"
@@ -656,11 +649,10 @@ int main() {
     std::filesystem::create_directories(hux_mod_ws / "src");
     std::filesystem::create_directories(plain_mcpp_ws / "src");
     WriteTextFile(hux_mod_ws / "mcpp.toml",
-                  "[package]\nname = \"pure_mod_app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhuxerui = \"0.5.0\"\n");
+        "[package]\nname = \"pure_mod_app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhuxerui = \"0.5.0\"\n");
     WriteTextFile(hux_mod_ws / "build.mcpp",
-                  "import mcpp;\nimport huxerui.rules;\nint main() { return huxerui::rules::configure({}) ? 0 : 1; }\n");
-    WriteTextFile(plain_mcpp_ws / "mcpp.toml",
-                  "[package]\nname = \"plain_cli\"\nversion = \"0.1.0\"\n");
+        "import mcpp;\nimport huxerui.rules;\nint main() { return huxerui::rules::configure({}) ? 0 : 1; }\n");
+    WriteTextFile(plain_mcpp_ws / "mcpp.toml", "[package]\nname = \"plain_cli\"\nversion = \"0.1.0\"\n");
 
     std::atomic<bool> hux_done{false};
     app_scope->Launch([&]() -> Task<void> {

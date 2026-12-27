@@ -52,15 +52,8 @@ struct ProblemsTreeController final {
 };
 
 [[huxerui::composable]]
-View SeverityFilterChip(
-    std::string key_id,
-    std::string icon_id,
-    std::uint32_t count,
-    Color accent,
-    bool active,
-    std::string tooltip,
-    std::function<void()> on_click
-) {
+View SeverityFilterChip(std::string key_id, std::string icon_id, std::uint32_t count, Color accent, bool active,
+    std::string tooltip, std::function<void()> on_click) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto icon = ResolveIdeIcon(icon_id, 12.5F);
@@ -297,8 +290,8 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
                  }
                  tree_rev = static_cast<std::uint64_t>(tree_rev) + 1;
                })
-               .OnSelectionChanged([runtime, tasks, tree_state, tree_rev](
-                                       const std::shared_ptr<ProblemTreeNode>& node, bool selected) {
+               .OnSelectionChanged([runtime, tasks, tree_state, tree_rev](const std::shared_ptr<ProblemTreeNode>& node,
+                   bool selected) {
                  if (!node || !selected) {
                    return;
                  }

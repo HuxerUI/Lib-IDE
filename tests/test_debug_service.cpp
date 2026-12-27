@@ -305,11 +305,8 @@ public:
   MockDebugProvider(std::string python_exe, std::string script_path)
       : python_exe_(std::move(python_exe)), script_path_(std::move(script_path)) {}
 
-  Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(
-      std::string adapter_id,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> ResolveLaunchSpecAsync(std::string adapter_id, std::string,
+      std::optional<std::string>) override {
     ++resolve_count;
     if (adapter_id != "mock-dap") {
       co_return std::nullopt;
@@ -345,11 +342,8 @@ public:
     };
   }
 
-  Task<ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  Task<ProjectSnapshot> SyncAsync(std::string directory_uri, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     ProjectSnapshot snap;
     snap.system_id = "mock-build";
     snap.root_uri = VfsRegistry::NormalizeUri(directory_uri);
@@ -371,12 +365,8 @@ public:
     co_return sdk::Subscription<>{};
   }
 
-  Task<std::int32_t> RunTaskAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  Task<std::int32_t> RunTaskAsync(std::string, std::string, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink> output) override {
     ++build_count;
     if (output) {
       co_await output->OnOutputAsync("Built DemoApp successfully\n", false);
@@ -384,12 +374,8 @@ public:
     co_return 0;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>
-  ) override {
+  Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
+      std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
@@ -399,11 +385,8 @@ public:
     };
   }
 
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string,
-      std::string,
-      std::optional<std::string>
-  ) override {
+  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
+      std::optional<std::string>) override {
     ++prepare_debug_count;
     co_return sdk::DapLaunchSpec{
         .adapter_id = "mock-dap",

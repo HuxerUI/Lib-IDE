@@ -42,35 +42,23 @@ public:
   ~DapClient();
 
   /// Spawns the adapter executable and starts non-blocking writer/stdout/stderr pump threads.
-  IoResult<void> Start(
-      DapClientConfig config,
-      std::optional<TaskScope> task_scope,
-      EventCallback on_event,
-      LogCallback on_stderr,
-      ExitCallback on_exit
-  );
+  IoResult<void> Start(DapClientConfig config, std::optional<TaskScope> task_scope, EventCallback on_event,
+      LogCallback on_stderr, ExitCallback on_exit);
 
   /// Enqueues a DAP request immediately without waiting for its response.
   std::shared_ptr<PendingDapRequest> StartRequest(std::string command, nlohmann::json arguments = nlohmann::json::object());
 
   /// Awaits a previously started DAP request off the UI thread with an optional timeout override.
-  Task<IoResult<nlohmann::json>> AwaitRequestAsync(
-      std::shared_ptr<PendingDapRequest> request,
-      std::int64_t timeout_override_ms = 0
-  );
+  Task<IoResult<nlohmann::json>> AwaitRequestAsync(std::shared_ptr<PendingDapRequest> request,
+      std::int64_t timeout_override_ms = 0);
 
   /// Sends a DAP request and awaits its JSON response body asynchronously.
-  Task<IoResult<nlohmann::json>> SendRequestAsync(
-      std::string command,
-      nlohmann::json arguments = nlohmann::json::object(),
-      std::int64_t timeout_override_ms = 0
-  );
+  Task<IoResult<nlohmann::json>> SendRequestAsync(std::string command,
+      nlohmann::json arguments = nlohmann::json::object(), std::int64_t timeout_override_ms = 0);
 
   /// Waits until the adapter emits `initialized`, `early_failure_guard` completes, or `timeout_ms` elapses.
-  Task<bool> WaitForInitializedAsync(
-      std::shared_ptr<PendingDapRequest> early_failure_guard,
-      std::int64_t timeout_ms = 8000
-  );
+  Task<bool> WaitForInitializedAsync(std::shared_ptr<PendingDapRequest> early_failure_guard,
+      std::int64_t timeout_ms = 8000);
 
   /// Reports whether the adapter transport is still open.
   bool IsOpen() const noexcept;

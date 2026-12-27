@@ -15,8 +15,7 @@ bool FileWatcher::IsSupported() noexcept {
 
 IoResult<FileWatcher> FileWatcher::Start(WatchOptions, WatchCallback) {
   return IoResult<FileWatcher>::Failure(
-      {IoErrorCode::Unsupported, "Local filesystem watching is unsupported on this platform"}
-  );
+      {IoErrorCode::Unsupported, "Local filesystem watching is unsupported on this platform"});
 }
 
 void FileWatcher::Stop() {}

@@ -104,10 +104,8 @@ std::optional<std::string> GetEnvString(const char* name) {
 #endif
 }
 
-huxerui::Task<std::int32_t> EmitCommandAndRunAsync(
-    huxerui::process::ProcessOptions opts,
-    std::shared_ptr<sdk::OutputSink> output
-) {
+huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOptions opts,
+    std::shared_ptr<sdk::OutputSink> output) {
   using namespace huxerui::process;
   const auto inv_stop = co_await pk::GetInvocationStopToken();
 
@@ -319,11 +317,8 @@ public:
     };
   }
 
-  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(
-      std::string directory_uri,
-      std::optional<std::string> requested_variant_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<sdk::ProjectSnapshot> SyncAsync(std::string directory_uri,
+      std::optional<std::string> requested_variant_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return sdk::ProjectSnapshot{};
@@ -526,19 +521,13 @@ public:
     co_return snap;
   }
 
-  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(
-      std::string,
-      std::shared_ptr<sdk::ProjectEventSink>
-  ) override {
+  huxerui::Task<sdk::Subscription<>> SubscribeEventsAsync(std::string,
+      std::shared_ptr<sdk::ProjectEventSink>) override {
     co_return sdk::Subscription<>{};
   }
 
-  huxerui::Task<std::int32_t> RunTaskAsync(
-      std::string directory_uri,
-      std::string task_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -587,12 +576,8 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output
-  ) override {
+  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
+      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -645,8 +630,8 @@ public:
     if (const auto local = huxerui::ide::UriToLocalPath(directory_uri)) {
       spec.working_directory = *local;
     }
-    const auto cap = co_await huxerui::process::Process::RunToCompletionAsync(
-        std::move(spec), std::chrono::milliseconds{6000});
+    const auto cap = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
+        std::chrono::milliseconds{6000});
     if (cap.Succeeded() && cap->exit.exit_code == 0 && !cap->stdout_text.empty()) {
       AppendParsedCliDevices(cap->stdout_text, devices);
     }
@@ -661,11 +646,8 @@ public:
     co_return devices;
   }
 
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(
-      std::string directory_uri,
-      std::string run_config_id,
-      std::optional<std::string> device_id
-  ) override {
+  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
+      std::string run_config_id, std::optional<std::string> device_id) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     const std::string host_plat = HostDesktopPlatform();
     if (!local_opt || host_plat.empty()) {
@@ -758,11 +740,8 @@ private:
     HuxerPlan plan;
     plan.marker_paths.push_back(file_path);
     if (open != std::string::npos && close != std::string::npos) {
-      const auto json = nlohmann::json::parse(
-          std::string_view(*text).substr(open + 3, close - (open + 3)),
-          nullptr,
-          false
-      );
+      const auto json = nlohmann::json::parse(std::string_view(*text).substr(open + 3, close - (open + 3)), nullptr,
+          false);
       if (json.is_object()) {
         auto get_str = [&json](const char* key, std::string fallback) -> std::string {
           if (const auto it = json.find(key); it != json.end() && it->is_string()) {
@@ -885,12 +864,8 @@ private:
     return out;
   }
 
-  static std::optional<std::filesystem::path> LocateBuiltDesktopExecutable(
-      const std::filesystem::path& project_dir,
-      const std::string& platform,
-      const std::string& variant,
-      const std::string& target_name
-  ) {
+  static std::optional<std::filesystem::path> LocateBuiltDesktopExecutable(const std::filesystem::path& project_dir,
+      const std::string& platform, const std::string& variant, const std::string& target_name) {
     const std::filesystem::path hux_build = project_dir / ".huxerui" / "build";
     std::error_code ec;
     if (!std::filesystem::is_directory(hux_build, ec)) {
@@ -983,12 +958,8 @@ private:
     return std::nullopt;
   }
 
-  static std::optional<std::string> FindExistingCompileCommandsDir(
-      const std::filesystem::path& root,
-      const std::vector<ExampleEntry>& examples,
-      const std::string& platform,
-      const std::string& variant
-  ) {
+  static std::optional<std::string> FindExistingCompileCommandsDir(const std::filesystem::path& root,
+      const std::vector<ExampleEntry>& examples, const std::string& platform, const std::string& variant) {
     auto probe_base = [&](const std::filesystem::path& project_dir) -> std::optional<std::string> {
       std::error_code ec;
       const std::filesystem::path hux_build = project_dir / ".huxerui" / "build";
@@ -1191,6 +1162,5 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_huxerui::HuxerUIProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems
-    )
+        huxerui::ide::sdk::ProjectSystems)
 )

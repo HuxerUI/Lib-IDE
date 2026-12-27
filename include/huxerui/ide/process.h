@@ -25,9 +25,7 @@
 
 namespace huxerui::ide {
 
-// ---------------------------------------------------------------------------
 // Cooperative Streaming Subprocess Execution (Public Facade over libs/process)
-// ---------------------------------------------------------------------------
 
 /// @brief Specification for launching an external build tool, CLI, or compiled executable.
 struct IdeProcessSpec {
@@ -86,24 +84,16 @@ bool IsSubprocessSupported() noexcept;
 /// @param cancel Optional cooperative cancellation token wired to `ProjectManager::StopActive()`.
 /// @return Lazy `Task` resolving to the process exit code (`0` on success), or an `IoError`
 ///         (`IoErrorCode::Unsupported` on iOS/Web, `IoErrorCode::Timeout` on timeout).
-Task<IoResult<std::int32_t>> RunProcessStreamingAsync(
-    IdeProcessSpec spec,
-    std::shared_ptr<sdk::OutputSink> output = nullptr,
-    std::shared_ptr<IdeProcessCancelToken> cancel = nullptr
-);
+Task<IoResult<std::int32_t>> RunProcessStreamingAsync(IdeProcessSpec spec,
+    std::shared_ptr<sdk::OutputSink> output = nullptr, std::shared_ptr<IdeProcessCancelToken> cancel = nullptr);
 
 /// @brief Runs a short-lived command (such as `cmake --version`) and captures stdout.
 /// @param spec Command specification (`timeout_ms` defaults to 15 seconds when `0`).
 /// @param max_output_bytes Per-stream RAM capture cap (default `4 MiB`).
 /// @return Lazy `Task` resolving to captured stdout text when exit code is `0`, or an `IoError`.
-Task<IoResult<std::string>> RunProcessCaptureAsync(
-    IdeProcessSpec spec,
-    std::size_t max_output_bytes = 4 * 1024 * 1024
-);
+Task<IoResult<std::string>> RunProcessCaptureAsync(IdeProcessSpec spec, std::size_t max_output_bytes = 4 * 1024 * 1024);
 
-// ---------------------------------------------------------------------------
 // Build / Run Output Diagnostics & Log Parsing
-// ---------------------------------------------------------------------------
 
 /// @brief Classification of one formatted line in the Build & Run output log.
 enum class BuildLogSeverity : std::uint8_t {
@@ -148,11 +138,8 @@ struct BuildLogLine {
 };
 
 /// @brief Custom build-log line matcher returning a clickable `BuildDiagnosticLink` when matched.
-using BuildLogParser = std::function<std::optional<BuildDiagnosticLink>(
-    std::string_view clean_line,
-    bool is_stderr,
-    std::string_view base_directory_path
-)>;
+using BuildLogParser = std::function<std::optional<BuildDiagnosticLink>(std::string_view clean_line, bool is_stderr,
+    std::string_view base_directory_path)>;
 
 /// @brief Strips ANSI SGR/CSI/OSC escape sequences from terminal/compiler output.
 /// @param input Raw output chunk or line.
@@ -168,11 +155,7 @@ std::string StripAnsiSequences(std::string_view input);
 /// @param is_stderr Whether the line came from standard error.
 /// @param base_directory_path Optional local base directory used to resolve relative diagnostic paths.
 /// @return Structured `BuildLogLine` with optional `BuildDiagnosticLink`.
-BuildLogLine ParseBuildLogLine(
-    std::string_view raw_line,
-    bool is_stderr,
-    std::string_view base_directory_path = {}
-);
+BuildLogLine ParseBuildLogLine(std::string_view raw_line, bool is_stderr, std::string_view base_directory_path = {});
 
 } // namespace huxerui::ide
 

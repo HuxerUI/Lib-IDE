@@ -69,12 +69,8 @@ struct DebugConsoleHistory final {
   std::size_t last_scrolled_count = 0;
 };
 
-std::shared_ptr<VariableTreeNode> BuildVariableSubtree(
-    const DebugVariable& var,
-    const std::string& parent_path,
-    const std::map<std::int64_t, std::vector<DebugVariable>>& cache,
-    int depth
-) {
+std::shared_ptr<VariableTreeNode> BuildVariableSubtree(const DebugVariable& var, const std::string& parent_path,
+    const std::map<std::int64_t, std::vector<DebugVariable>>& cache, int depth) {
   auto node = std::make_shared<VariableTreeNode>();
   node->id = parent_path + "/" + var.name + "#" + std::to_string(var.variables_reference);
   node->name = var.name;
@@ -149,14 +145,8 @@ View DebugSubheaderBar(std::string title, std::optional<std::size_t> count = std
 }
 
 [[huxerui::composable]]
-View DebugTabPill(
-    std::string label,
-    std::optional<std::size_t> count,
-    bool show_unread_dot,
-    bool active,
-    std::function<void()> on_click,
-    std::string key
-) {
+View DebugTabPill(std::string label, std::optional<std::size_t> count, bool show_unread_dot, bool active,
+    std::function<void()> on_click, std::string key) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -241,15 +231,9 @@ View DebugSegmentedTrack(std::vector<View> items, const IdeWorkbenchStyle& wb_st
 }
 
 [[huxerui::composable]]
-View DebugSessionToolbar(
-    std::shared_ptr<IdeRuntime> runtime,
-    const DebugServiceSnapshot& snap,
-    bool narrow_layout,
-    std::size_t active_tab,
-    std::size_t breakpoint_count,
-    bool has_unread_console,
-    std::function<void(std::size_t)> on_select_tab
-) {
+View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapshot& snap, bool narrow_layout,
+    std::size_t active_tab, std::size_t breakpoint_count, bool has_unread_console,
+    std::function<void(std::size_t)> on_select_tab) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
@@ -516,11 +500,7 @@ View DebugSessionToolbar(
 }
 
 [[huxerui::composable]]
-View CallStackRowView(
-    std::shared_ptr<IdeRuntime> runtime,
-    DebugStackFrame frame,
-    bool active
-) {
+View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame, bool active) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -871,8 +851,8 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
                     }
                 )
                     .Children([](const std::shared_ptr<VariableTreeNode>& node) { return node->children; })
-                    .OnExpandedChanged([runtime, tasks, vst, tree_rev](
-                                           const std::shared_ptr<VariableTreeNode>& node, bool expanded) {
+                    .OnExpandedChanged([runtime, tasks, vst, tree_rev](const std::shared_ptr<VariableTreeNode>& node,
+                        bool expanded) {
                       if (!node) {
                         return;
                       }
@@ -924,13 +904,8 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
 }
 
 [[huxerui::composable]]
-View BreakpointRowView(
-    std::shared_ptr<IdeRuntime> runtime,
-    DebugBreakpoint bp,
-    bool is_session_active,
-    std::function<void()> on_edit,
-    std::function<void()> on_remove
-) {
+View BreakpointRowView(std::shared_ptr<IdeRuntime> runtime, DebugBreakpoint bp, bool is_session_active,
+    std::function<void()> on_edit, std::function<void()> on_remove) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -1130,10 +1105,7 @@ View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnap
 }
 
 [[huxerui::composable]]
-View DebugConsoleRowView(
-    std::shared_ptr<IdeRuntime> runtime,
-    DebugConsoleEntry entry
-) {
+View DebugConsoleRowView(std::shared_ptr<IdeRuntime> runtime, DebugConsoleEntry entry) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
