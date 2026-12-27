@@ -68,10 +68,6 @@ huxerui_use_library(nib
         PATH "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 
-if (NOT HUXERUI_LIBRARY_GRAPH_ONLY AND TARGET nlohmann_json::nlohmann_json)
-    target_link_libraries(nib PRIVATE nlohmann_json::nlohmann_json)
-endif ()
-
 if (HUXERUI_IDE_ENABLE_PLUGINKIT)
     hpk_use_worker(nib)
     if (NOT HUXERUI_LIBRARY_GRAPH_ONLY AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)

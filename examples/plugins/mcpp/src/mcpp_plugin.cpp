@@ -1401,6 +1401,32 @@ private:
   std::set<std::string> initial_probed_roots_;
 };
 
+class McpplsLspServerProvider final : public sdk::LspServerProvider {
+public:
+  explicit McpplsLspServerProvider(const pk::PluginContext& context)
+      : custom_mcpp_path_(ReadSettingString(context.Settings(), "mcpp_path")) {}
+
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
+      sdk::LanguageWorkspaceEnv
+  ) override {
+    std::vector<std::string> args = {"serve"};
+    if (!custom_mcpp_path_.empty()) {
+      args.push_back("--mcpp");
+      args.push_back(custom_mcpp_path_);
+    }
+    co_return sdk::LspLaunchSpec{
+        .executable = {},
+        .arguments = std::move(args),
+        .initialization_options_json = {},
+        .environment = {},
+        .request_timeout_ms = 10000,
+    };
+  }
+
+private:
+  std::string custom_mcpp_path_;
+};
+
 std::optional<ActiveProjectContext> LoadActiveProjectContext(const std::string& root_dir) {
   if (root_dir.empty()) {
     return std::nullopt;
@@ -1424,6 +1450,9 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_mcpp::McppProjectSystem>(
         huxerui::ide::sdk::ProjectSystems
+    ),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_mcpp::McpplsLspServerProvider>(
+        huxerui::ide::sdk::LspServerProviders
     ),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, nib_mcpp::McppToolPanelProvider>(
         huxerui::ide::sdk::ToolPanelProviders

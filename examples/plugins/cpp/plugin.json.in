@@ -40,6 +40,34 @@
       }
     },
     {
+      "point": "huxerui.ide.lsp-server-providers",
+      "metadata": {
+        "provider_id": "nib.lsp.clice",
+        "display_name": "clice",
+        "language_ids": ["c", "cpp", "objc"],
+        "role": "primary",
+        "priority": 100,
+        "executable": "clice",
+        "executable_setting_key": "clice_path",
+        "base_arguments": ["--mode=pipe"],
+        "trigger_characters": [".", ":", ">", "/", "<", "\""]
+      }
+    },
+    {
+      "point": "huxerui.ide.lsp-server-providers",
+      "metadata": {
+        "provider_id": "nib.lsp.clangd",
+        "display_name": "clangd",
+        "language_ids": ["c", "cpp", "objc"],
+        "role": "primary",
+        "priority": 50,
+        "executable": "clangd",
+        "executable_setting_key": "clangd_path",
+        "base_arguments": ["--background-index", "--pch-storage=memory", "--header-insertion=iwyu"],
+        "trigger_characters": [".", ":", ">", "/", "<", "\""]
+      }
+    },
+    {
       "point": "huxerui.ide.debug-providers",
       "metadata": {
         "provider_id": "lldb-dap",
@@ -69,6 +97,20 @@
       "type": "string",
       "title": {"resource": "nib_cpp_res:strings/setting_lldb_dap_path_title"},
       "description": {"resource": "nib_cpp_res:strings/setting_lldb_dap_path_desc"},
+      "default": ""
+    },
+    {
+      "key": "clice_path",
+      "type": "string",
+      "title": {"resource": "nib_cpp_res:strings/setting_clice_path_title"},
+      "description": {"resource": "nib_cpp_res:strings/setting_clice_path_desc"},
+      "default": ""
+    },
+    {
+      "key": "clangd_path",
+      "type": "string",
+      "title": {"resource": "nib_cpp_res:strings/setting_clangd_path_title"},
+      "description": {"resource": "nib_cpp_res:strings/setting_clangd_path_desc"},
       "default": ""
     }
   ]

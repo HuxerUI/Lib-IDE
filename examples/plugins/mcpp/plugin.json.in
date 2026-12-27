@@ -24,11 +24,25 @@
       }
     },
     {
+      "point": "huxerui.ide.lsp-server-providers",
+      "metadata": {
+        "provider_id": "nib.lsp.mcppls",
+        "display_name": "mcppls",
+        "language_ids": ["c", "cpp", "objc"],
+        "role": "primary",
+        "priority": 80,
+        "executable": "mcppls",
+        "executable_setting_key": "mcppls_path",
+        "base_arguments": ["serve"],
+        "trigger_characters": [".", ":", ">", "/", "<", "\""]
+      }
+    },
+    {
       "point": "huxerui.ide.tool-panel-providers",
       "metadata": {
         "id": "nib.mcpp.panel",
-        "title": "mcpp",
         "icon_id": "blocks",
+        "use_plugin_icon": true,
         "preferred_zone": "left",
         "allowed_zones": ["left", "right", "bottom"],
         "default_visible": false,
@@ -44,6 +58,13 @@
       "type": "string",
       "title": {"resource": "nib_mcpp_res:strings/setting_mcpp_path_title"},
       "description": {"resource": "nib_mcpp_res:strings/setting_mcpp_path_desc"},
+      "default": ""
+    },
+    {
+      "key": "mcppls_path",
+      "type": "string",
+      "title": {"resource": "nib_mcpp_res:strings/setting_mcppls_path_title"},
+      "description": {"resource": "nib_mcpp_res:strings/setting_mcppls_path_desc"},
       "default": ""
     },
     {

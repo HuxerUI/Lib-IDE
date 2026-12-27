@@ -1103,6 +1103,100 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// C/C++ Stdio LSP Server Providers (`clice`, `clangd`)
+// ---------------------------------------------------------------------------
+
+std::string BuildClangdInitOptionsJson(const sdk::LanguageWorkspaceEnv& env) {
+  std::vector<std::string> flags;
+  auto split_lines = [](std::string_view text) {
+    std::vector<std::string> items;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+      const std::size_t nl = text.find('\n', pos);
+      const std::string_view part =
+          (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+      if (!part.empty()) {
+        items.emplace_back(part);
+      }
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      pos = nl + 1;
+    }
+    return items;
+  };
+
+  if (const auto it = env.properties.find("cpp.standard"); it != env.properties.end() && !it->second.empty()) {
+    flags.push_back("-std=" + it->second);
+  }
+  if (const auto it = env.properties.find("cpp.system_include_dirs");
+      it != env.properties.end() && !it->second.empty()) {
+    for (const auto& dir : split_lines(it->second)) {
+      flags.push_back("-isystem");
+      flags.push_back(dir);
+    }
+  }
+  if (const auto it = env.properties.find("cpp.include_dirs"); it != env.properties.end() && !it->second.empty()) {
+    for (const auto& dir : split_lines(it->second)) {
+      flags.push_back("-I");
+      flags.push_back(dir);
+    }
+  }
+  if (const auto it = env.properties.find("cpp.extra_flags"); it != env.properties.end() && !it->second.empty()) {
+    for (const auto& flag : split_lines(it->second)) {
+      flags.push_back(flag);
+    }
+  }
+  if (flags.empty()) {
+    return {};
+  }
+  return nlohmann::json{{"fallbackFlags", std::move(flags)}}.dump();
+}
+
+class CliceLspServerProvider final : public sdk::LspServerProvider {
+public:
+  explicit CliceLspServerProvider(const pk::PluginContext&) {}
+
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
+      sdk::LanguageWorkspaceEnv
+  ) override {
+    co_return sdk::LspLaunchSpec{
+        .executable = {},
+        .arguments = {"--mode=pipe"},
+        .initialization_options_json = {},
+        .environment = {},
+        .request_timeout_ms = 10000,
+    };
+  }
+};
+
+class ClangdLspServerProvider final : public sdk::LspServerProvider {
+public:
+  explicit ClangdLspServerProvider(const pk::PluginContext&) {}
+
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
+      sdk::LanguageWorkspaceEnv env
+  ) override {
+    std::vector<std::string> args = {
+        "--background-index",
+        "--pch-storage=memory",
+        "--header-insertion=iwyu",
+    };
+    if (const auto it = env.properties.find("cpp.compile_commands_dir");
+        it != env.properties.end() && !it->second.empty()) {
+      args.push_back("--compile-commands-dir=" + it->second);
+    }
+    co_return sdk::LspLaunchSpec{
+        .executable = {},
+        .arguments = std::move(args),
+        .initialization_options_json = BuildClangdInitOptionsJson(env),
+        .environment = {},
+        .request_timeout_ms = 10000,
+    };
+  }
+};
+
+// ---------------------------------------------------------------------------
 // LLDB (lldb-dap) DebugProvider
 // ---------------------------------------------------------------------------
 
@@ -1206,6 +1300,12 @@ HPK_EXPORT_PLUGIN(
     ),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_cpp::MakefileProjectSystem>(
         huxerui::ide::sdk::ProjectSystems
+    ),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::CliceLspServerProvider>(
+        huxerui::ide::sdk::LspServerProviders
+    ),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::ClangdLspServerProvider>(
+        huxerui::ide::sdk::LspServerProviders
     ),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::DebugProvider, nib_cpp::LldbDapDebugProvider>(
         huxerui::ide::sdk::DebugProviders

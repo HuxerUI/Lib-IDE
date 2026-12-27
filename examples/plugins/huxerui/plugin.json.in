@@ -16,7 +16,7 @@
         "display_name": "HuxerUI",
         "icon_id": "layers",
         "priority": 95,
-        "manifest_patterns": ["HuxerUIProject.cmake"]
+        "manifest_patterns": ["HuxerUIProject.cmake", "build.mcpp", "mcpp.toml"]
       }
     }
   ],

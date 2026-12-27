@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -301,16 +302,20 @@ public:
     if (!local_opt) {
       co_return sdk::ProjectProbeResult{};
     }
-    const std::filesystem::path plan_path = std::filesystem::path(*local_opt) / "HuxerUIProject.cmake";
-    const auto plan = ParseHuxerProjectFile(plan_path);
+    const std::filesystem::path root(*local_opt);
+    const auto plan = ParseHuxerProjectRoot(root);
     if (!plan) {
       co_return sdk::ProjectProbeResult{};
     }
+    std::vector<std::string> markers;
+    for (const auto& m : plan->marker_paths) {
+      markers.push_back(huxerui::ide::LocalPathToUri(m.string()));
+    }
     co_return sdk::ProjectProbeResult{
         .detected = true,
-        .project_name = plan->name.empty() ? std::filesystem::path(*local_opt).filename().string() : plan->name,
+        .project_name = plan->name.empty() ? root.filename().string() : plan->name,
         .confidence = 95,
-        .marker_uris = {huxerui::ide::LocalPathToUri(plan_path.string())},
+        .marker_uris = std::move(markers),
     };
   }
 
@@ -324,7 +329,7 @@ public:
       co_return sdk::ProjectSnapshot{};
     }
     const std::filesystem::path root(*local_opt);
-    const auto plan = ParseHuxerProjectFile(root / "HuxerUIProject.cmake");
+    const auto plan = ParseHuxerProjectRoot(root);
     if (!plan) {
       co_return sdk::ProjectSnapshot{};
     }
@@ -360,11 +365,13 @@ public:
     };
     snap.active_variant_id = active_variant;
 
+    const std::vector<std::string> root_langs =
+        plan->is_mcpp_modules ? std::vector<std::string>{"cpp"} : std::vector<std::string>{"cpp", "cmake"};
     snap.modules.push_back(sdk::ProjectModule{
         .id = plan->target.empty() ? proj_name : plan->target,
         .name = proj_name,
         .root_uri = snap.root_uri,
-        .languages = {"cpp", "cmake"},
+        .languages = root_langs,
         .source_root_uris = {huxerui::ide::LocalPathToUri((root / "src").string())},
     });
 
@@ -376,7 +383,8 @@ public:
             .id = "example:" + ex.dir_name,
             .name = ex.display_name,
             .root_uri = huxerui::ide::LocalPathToUri(ex.dir_path.string()),
-            .languages = {"cpp", "cmake"},
+            .languages = ex.is_mcpp_modules ? std::vector<std::string>{"cpp"}
+                                            : std::vector<std::string>{"cpp", "cmake"},
             .source_root_uris = {huxerui::ide::LocalPathToUri((ex.dir_path / "src").string())},
         });
       }
@@ -675,12 +683,12 @@ public:
     if (run_config_id.starts_with("huxerui:run:example:")) {
       const std::string ex_dir = run_config_id.substr(std::string_view("huxerui:run:example:").size());
       project_dir = root / "examples" / ex_dir;
-      if (const auto ex_plan = ParseHuxerProjectFile(project_dir / "HuxerUIProject.cmake")) {
+      if (const auto ex_plan = ParseHuxerProjectRoot(project_dir)) {
         target_name = ex_plan->target.empty() ? ex_dir : ex_plan->target;
       } else {
         target_name = ex_dir;
       }
-    } else if (const auto root_plan = ParseHuxerProjectFile(root / "HuxerUIProject.cmake")) {
+    } else if (const auto root_plan = ParseHuxerProjectRoot(root)) {
       target_name = root_plan->target.empty() ? root.filename().string() : root_plan->target;
     }
 
@@ -707,16 +715,37 @@ private:
     std::string kind = "app";
     std::string name;
     std::string target;
+    bool is_mcpp_modules = false;
+    std::vector<std::filesystem::path> marker_paths;
   };
 
   struct ExampleEntry final {
     std::string dir_name;
     std::string display_name;
     std::filesystem::path dir_path;
+    bool is_mcpp_modules = false;
   };
 
   std::string ResolveCliExecutable() const {
     return custom_cli_path_.empty() ? std::string("huxerui") : custom_cli_path_;
+  }
+
+  static std::string TrimAscii(std::string_view input) {
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.front()))) {
+      input.remove_prefix(1);
+    }
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back()))) {
+      input.remove_suffix(1);
+    }
+    return std::string(input);
+  }
+
+  static std::string UnquoteTomlString(std::string_view raw) {
+    std::string s = TrimAscii(raw);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+      return s.substr(1, s.size() - 2);
+    }
+    return s;
   }
 
   static std::optional<HuxerPlan> ParseHuxerProjectFile(const std::filesystem::path& file_path) {
@@ -727,6 +756,7 @@ private:
     const std::size_t open = text->find("[=[");
     const std::size_t close = open == std::string::npos ? std::string::npos : text->find("]=]", open + 3);
     HuxerPlan plan;
+    plan.marker_paths.push_back(file_path);
     if (open != std::string::npos && close != std::string::npos) {
       const auto json = nlohmann::json::parse(
           std::string_view(*text).substr(open + 3, close - (open + 3)),
@@ -748,6 +778,84 @@ private:
     return plan;
   }
 
+  /// Detects pure C++ modules HuxerUI projects (`mcpp.toml` + `build.mcpp` importing `huxerui.rules`
+  /// or declaring `[package.metadata.huxerui]`) that do not carry a `HuxerUIProject.cmake` file.
+  static std::optional<HuxerPlan> ParseMcppHuxerProject(const std::filesystem::path& root) {
+    const std::filesystem::path toml_path = root / "mcpp.toml";
+    const auto toml_text = ReadLocalFileText(toml_path);
+    if (!toml_text) {
+      return std::nullopt;
+    }
+    const std::filesystem::path build_mcpp_path = root / "build.mcpp";
+    const auto build_text = ReadLocalFileText(build_mcpp_path);
+
+    bool has_huxerui_rules = false;
+    if (build_text) {
+      has_huxerui_rules = (build_text->find("huxerui.rules") != std::string::npos) ||
+                          (build_text->find("huxerui::rules") != std::string::npos);
+    }
+
+    bool has_huxerui_metadata = false;
+    bool has_lib_section = false;
+    bool has_metadata_library = false;
+    std::string pkg_name;
+    std::string current_section;
+
+    std::istringstream iss(*toml_text);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (const std::size_t hash = line.find('#'); hash != std::string::npos) {
+        line.erase(hash);
+      }
+      const std::string trimmed = TrimAscii(line);
+      if (trimmed.empty()) {
+        continue;
+      }
+      if (trimmed.front() == '[' && trimmed.back() == ']') {
+        current_section = TrimAscii(std::string_view(trimmed).substr(1, trimmed.size() - 2));
+        if (current_section == "package.metadata.huxerui") {
+          has_huxerui_metadata = true;
+        } else if (current_section == "lib") {
+          has_lib_section = true;
+        }
+        continue;
+      }
+      const std::size_t eq = trimmed.find('=');
+      if (eq == std::string::npos) {
+        continue;
+      }
+      const std::string key = TrimAscii(std::string_view(trimmed).substr(0, eq));
+      const std::string val = UnquoteTomlString(std::string_view(trimmed).substr(eq + 1));
+      if (current_section == "package" && key == "name" && pkg_name.empty()) {
+        pkg_name = val;
+      } else if (current_section == "package.metadata.huxerui" && key == "library" && !val.empty()) {
+        has_metadata_library = true;
+      }
+    }
+
+    if (!has_huxerui_rules && !has_huxerui_metadata) {
+      return std::nullopt;
+    }
+
+    HuxerPlan plan;
+    plan.kind = (has_metadata_library || has_lib_section) ? "library" : "app";
+    plan.name = pkg_name.empty() ? root.filename().string() : pkg_name;
+    plan.target = plan.name;
+    plan.is_mcpp_modules = true;
+    plan.marker_paths.push_back(toml_path);
+    if (build_text) {
+      plan.marker_paths.push_back(build_mcpp_path);
+    }
+    return plan;
+  }
+
+  static std::optional<HuxerPlan> ParseHuxerProjectRoot(const std::filesystem::path& root) {
+    if (auto cmake_plan = ParseHuxerProjectFile(root / "HuxerUIProject.cmake")) {
+      return cmake_plan;
+    }
+    return ParseMcppHuxerProject(root);
+  }
+
   static std::vector<ExampleEntry> DiscoverExamples(const std::filesystem::path& root) {
     std::vector<ExampleEntry> out;
     const std::filesystem::path examples_dir = root / "examples";
@@ -759,7 +867,7 @@ private:
       if (!entry.is_directory(ec)) {
         continue;
       }
-      const auto plan = ParseHuxerProjectFile(entry.path() / "HuxerUIProject.cmake");
+      const auto plan = ParseHuxerProjectRoot(entry.path());
       if (!plan) {
         continue;
       }
@@ -768,6 +876,7 @@ private:
           .dir_name = dir_name,
           .display_name = plan->name.empty() ? dir_name : plan->name,
           .dir_path = entry.path(),
+          .is_mcpp_modules = plan->is_mcpp_modules,
       });
     }
     std::sort(out.begin(), out.end(), [](const ExampleEntry& a, const ExampleEntry& b) {
@@ -925,9 +1034,26 @@ private:
         }
       }
 
-      for (const auto& fallback_dir : {project_dir, project_dir / "build"}) {
+      for (const auto& fallback_dir : {project_dir, project_dir / "build", project_dir / "target"}) {
         if (std::filesystem::is_regular_file(fallback_dir / "compile_commands.json", ec)) {
           return fallback_dir.string();
+        }
+      }
+      const std::filesystem::path target_root = project_dir / "target";
+      if (std::filesystem::is_directory(target_root, ec)) {
+        for (const auto& triple_dir : std::filesystem::directory_iterator(target_root, ec)) {
+          if (!triple_dir.is_directory(ec)) {
+            continue;
+          }
+          if (std::filesystem::is_regular_file(triple_dir.path() / "compile_commands.json", ec)) {
+            return triple_dir.path().string();
+          }
+          for (const auto& hash_dir : std::filesystem::directory_iterator(triple_dir.path(), ec)) {
+            if (hash_dir.is_directory(ec) &&
+                std::filesystem::is_regular_file(hash_dir.path() / "compile_commands.json", ec)) {
+              return hash_dir.path().string();
+            }
+          }
         }
       }
       return std::nullopt;
