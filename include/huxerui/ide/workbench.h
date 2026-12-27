@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <huxerui/ide/types.h>
+#include <huxerui/resource.h>
 #include <huxerui/state.h>
 #include <huxerui/view.h>
 
@@ -70,6 +71,8 @@ struct PanelRegistration {
   PanelDescriptor descriptor;
   /// Lazy `View` factory invoked only when the panel is mounted and visible.
   PanelViewFactory factory;
+  /// Optional packaged raster/vector icon asset rendered untinted in the Activity Rail when set.
+  std::optional<ImageVariant> icon;
 };
 
 /// @brief Lazy composable factory creating a custom document viewer `View` for a matched document URI.
@@ -82,6 +85,8 @@ struct DocumentViewRegistration {
   DocumentViewDescriptor descriptor;
   /// Lazy `View` factory invoked for documents matching `descriptor`.
   DocumentViewFactory factory;
+  /// Optional packaged raster/vector icon asset rendered untinted in synthetic document tabs when set.
+  std::optional<ImageVariant> icon;
 };
 
 /// @brief Thread-safe registry of dockable workbench tool panels (`Left`, `Right`, `Bottom`, `Float`).
@@ -99,7 +104,19 @@ public:
   /// @brief Registers or replaces a tool panel contribution keyed by `descriptor.id`.
   /// @param descriptor Static panel metadata.
   /// @param factory Lazy view builder called when the panel becomes active and visible.
-  void RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory);
+  /// @param icon Optional custom raster/vector icon overriding `descriptor.icon_id` in the Activity Rail.
+  void RegisterPanel(PanelDescriptor descriptor,
+                     PanelViewFactory factory,
+                     std::optional<ImageVariant> icon = std::nullopt);
+
+  /// @brief Updates the display title and optional custom icon of a registered panel in-place without unmounting it.
+  /// @param panel_id Unique panel identifier.
+  /// @param title Updated localized panel title (ignored when empty).
+  /// @param icon Updated custom icon asset (replaces any previous custom icon).
+  /// @return `true` if a matching panel was updated, `false` if not found.
+  bool UpdatePanelPresentation(std::string_view panel_id,
+                               std::string title,
+                               std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered panel by identifier.
   /// @param panel_id Unique panel identifier.
@@ -145,7 +162,19 @@ public:
   /// @brief Registers or replaces a custom document viewer keyed by `descriptor.id`.
   /// @param descriptor Matching rules (schemes, extensions, split support, priority).
   /// @param factory Lazy view builder invoked for matching documents.
-  void RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory);
+  /// @param icon Optional custom raster/vector icon overriding `descriptor.icon_id` in synthetic tabs.
+  void RegisterView(DocumentViewDescriptor descriptor,
+                    DocumentViewFactory factory,
+                    std::optional<ImageVariant> icon = std::nullopt);
+
+  /// @brief Updates the display title and optional custom icon of a registered document view in-place.
+  /// @param view_id Unique view provider identifier.
+  /// @param title Updated localized view title (ignored when empty).
+  /// @param icon Updated custom icon asset.
+  /// @return `true` if a matching view was updated, `false` if not found.
+  bool UpdateViewPresentation(std::string_view view_id,
+                              std::string title,
+                              std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered custom document viewer by identifier.
   /// @param view_id Unique view provider identifier.
@@ -161,6 +190,10 @@ public:
   /// @brief Returns all registered custom document view providers ordered by descending priority.
   /// @return Snapshot vector of registered viewers.
   std::vector<DocumentViewRegistration> AllViews() const;
+
+  /// @brief Returns the reactive revision counter incremented on every registration, update, or removal.
+  /// @return Observable `State<std::uint64_t>` for UI dependency tracking.
+  State<std::uint64_t> ObservableRevision() const;
 
 private:
   struct Impl;

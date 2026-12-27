@@ -1402,7 +1402,16 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
   // Gracefully tear down any previous session before launching the new one.
   co_await ShutdownAsync();
 
-  const std::string raw_exe = impl_->EffectiveExecutable();
+  std::optional<sdk::LspLaunchSpec> dynamic_spec;
+  if (impl_->config.resolve_launch_spec_async) {
+    dynamic_spec = co_await impl_->config.resolve_launch_spec_async(env);
+    if (!dynamic_spec) {
+      throw std::runtime_error("Language server launch spec unavailable: " + impl_->config.display_name);
+    }
+  }
+
+  const std::string raw_exe =
+      (dynamic_spec && !dynamic_spec->executable.empty()) ? dynamic_spec->executable : impl_->EffectiveExecutable();
   const auto resolved_exe = FindExecutableOnPath(raw_exe);
   if (!resolved_exe) {
     throw std::runtime_error("Language server executable not found: " + raw_exe);
@@ -1410,8 +1419,13 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
 
   huxerui::process::ProcessOptions proc_opts;
   proc_opts.executable = *resolved_exe;
-  proc_opts.arguments = impl_->config.resolve_arguments ? impl_->config.resolve_arguments(env)
-                                                        : impl_->config.base_arguments;
+  if (dynamic_spec) {
+    proc_opts.arguments = dynamic_spec->arguments;
+    proc_opts.environment = dynamic_spec->environment;
+  } else {
+    proc_opts.arguments = impl_->config.resolve_arguments ? impl_->config.resolve_arguments(env)
+                                                          : impl_->config.base_arguments;
+  }
   if (!env.workspace_root_uri.empty()) {
     if (auto local_root = VfsRegistry::UriToLocalPath(env.workspace_root_uri)) {
       proc_opts.working_directory = *local_root;
@@ -1430,7 +1444,9 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
 
   auto session = std::make_shared<LspSession>();
   session->provider_id = impl_->config.provider_id;
-  session->request_timeout_ms = impl_->config.request_timeout_ms;
+  session->request_timeout_ms = (dynamic_spec && dynamic_spec->request_timeout_ms > 0)
+                                    ? dynamic_spec->request_timeout_ms
+                                    : impl_->config.request_timeout_ms;
   session->sink = std::move(sink);
   session->log_callback = impl_->config.log_callback;
   {
@@ -1473,7 +1489,9 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(
     init_params["rootUri"] = nullptr;
   }
   std::string init_options_raw;
-  if (impl_->config.resolve_initialization_options) {
+  if (dynamic_spec && !dynamic_spec->initialization_options_json.empty()) {
+    init_options_raw = dynamic_spec->initialization_options_json;
+  } else if (impl_->config.resolve_initialization_options) {
     init_options_raw = impl_->config.resolve_initialization_options(env);
   }
   if (init_options_raw.empty()) {

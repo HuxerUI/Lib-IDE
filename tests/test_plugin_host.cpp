@@ -482,6 +482,22 @@ int main() {
     EXPECT(WaitForCondition(ui, [&] { return installed_done.load(); }, 1000));
 
     runtime->Workbench()->ShowPanel("nib.mcpp.panel", false);
+    {
+      const auto mcpp_panel = runtime->Panels()->Find("nib.mcpp.panel");
+      EXPECT(mcpp_panel.has_value());
+      if (mcpp_panel) {
+        EXPECT(mcpp_panel->icon.has_value());
+        EXPECT(mcpp_panel->descriptor.title == "mcpp");
+      }
+      bool found_mcppls = false;
+      for (const auto& sv : runtime->Languages()->Snapshot().servers) {
+        if (sv.provider_id == "nib.lsp.mcppls") {
+          found_mcppls = true;
+          EXPECT(sv.available == FindExecutableOnPath("mcppls").has_value());
+        }
+      }
+      EXPECT(found_mcppls);
+    }
     EXPECT(WaitForCondition(ui, [&] {
       return ui.Find(testing::UiSelector::Key("mcpp-tab-0")).Exists() &&
              ui.Find(testing::UiSelector::Key("mcpp-tab-1")).Exists() &&
@@ -517,6 +533,42 @@ int main() {
     ui.Find(testing::UiSelector::Key("mcpp-tab-0")).Tap();
     ui.PumpAndSettle();
 
+    // If `mcpp` is available and a sample mcpp project dir is supplied, verify PrepareDebugAsync (`--print-launch`).
+    if (const auto mcpp_proj_env = ReadEnvVar("HUXERUI_IDE_TEST_MCPP_PROJECT_DIR");
+        mcpp_proj_env && FindExecutableOnPath("mcpp").has_value()) {
+      std::atomic<bool> mcpp_dbg_done{false};
+      app_scope->Launch([&]() -> Task<void> {
+        auto opened = co_await runtime->OpenLocalDirectoryAsync(*mcpp_proj_env);
+        EXPECT(opened.Succeeded());
+        const auto ps = runtime->Projects()->Snapshot();
+        std::string mcpp_key;
+        std::string mcpp_rc;
+        for (std::size_t i = 0; i < ps.projects.size(); ++i) {
+          if (ps.projects[i].system_id == "mcpp" && !ps.projects[i].run_configs.empty()) {
+            mcpp_key = ps.project_keys[i];
+            for (const auto& rc : ps.projects[i].run_configs) {
+              if (rc.supports_debug) {
+                mcpp_rc = rc.id;
+                break;
+              }
+            }
+            break;
+          }
+        }
+        EXPECT(!mcpp_key.empty() && !mcpp_rc.empty());
+        if (!mcpp_key.empty() && !mcpp_rc.empty()) {
+          auto prep = co_await runtime->Projects()->PrepareDebugAsync(mcpp_key, mcpp_rc, std::nullopt);
+          EXPECT(prep.Succeeded());
+          if (prep.Succeeded()) {
+            EXPECT(prep.Value().adapter_id == "lldb-dap");
+            EXPECT(prep.Value().launch_arguments_json.find("\"program\"") != std::string::npos);
+          }
+        }
+        mcpp_dbg_done = true;
+      });
+      EXPECT(WaitForCondition(ui, [&] { return mcpp_dbg_done.load(); }, 1200));
+    }
+
     std::atomic<bool> cleanup_done{false};
     app_scope->Launch([&]() -> Task<void> {
       auto uninst = co_await runtime->Plugins()->UninstallPackageAsync("nib.mcpp", true);
@@ -524,6 +576,123 @@ int main() {
       cleanup_done = true;
     });
     EXPECT(WaitForCondition(ui, [&] { return cleanup_done.load(); }, 600));
+  }
+
+  // Optional nib.cpp plugin test: verify LspServerProvider (`clice`, `clangd`), zero-activation probe,
+  // live clangd LSP activation via LspServerProvider, and lldb-dap DebugProvider resolution.
+  if (const auto cpp_pkg_dir = ReadEnvVar("HUXERUI_IDE_TEST_CPP_PLUGIN_DIR")) {
+    std::atomic<bool> cpp_install_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto inspected = co_await runtime->Plugins()->InspectPackageAsync(*cpp_pkg_dir);
+      EXPECT(inspected.Succeeded());
+      if (inspected.Succeeded()) {
+        EXPECT(inspected->plugin_id == "nib.cpp");
+        EXPECT(inspected->icon.has_value());
+        auto inst = co_await runtime->Plugins()->InstallPackageAsync(inspected.Value(), PluginExecutionMode::InProcess);
+        EXPECT(inst.Succeeded());
+      }
+      cpp_install_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return cpp_install_done.load(); }, 1000));
+
+    bool found_clice = false;
+    bool found_clangd = false;
+    for (const auto& sv : runtime->Languages()->Snapshot().servers) {
+      if (sv.provider_id == "nib.lsp.clice") {
+        found_clice = true;
+        EXPECT(sv.available == FindExecutableOnPath("clice").has_value());
+      } else if (sv.provider_id == "nib.lsp.clangd") {
+        found_clangd = true;
+        EXPECT(sv.available == FindExecutableOnPath("clangd").has_value());
+      }
+    }
+    EXPECT(found_clice && found_clangd);
+
+    // If clangd is installed on this host, verify live end-to-end LSP launch via `LspServerProvider`!
+    if (FindExecutableOnPath("clangd").has_value()) {
+      const std::filesystem::path lsp_ws = temp_root / "cpp_lsp_ws";
+      std::filesystem::create_directories(lsp_ws);
+      const std::filesystem::path sample_cpp = lsp_ws / "sample.cpp";
+      WriteTextFile(sample_cpp, "int add_numbers(int a, int b) { return a + b; }\n");
+
+      runtime->Languages()->SetPrimaryOverride("cpp", "nib.lsp.clangd");
+      std::atomic<bool> lsp_done{false};
+      app_scope->Launch([&]() -> Task<void> {
+        auto opened_ws = co_await runtime->OpenLocalDirectoryAsync(lsp_ws.string());
+        EXPECT(opened_ws.Succeeded());
+        const std::string file_uri = VfsRegistry::LocalPathToUri(sample_cpp.string());
+        auto opened_doc = co_await runtime->Documents()->OpenUriAsync(file_uri);
+        EXPECT(opened_doc.Succeeded());
+        auto symbols = co_await runtime->Languages()->DocumentSymbolsAsync(file_uri);
+        bool saw_add = false;
+        for (const auto& sym : symbols) {
+          if (sym.name.find("add_numbers") != std::string::npos) {
+            saw_add = true;
+            break;
+          }
+        }
+        EXPECT(saw_add);
+        (void)runtime->Documents()->Close(file_uri);
+        lsp_done = true;
+      });
+      EXPECT(WaitForCondition(ui, [&] { return lsp_done.load(); }, 1200));
+      runtime->Languages()->SetPrimaryOverride("cpp", "auto");
+    }
+
+    std::atomic<bool> cpp_cleanup_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto uninst = co_await runtime->Plugins()->UninstallPackageAsync("nib.cpp", true);
+      EXPECT(uninst.Succeeded());
+      cpp_cleanup_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return cpp_cleanup_done.load(); }, 600));
+  }
+
+  // Optional nib.huxerui plugin test: verify pure C++ modules HuxerUI project (`mcpp.toml` + `build.mcpp`)
+  // detection without `HuxerUIProject.cmake`, and verify plain non-HuxerUI `mcpp.toml` is NOT false-matched.
+  if (const auto hux_pkg_dir = ReadEnvVar("HUXERUI_IDE_TEST_HUXERUI_PLUGIN_DIR")) {
+    const std::filesystem::path hux_mod_ws = temp_root / "huxerui_mcpp_mod_app";
+    const std::filesystem::path plain_mcpp_ws = temp_root / "plain_mcpp_only";
+    std::filesystem::create_directories(hux_mod_ws / "src");
+    std::filesystem::create_directories(plain_mcpp_ws / "src");
+    WriteTextFile(hux_mod_ws / "mcpp.toml",
+                  "[package]\nname = \"pure_mod_app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhuxerui = \"0.5.0\"\n");
+    WriteTextFile(hux_mod_ws / "build.mcpp",
+                  "import mcpp;\nimport huxerui.rules;\nint main() { return huxerui::rules::configure({}) ? 0 : 1; }\n");
+    WriteTextFile(plain_mcpp_ws / "mcpp.toml",
+                  "[package]\nname = \"plain_cli\"\nversion = \"0.1.0\"\n");
+
+    std::atomic<bool> hux_done{false};
+    app_scope->Launch([&]() -> Task<void> {
+      auto inspected = co_await runtime->Plugins()->InspectPackageAsync(*hux_pkg_dir);
+      EXPECT(inspected.Succeeded());
+      if (inspected.Succeeded()) {
+        EXPECT(inspected->plugin_id == "nib.huxerui");
+        auto inst = co_await runtime->Plugins()->InstallPackageAsync(inspected.Value(), PluginExecutionMode::InProcess);
+        EXPECT(inst.Succeeded());
+
+        auto open_mod = co_await runtime->OpenLocalDirectoryAsync(hux_mod_ws.string());
+        EXPECT(open_mod.Succeeded());
+        const auto ps1 = runtime->Projects()->Snapshot();
+        EXPECT(ps1.projects.size() == 1U);
+        if (!ps1.projects.empty()) {
+          EXPECT(ps1.projects[0].system_id == "huxerui");
+          EXPECT(ps1.projects[0].name == "pure_mod_app");
+          EXPECT(!ps1.projects[0].run_configs.empty());
+          EXPECT(ps1.projects[0].run_configs[0].id == "huxerui:run:app");
+        }
+
+        auto open_plain = co_await runtime->OpenLocalDirectoryAsync(plain_mcpp_ws.string());
+        EXPECT(open_plain.Succeeded());
+        const auto ps2 = runtime->Projects()->Snapshot();
+        EXPECT(ps2.projects.empty());
+
+        auto uninst = co_await runtime->Plugins()->UninstallPackageAsync("nib.huxerui", true);
+        EXPECT(uninst.Succeeded());
+      }
+      hux_done = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return hux_done.load(); }, 1000));
   }
 
   // Always verify clean async shutdown before retiring UiTest TaskScope.
@@ -616,16 +785,33 @@ int main() {
         EXPECT(s_en.plugins[0].description == "Synthetic bundled project system fixture for Lib-IDE plugin host tests.");
         const auto label_en = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
         EXPECT(label_en.has_value() && label_en->title == "Project Label");
+        const auto panel_en = rt1->Panels()->Find("test.bundled.mock.panel");
+        EXPECT(panel_en.has_value() && panel_en->icon.has_value() && panel_en->descriptor.title == "Bundled Mock");
+        // Verify LspServerProvider zero-activation availability probe reports unavailable for missing binary.
+        bool found_mock_lsp = false;
+        for (const auto& sv : rt1->Languages()->Snapshot().servers) {
+          if (sv.provider_id == "test.mock.lsp") {
+            found_mock_lsp = true;
+            EXPECT(!sv.available);
+          }
+        }
+        EXPECT(found_mock_lsp);
       }
 
       EXPECT(rt1->Settings()->Set("appearance.language", std::string("zh-Hans")));
       EXPECT(WaitForCondition(ui1, [&] {
         const auto s = rt1->Plugins()->Snapshot();
-        return !s.plugins.empty() && s.plugins[0].display_name == "\xE5\x86\x85\xE7\xBD\xAE\xE6\xA8\xA1\xE6\x8B\x9F\xE6\x8F\x92\xE4\xBB\xB6";
+        const auto p = rt1->Panels()->Find("test.bundled.mock.panel");
+        return !s.plugins.empty() &&
+               s.plugins[0].display_name == "\xE5\x86\x85\xE7\xBD\xAE\xE6\xA8\xA1\xE6\x8B\x9F\xE6\x8F\x92\xE4\xBB\xB6" &&
+               p.has_value() &&
+               p->descriptor.title == "\xE5\x86\x85\xE7\xBD\xAE\xE6\xA8\xA1\xE6\x8B\x9F\xE6\x8F\x92\xE4\xBB\xB6";
       }));
       {
         const auto label_zh = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
         EXPECT(label_zh.has_value() && label_zh->title == "\xE5\xB7\xA5\xE7\xA8\x8B\xE6\xA0\x87\xE7\xAD\xBE");
+        const auto panel_zh = rt1->Panels()->Find("test.bundled.mock.panel");
+        EXPECT(panel_zh.has_value() && panel_zh->icon.has_value());
       }
 
       // Verify Extensions panel + Built-in detail tab render cleanly without crash.

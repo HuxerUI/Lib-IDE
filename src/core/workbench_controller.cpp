@@ -44,7 +44,9 @@ struct PanelRegistry::Impl final {
 PanelRegistry::PanelRegistry() : impl_(std::make_shared<Impl>()) {}
 PanelRegistry::~PanelRegistry() = default;
 
-void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory) {
+void PanelRegistry::RegisterPanel(PanelDescriptor descriptor,
+                                  PanelViewFactory factory,
+                                  std::optional<ImageVariant> icon) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -55,12 +57,17 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
       if (existing.descriptor.id == descriptor.id) {
         existing.descriptor = std::move(descriptor);
         existing.factory = std::move(factory);
+        existing.icon = std::move(icon);
         updated = true;
         break;
       }
     }
     if (!updated) {
-      impl_->panels.push_back({std::move(descriptor), std::move(factory)});
+      impl_->panels.push_back(PanelRegistration{
+          .descriptor = std::move(descriptor),
+          .factory = std::move(factory),
+          .icon = std::move(icon),
+      });
     }
     std::sort(impl_->panels.begin(), impl_->panels.end(),
               [](const PanelRegistration& a, const PanelRegistration& b) {
@@ -71,6 +78,29 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
               });
   }
   impl_->BumpRevision();
+}
+
+bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id,
+                                            std::string title,
+                                            std::optional<ImageVariant> icon) {
+  bool found = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& existing : impl_->panels) {
+      if (existing.descriptor.id == panel_id) {
+        if (!title.empty()) {
+          existing.descriptor.title = std::move(title);
+        }
+        existing.icon = std::move(icon);
+        found = true;
+        break;
+      }
+    }
+  }
+  if (found) {
+    impl_->BumpRevision();
+  }
+  return found;
 }
 
 bool PanelRegistry::UnregisterPanel(std::string_view panel_id) {
@@ -124,12 +154,19 @@ State<std::uint64_t> PanelRegistry::ObservableRevision() const {
 struct DocumentViewRegistry::Impl final {
   mutable std::mutex mutex;
   std::vector<DocumentViewRegistration> views;
+  detail::ReactiveCell<std::uint64_t> revision{1};
+
+  void BumpRevision() {
+    revision.Set(revision.Get() + 1);
+  }
 };
 
 DocumentViewRegistry::DocumentViewRegistry() : impl_(std::make_shared<Impl>()) {}
 DocumentViewRegistry::~DocumentViewRegistry() = default;
 
-void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory) {
+void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor,
+                                        DocumentViewFactory factory,
+                                        std::optional<ImageVariant> icon) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -139,22 +176,64 @@ void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, Docum
   for (auto& scheme : descriptor.schemes) {
     scheme = ToLowerAscii(scheme);
   }
-  std::lock_guard lock(impl_->mutex);
-  for (auto& existing : impl_->views) {
-    if (existing.descriptor.id == descriptor.id) {
-      existing.descriptor = std::move(descriptor);
-      existing.factory = std::move(factory);
-      return;
+  {
+    std::lock_guard lock(impl_->mutex);
+    bool updated = false;
+    for (auto& existing : impl_->views) {
+      if (existing.descriptor.id == descriptor.id) {
+        existing.descriptor = std::move(descriptor);
+        existing.factory = std::move(factory);
+        existing.icon = std::move(icon);
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      impl_->views.push_back(DocumentViewRegistration{
+          .descriptor = std::move(descriptor),
+          .factory = std::move(factory),
+          .icon = std::move(icon),
+      });
     }
   }
-  impl_->views.push_back({std::move(descriptor), std::move(factory)});
+  impl_->BumpRevision();
+}
+
+bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id,
+                                                  std::string title,
+                                                  std::optional<ImageVariant> icon) {
+  bool found = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto& existing : impl_->views) {
+      if (existing.descriptor.id == view_id) {
+        if (!title.empty()) {
+          existing.descriptor.title = std::move(title);
+        }
+        existing.icon = std::move(icon);
+        found = true;
+        break;
+      }
+    }
+  }
+  if (found) {
+    impl_->BumpRevision();
+  }
+  return found;
 }
 
 bool DocumentViewRegistry::UnregisterView(std::string_view view_id) {
-  std::lock_guard lock(impl_->mutex);
-  const auto before = impl_->views.size();
-  std::erase_if(impl_->views, [&](const DocumentViewRegistration& v) { return v.descriptor.id == view_id; });
-  return impl_->views.size() != before;
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    const auto before = impl_->views.size();
+    std::erase_if(impl_->views, [&](const DocumentViewRegistration& v) { return v.descriptor.id == view_id; });
+    removed = impl_->views.size() != before;
+  }
+  if (removed) {
+    impl_->BumpRevision();
+  }
+  return removed;
 }
 
 std::optional<DocumentViewRegistration> DocumentViewRegistry::MatchDocument(
@@ -191,6 +270,10 @@ std::optional<DocumentViewRegistration> DocumentViewRegistry::MatchDocument(
 std::vector<DocumentViewRegistration> DocumentViewRegistry::AllViews() const {
   std::lock_guard lock(impl_->mutex);
   return impl_->views;
+}
+
+State<std::uint64_t> DocumentViewRegistry::ObservableRevision() const {
+  return impl_->revision.Observable();
 }
 
 // ---------------------------------------------------------------------------

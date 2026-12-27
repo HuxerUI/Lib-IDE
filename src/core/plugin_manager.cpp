@@ -185,7 +185,7 @@ PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
         out.icon_id = "layers";
         break;
       }
-      if (point == "huxerui.ide.language-providers") {
+      if (point == "huxerui.ide.language-providers" || point == "huxerui.ide.lsp-server-providers") {
         out.icon_id = "sparkles";
         break;
       }
@@ -695,15 +695,52 @@ View MountedPluginDocumentView(std::shared_ptr<HandleBox<sdk::DocumentViewProvid
   }
 }
 
+struct MountedPanelMeta final {
+  std::string id;
+  bool uses_package_name = false;
+  bool uses_package_icon = false;
+};
+
+struct MountedDocViewMeta final {
+  std::string id;
+  bool uses_package_name = false;
+  bool uses_package_icon = false;
+};
+
 struct MountedPluginResources final {
-  std::vector<std::string> panel_ids;
-  std::vector<std::string> doc_view_ids;
+  std::vector<MountedPanelMeta> panels;
+  std::vector<MountedDocViewMeta> doc_views;
   std::vector<std::function<void()>> handle_closers;
   std::map<std::string, pk::SettingType, std::less<>> setting_types;
   std::map<std::string, pk::SettingValue, std::less<>> setting_defaults;
   std::vector<SettingsRegistry::Subscription> setting_subscriptions;
   bool contributed_project_system = false;
 };
+
+std::function<bool()> MakeExecutableAvailabilityProbe(
+    std::weak_ptr<SettingsRegistry> weak_settings,
+    const std::string& plugin_id,
+    const Json& meta
+) {
+  const std::string default_exe = JsonString(meta, "executable");
+  const std::string setting_key = JsonString(meta, "executable_setting_key");
+  if (default_exe.empty() && setting_key.empty()) {
+    return {};
+  }
+  const std::string full_setting_id =
+      setting_key.empty() ? std::string{} : ("plugin." + plugin_id + "." + setting_key);
+  return [weak_settings = std::move(weak_settings), full_setting_id, default_exe]() -> bool {
+    std::string exe = default_exe;
+    if (!full_setting_id.empty()) {
+      if (auto settings = weak_settings.lock()) {
+        if (const std::string custom = settings->GetString(full_setting_id, ""); !custom.empty()) {
+          exe = custom;
+        }
+      }
+    }
+    return !exe.empty() && FindExecutableOnPath(exe).has_value();
+  };
+}
 
 } // namespace
 
@@ -938,13 +975,13 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       (void)dm->UnregisterPlugin(plugin_id);
     }
     if (auto panels = services.panels.lock()) {
-      for (const auto& id : res.panel_ids) {
-        (void)panels->UnregisterPanel(id);
+      for (const auto& p : res.panels) {
+        (void)panels->UnregisterPanel(p.id);
       }
     }
     if (auto views = services.document_views.lock()) {
-      for (const auto& id : res.doc_view_ids) {
-        (void)views->UnregisterView(id);
+      for (const auto& v : res.doc_views) {
+        (void)views->UnregisterView(v.id);
       }
     }
     res.setting_subscriptions.clear();
@@ -1090,6 +1127,9 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
                   current.overrides[key_copy] = std::move(val);
                 }
                 co_await mgr_local->SetSettingsAsync(plugin_id, current.revision, std::move(current.overrides));
+                if (auto lm = self->services.languages.lock()) {
+                  lm->RefreshAvailability();
+                }
                 if (auto wb = self->services.workbench.lock()) {
                   wb->SetStatusMessage("Saved setting for " + plugin_id + " (reload plugin to apply)", false);
                 }
@@ -1113,9 +1153,13 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
 
     auto meta = ExtractPluginDisplayMeta(info.package);
     std::string display_name = std::move(meta.display_name);
+    std::optional<ImageVariant> package_icon;
     if (auto display = LookupCachedDisplay(info.package.id, info.package.digest)) {
       if (!display->name.empty() && (info.package.name.has_value() || display_name == info.package.id)) {
         display_name = std::move(display->name);
+      }
+      if (display->icon) {
+        package_icon = std::move(display->icon);
       }
     }
     MountedPluginResources res;
@@ -1195,7 +1239,90 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
               mgr, sdk::LanguageProviders, candidate, kLanguageProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           auto adapter = std::make_shared<PluginLanguageProviderAdapter>(box);
-          lm->RegisterProvider(std::move(desc), std::move(adapter), plugin_id);
+          auto probe = MakeExecutableAvailabilityProbe(services.settings, plugin_id, meta);
+          lm->RegisterProvider(std::move(desc), std::move(adapter), plugin_id, std::move(probe));
+        }
+
+        // 2b. LspServerProviders (bridged onto host LspLanguageAdapter for zero double-IPC & full LSP 3.17 features)
+        idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::LspServerProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? (plugin_id + ".lsp") : (plugin_id + ".lsp." + std::to_string(idx));
+          ++idx;
+
+          sdk::LanguageDescriptor desc;
+          desc.provider_id = JsonString(meta, "provider_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.language_ids = JsonStringArray(meta, "language_ids");
+          const std::string role_str = JsonString(meta, "role", "primary");
+          desc.role = (role_str == "supplement" || role_str == "Supplement")
+                          ? sdk::ProviderRole::Supplement
+                          : sdk::ProviderRole::Primary;
+          desc.priority = meta.value("priority", 70);
+          desc.capabilities = meta.value("capabilities", std::uint64_t{
+              sdk::LanguageCapabilities::kDiagnostics |
+              sdk::LanguageCapabilities::kCompletion |
+              sdk::LanguageCapabilities::kHover |
+              sdk::LanguageCapabilities::kDefinition |
+              sdk::LanguageCapabilities::kReferences |
+              sdk::LanguageCapabilities::kRename |
+              sdk::LanguageCapabilities::kDocumentSymbols |
+              sdk::LanguageCapabilities::kSemanticTokens |
+              sdk::LanguageCapabilities::kCodeActions |
+              sdk::LanguageCapabilities::kInlayHints |
+              sdk::LanguageCapabilities::kFormatting |
+              sdk::LanguageCapabilities::kDocumentHighlights |
+              sdk::LanguageCapabilities::kSignatureHelp});
+          desc.trigger_characters = JsonStringArray(meta, "trigger_characters");
+          if (desc.trigger_characters.empty()) {
+            desc.trigger_characters = {"."};
+          }
+
+          auto box = std::make_shared<HandleBox<sdk::LspServerProvider>>(
+              mgr, sdk::LspServerProviders, candidate, kLanguageProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+
+          const std::string default_exe = JsonString(meta, "executable");
+          const std::string setting_key = JsonString(meta, "executable_setting_key");
+          const std::string full_setting_id =
+              setting_key.empty() ? std::string{} : ("plugin." + plugin_id + "." + setting_key);
+          const std::string log_channel = desc.display_name;
+          auto weak_settings = services.settings;
+          auto weak_wb = services.workbench;
+
+          auto adapter = std::make_shared<LspLanguageAdapter>(LspServerConfig{
+              .provider_id = desc.provider_id,
+              .display_name = desc.display_name,
+              .executable = default_exe,
+              .base_arguments = JsonStringArray(meta, "base_arguments"),
+              .resolve_executable =
+                  [weak_settings, full_setting_id]() -> std::string {
+                    if (!full_setting_id.empty()) {
+                      if (auto s = weak_settings.lock()) {
+                        return s->GetString(full_setting_id, "");
+                      }
+                    }
+                    return {};
+                  },
+              .resolve_launch_spec_async =
+                  [box](const sdk::LanguageWorkspaceEnv& env) -> Task<std::optional<sdk::LspLaunchSpec>> {
+                    co_return co_await box->Acquire().ResolveLaunchSpecAsync(env);
+                  },
+              .trigger_characters = desc.trigger_characters,
+              .request_timeout_ms = meta.value("request_timeout_ms", std::int64_t{10000}),
+              .log_callback =
+                  [weak_wb, log_channel](std::string_view line, bool is_err) {
+                    if (auto wb = weak_wb.lock()) {
+                      wb->AppendOutput(log_channel, std::string(line), is_err);
+                    }
+                  },
+          });
+
+          auto probe = MakeExecutableAvailabilityProbe(services.settings, plugin_id, meta);
+          lm->RegisterProvider(std::move(desc), std::move(adapter), plugin_id, std::move(probe));
         }
       }
 
@@ -1235,9 +1362,13 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           const Json meta = ParseMetadataObject(candidate.metadata_json);
           const std::string fallback_id = plugin_id + ".panel." + std::to_string(idx++);
 
+          const std::string explicit_title = JsonString(meta, "title");
+          const bool uses_package_name = explicit_title.empty();
+          const bool uses_package_icon = meta.value("use_plugin_icon", !meta.contains("icon_id"));
+
           PanelDescriptor desc;
           desc.id = JsonString(meta, "id", fallback_id);
-          desc.title = JsonString(meta, "title", display_name);
+          desc.title = uses_package_name ? display_name : explicit_title;
           desc.icon_id = JsonString(meta, "icon_id", "package");
           desc.preferred_zone = ParsePanelZone(JsonString(meta, "preferred_zone", "bottom"), PanelZone::Bottom);
           desc.default_visible = meta.value("default_visible", false);
@@ -1259,12 +1390,17 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
               mgr, sdk::ToolPanelProviders, candidate, kUiProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           const std::string panel_id = desc.id;
-          res.panel_ids.push_back(panel_id);
+          res.panels.push_back(MountedPanelMeta{
+              .id = panel_id,
+              .uses_package_name = uses_package_name,
+              .uses_package_icon = uses_package_icon,
+          });
           panels->RegisterPanel(
               std::move(desc),
               [box, panel_id, bridge](const std::shared_ptr<IdeRuntime>&) {
                 return MountedPluginToolPanelView(box, panel_id, bridge);
-              }
+              },
+              uses_package_icon ? package_icon : std::nullopt
           );
         }
       }
@@ -1278,10 +1414,13 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           }
           const Json meta = ParseMetadataObject(candidate.metadata_json);
           const std::string fallback_id = plugin_id + ".viewer." + std::to_string(idx++);
+          const std::string explicit_title = JsonString(meta, "title");
+          const bool uses_package_name = explicit_title.empty();
+          const bool uses_package_icon = meta.value("use_plugin_icon", !meta.contains("icon_id"));
 
           DocumentViewDescriptor desc;
           desc.id = JsonString(meta, "id", fallback_id);
-          desc.title = JsonString(meta, "title", display_name);
+          desc.title = uses_package_name ? display_name : explicit_title;
           desc.icon_id = JsonString(meta, "icon_id");
           desc.extensions = JsonStringArray(meta, "extensions");
           desc.schemes = JsonStringArray(meta, "schemes");
@@ -1291,12 +1430,17 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           auto box = std::make_shared<HandleBox<sdk::DocumentViewProvider>>(
               mgr, sdk::DocumentViewProviders, candidate, kUiProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
-          res.doc_view_ids.push_back(desc.id);
+          res.doc_views.push_back(MountedDocViewMeta{
+              .id = desc.id,
+              .uses_package_name = uses_package_name,
+              .uses_package_icon = uses_package_icon,
+          });
           views->RegisterView(
               std::move(desc),
               [box, bridge](const std::shared_ptr<IdeRuntime>&, const std::string& uri) {
                 return MountedPluginDocumentView(box, uri, bridge);
-              }
+              },
+              uses_package_icon ? package_icon : std::nullopt
           );
         }
       }
@@ -1478,6 +1622,7 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
 
     mgr->RegisterExtensionPoint(sdk::ProjectSystems);
     mgr->RegisterExtensionPoint(sdk::LanguageProviders);
+    mgr->RegisterExtensionPoint(sdk::LspServerProviders);
     mgr->RegisterExtensionPoint(sdk::DebugProviders);
     mgr->RegisterExtensionPoint(sdk::ToolPanelProviders);
     mgr->RegisterExtensionPoint(sdk::DocumentViewProviders);
@@ -1538,23 +1683,57 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
             }
             scope_local->Launch([self, mgr_local]() -> Task<void> {
               co_await self->RefreshDisplayInfosAsync(mgr_local, true);
-              // Re-register localized setting titles/descriptions for every installed plugin.
+              // Re-register localized setting titles/descriptions and refresh panel/view titles & icons.
               try {
+                auto panels = self->services.panels.lock();
+                auto views = self->services.document_views.lock();
                 for (const auto& info : mgr_local->ListPlugins()) {
                   std::string localized_name = ExtractPluginDisplayMeta(info.package).display_name;
+                  std::optional<ImageVariant> refreshed_icon;
                   if (auto display = self->LookupCachedDisplay(info.package.id, info.package.digest)) {
                     if (!display->name.empty() &&
                         (info.package.name.has_value() || localized_name == info.package.id)) {
                       localized_name = std::move(display->name);
                     }
+                    if (display->icon) {
+                      refreshed_icon = std::move(display->icon);
+                    }
                   }
                   MountedPluginResources updated_settings;
                   self->MountPluginSettings(mgr_local, info, localized_name, updated_settings);
-                  std::lock_guard lock(self->mutex);
-                  if (const auto it = self->mounted.find(info.package.id); it != self->mounted.end()) {
-                    it->second.setting_types = std::move(updated_settings.setting_types);
-                    it->second.setting_defaults = std::move(updated_settings.setting_defaults);
-                    it->second.setting_subscriptions = std::move(updated_settings.setting_subscriptions);
+                  std::vector<MountedPanelMeta> panel_metas;
+                  std::vector<MountedDocViewMeta> view_metas;
+                  {
+                    std::lock_guard lock(self->mutex);
+                    if (const auto it = self->mounted.find(info.package.id); it != self->mounted.end()) {
+                      it->second.setting_types = std::move(updated_settings.setting_types);
+                      it->second.setting_defaults = std::move(updated_settings.setting_defaults);
+                      it->second.setting_subscriptions = std::move(updated_settings.setting_subscriptions);
+                      panel_metas = it->second.panels;
+                      view_metas = it->second.doc_views;
+                    }
+                  }
+                  if (panels) {
+                    for (const auto& pm : panel_metas) {
+                      if (pm.uses_package_name || pm.uses_package_icon) {
+                        (void)panels->UpdatePanelPresentation(
+                            pm.id,
+                            pm.uses_package_name ? localized_name : std::string{},
+                            pm.uses_package_icon ? refreshed_icon : std::nullopt
+                        );
+                      }
+                    }
+                  }
+                  if (views) {
+                    for (const auto& vm : view_metas) {
+                      if (vm.uses_package_name || vm.uses_package_icon) {
+                        (void)views->UpdateViewPresentation(
+                            vm.id,
+                            vm.uses_package_name ? localized_name : std::string{},
+                            vm.uses_package_icon ? refreshed_icon : std::nullopt
+                        );
+                      }
+                    }
                   }
                 }
               } catch (...) {

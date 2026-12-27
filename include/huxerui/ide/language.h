@@ -71,6 +71,11 @@ struct LspServerConfig {
   std::function<std::string(const sdk::LanguageWorkspaceEnv&)> resolve_initialization_options;
   /// Optional static JSON object string sent as `initializationOptions` when `resolve_initialization_options` is unset or empty.
   std::string initialization_options_json;
+  /// Optional async launch resolver (used for plugin-contributed `sdk::LspServerProvider`s).
+  /// When set, invoked inside `SubscribeEventsAsync()` to obtain executable, arguments,
+  /// `initializationOptions`, environment overrides, and timeout for the workspace environment.
+  std::function<Task<std::optional<sdk::LspLaunchSpec>>(const sdk::LanguageWorkspaceEnv&)>
+      resolve_launch_spec_async;
   /// Default completion trigger characters merged with server-advertised `triggerCharacters`.
   std::vector<std::string> trigger_characters = {"."};
   /// Per-request JSON-RPC timeout in milliseconds (default `10000`).

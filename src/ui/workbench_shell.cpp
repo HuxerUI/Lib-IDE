@@ -1170,13 +1170,19 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
       wb_style.tab_chrome == IdeTabChrome::MaterialIndicator
           ? (is_active ? theme.colors.primary : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant))
           : ((is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+  if (tab.is_synthetic) {
+    (void)static_cast<std::uint64_t>(runtime->DocumentViews()->ObservableRevision());
+  }
   const auto custom_view =
       tab.is_synthetic ? runtime->DocumentViews()->MatchDocument(tab.uri, VfsRegistry::ExtractExtension(tab.uri))
                        : std::nullopt;
-  const bool use_custom_icon = custom_view && !custom_view->descriptor.icon_id.empty();
-  const auto file_icon = use_custom_icon
-                             ? runtime->ResolveIcon(custom_view->descriptor.icon_id, 13.0F)
-                             : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F);
+  const bool has_custom_asset = custom_view && custom_view->icon.has_value();
+  const bool use_custom_icon = !has_custom_asset && custom_view && !custom_view->descriptor.icon_id.empty();
+  const auto file_icon = has_custom_asset
+                             ? std::nullopt
+                             : (use_custom_icon
+                                    ? runtime->ResolveIcon(custom_view->descriptor.icon_id, 13.0F)
+                                    : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F));
   const Color file_tint =
       (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_active)
           ? theme.colors.primary
@@ -1253,8 +1259,17 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
           : tab.display_name;
   std::string tab_tooltip = tab.is_synthetic ? tab_display_title : ui::DisplayPathForUri(tab.uri);
 
+  View tab_icon_view;
+  if (has_custom_asset) {
+    tab_icon_view = Image(*custom_view->icon)
+                        .Fit(ImageFit::Contain)
+                        .With(Frame{.width = 13.5F, .height = 13.5F});
+  } else if (file_icon) {
+    tab_icon_view = Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.0F, .height = 13.0F});
+  }
+
   View content_row = Row {
-    file_icon ? View(Image(*file_icon).Tint(file_tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
+    std::move(tab_icon_view),
     Text(tab_display_title)
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
                          .foreground = label_color})

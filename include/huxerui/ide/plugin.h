@@ -4,8 +4,9 @@
 /// @brief Domain-agnostic external plugin host manager (`IdePluginManager`) backed by `Lib-PluginKit` v1.
 ///
 /// Manages plugin package inspection, installation, upgrade, enablement, settings synchronization,
-/// and live contribution bridging across all five `Lib-IDE` extension points (`ProjectSystems`,
-/// `LanguageProviders`, `DebugProviders`, `ToolPanelProviders`, `DocumentViewProviders`).
+/// and live contribution bridging across all six `Lib-IDE` extension points (`ProjectSystems`,
+/// `LanguageProviders`, `LspServerProviders`, `DebugProviders`, `ToolPanelProviders`,
+/// `DocumentViewProviders`).
 /// Compiles cleanly in both `HUXERUI_IDE_ENABLE_PLUGINKIT=ON` and `OFF` builds (providing a safe
 /// `IsSupported() == false` stub on platforms such as WebAssembly or static host builds).
 ///

@@ -31,6 +31,7 @@ std::string ToLowerAscii(std::string_view text) {
 std::string PointDisplayLabel(std::string_view point_id) {
   if (point_id == "huxerui.ide.project-systems") return "Project System";
   if (point_id == "huxerui.ide.language-providers") return "Language";
+  if (point_id == "huxerui.ide.lsp-server-providers") return "Language Server";
   if (point_id == "huxerui.ide.debug-providers") return "Debugger";
   if (point_id == "huxerui.ide.tool-panel-providers") return "Tool Panel";
   if (point_id == "huxerui.ide.document-view-providers") return "Document View";

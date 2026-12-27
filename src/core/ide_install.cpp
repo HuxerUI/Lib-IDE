@@ -9,6 +9,8 @@
 #include "core/sweetline_highlighter.h"
 #endif
 
+#include <nlohmann/json.hpp>
+
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -182,6 +184,10 @@ struct IdeRuntime::Impl final {
   IdeSubscription project_envs_subscription;
   IdeSubscription settings_subscription;
   IdeSubscription themes_subscription;
+  IdeSubscription language_override_subscription;
+  std::mutex language_overrides_mutex;
+  std::map<std::string, std::string, std::less<>> persisted_language_overrides;
+  std::atomic<bool> restoring_language_overrides{false};
   std::vector<std::string> registered_theme_commands;
   std::mutex project_task_sync_mutex;
   std::string last_synced_project_key;
@@ -1307,8 +1313,62 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
     auto workspace = impl_->workspace;
     auto plugins = impl_->plugins;
     auto workbench = impl_->workbench;
-    scope.Launch([settings, debug, workspace, plugins, workbench]() -> Task<void> {
+    auto languages = impl_->languages;
+    auto state_store = impl_->state_store;
+    std::weak_ptr<Impl> weak_impl = impl_;
+
+    impl_->language_override_subscription = languages->SubscribePrimaryOverrideChanged(
+        [weak_impl, state_store, scope](std::string_view lang_id, std::string_view override_val) {
+          auto self = weak_impl.lock();
+          if (!self || self->restoring_language_overrides.load() || lang_id.empty()) {
+            return;
+          }
+          nlohmann::json obj = nlohmann::json::object();
+          {
+            std::lock_guard lock(self->language_overrides_mutex);
+            if (override_val.empty() || override_val == "auto") {
+              self->persisted_language_overrides.erase(std::string(lang_id));
+            } else {
+              self->persisted_language_overrides[std::string(lang_id)] = std::string(override_val);
+            }
+            for (const auto& [k, v] : self->persisted_language_overrides) {
+              obj[k] = v;
+            }
+          }
+          try {
+            scope.Launch([state_store, payload = obj.dump()]() -> Task<void> {
+              (void)co_await state_store->SetPreferenceAsync("language.primaryOverrides", payload);
+            });
+          } catch (const std::logic_error&) {
+          }
+        }
+    );
+
+    scope.Launch([weak_impl, settings, debug, workspace, plugins, workbench, languages, state_store]() -> Task<void> {
       co_await settings->LoadFromStoreAsync();
+      if (auto pref = co_await state_store->GetPreferenceAsync("language.primaryOverrides");
+          pref.Succeeded() && pref.Value().has_value() && !pref.Value()->empty()) {
+        const auto parsed = nlohmann::json::parse(*pref.Value(), nullptr, false);
+        if (parsed.is_object()) {
+          if (auto self = weak_impl.lock()) {
+            self->restoring_language_overrides.store(true);
+            struct Guard {
+              std::atomic<bool>& flag;
+              ~Guard() { flag.store(false); }
+            } guard{self->restoring_language_overrides};
+            for (const auto& [lang, val] : parsed.items()) {
+              if (val.is_string() && !val.get_ref<const std::string&>().empty()) {
+                const std::string ov = val.get<std::string>();
+                {
+                  std::lock_guard lock(self->language_overrides_mutex);
+                  self->persisted_language_overrides[lang] = ov;
+                }
+                languages->SetPrimaryOverride(lang, ov);
+              }
+            }
+          }
+        }
+      }
       if (plugins && IdePluginManager::IsSupported() && !plugins->ProfileDirectory().empty()) {
         auto started = co_await plugins->StartAsync();
         if (!started.Succeeded() && workbench) {

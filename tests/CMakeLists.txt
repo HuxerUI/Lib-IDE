@@ -78,6 +78,7 @@ if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
     set(_ide_test_bundled_root "${CMAKE_CURRENT_BINARY_DIR}/bundled-plugins/$<CONFIG>")
     set(_mock_plugin_dir "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bundled_mock")
     add_library(ide_test_bundled_mock SHARED "${_mock_plugin_dir}/bundled_mock_plugin.cpp")
+    target_link_libraries(ide_test_bundled_mock PRIVATE HuxerUI::RemoteRender)
     hpk_add_plugin(ide_test_bundled_mock
             SDK_TARGET huxerui_ide
             MANIFEST "${_mock_plugin_dir}/plugin.json.in"

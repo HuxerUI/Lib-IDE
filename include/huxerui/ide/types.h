@@ -247,6 +247,22 @@ struct LanguageWorkspaceEnv {
   bool operator==(const LanguageWorkspaceEnv&) const = default;
 };
 
+/// @brief Stdio Language Server Protocol (LSP) launch specification produced by an `LspServerProvider`.
+struct LspLaunchSpec {
+  /// Local LSP server executable basename on `PATH` or explicit filesystem path.
+  std::string executable;
+  /// Command-line arguments forwarded to `executable`.
+  std::vector<std::string> arguments;
+  /// Optional serialized JSON object sent as LSP `initialize.initializationOptions`.
+  std::string initialization_options_json;
+  /// Optional environment variable overrides merged into the spawned server process.
+  std::map<std::string, std::string> environment;
+  /// Per-request JSON-RPC timeout in milliseconds (`<= 0` uses host default).
+  std::int64_t request_timeout_ms = 0;
+
+  bool operator==(const LspLaunchSpec&) const = default;
+};
+
 /// @brief Acknowledgement returned by document synchronization calls on `LanguageProvider`.
 struct DocumentSyncResult {
   /// Monotonic diagnostics revision currently known to the provider for this document.

@@ -1382,16 +1382,20 @@ void LanguageManager::RegisterProvider(
   }
   const bool initial_available = availability_probe ? availability_probe() : true;
   const std::string pid = descriptor.provider_id;
-  sdk::Subscription<> old_sub;
+  const sdk::ProviderRole role = descriptor.role;
+  const std::vector<std::string> lang_ids = descriptor.language_ids;
+  std::vector<sdk::Subscription<>> doomed_subs;
   std::vector<std::shared_ptr<LspLanguageAdapter>> doomed_lsps;
+  bool cleared = false;
   {
     std::lock_guard lock(impl_->mutex);
     if (const auto it = impl_->providers.find(pid); it != impl_->providers.end()) {
-      old_sub = std::move(it->second->event_subscription);
+      doomed_subs.push_back(std::move(it->second->event_subscription));
       if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(it->second->provider)) {
         doomed_lsps.push_back(std::move(lsp));
       }
       impl_->ClearProviderBucketsLocked(pid);
+      cleared = true;
     }
     auto entry = std::make_shared<RegisteredProviderEntry>();
     entry->descriptor = std::move(descriptor);
@@ -1414,10 +1418,29 @@ void LanguageManager::RegisterProvider(
       );
     }
     impl_->providers.insert_or_assign(pid, std::move(entry));
+
+    if (initial_available) {
+      bool should_sync_open_docs = (role == sdk::ProviderRole::Supplement);
+      if (role == sdk::ProviderRole::Primary) {
+        for (const auto& lang : lang_ids) {
+          if (impl_->ResolvePrimaryIdLocked(lang) == pid) {
+            impl_->DeactivateProvidersForLanguageLocked(lang, pid, doomed_subs, doomed_lsps, cleared);
+            should_sync_open_docs = true;
+          }
+        }
+      }
+      if (should_sync_open_docs) {
+        impl_->EnqueueOpLocked(pid, PendingSyncOp{.kind = PendingSyncKind::SyncOpenDocs});
+      }
+    }
   }
-  old_sub = {};
+  doomed_subs.clear();
   impl_->ScheduleLspShutdown(doomed_lsps);
-  impl_->PublishSnapshot();
+  if (cleared) {
+    impl_->NotifyDiagnosticsChanged(std::string_view{});
+  } else {
+    impl_->PublishSnapshot();
+  }
 }
 
 bool LanguageManager::UnregisterProvider(std::string_view provider_id) {

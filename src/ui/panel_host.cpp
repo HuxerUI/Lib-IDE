@@ -117,7 +117,7 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
-  const auto icon = runtime->ResolveIcon(reg.descriptor.icon_id, 17.0F);
+  const auto icon = reg.icon ? std::nullopt : runtime->ResolveIcon(reg.descriptor.icon_id, 17.0F);
   const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
   const float rail_w = std::max(38.0F, wb_style.activity_rail_width);
@@ -127,10 +127,16 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime,
     tint = theme.colors.on_secondary_container;
   }
 
-  View icon_core =
-      icon ? View(Image(*icon).Tint(tint).With(Frame{.width = 17.0F, .height = 17.0F}))
-           : View(Text(reg.descriptor.title.substr(0, 2))
-                      .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold), .foreground = tint}));
+  View icon_core;
+  if (reg.icon) {
+    // Render plugin-supplied brand vector/raster artwork untinted so gradients & strokes stay authentic.
+    icon_core = Image(*reg.icon).Fit(ImageFit::Contain).With(Frame{.width = 18.0F, .height = 18.0F});
+  } else if (icon) {
+    icon_core = Image(*icon).Tint(tint).With(Frame{.width = 17.0F, .height = 17.0F});
+  } else {
+    icon_core = Text(reg.descriptor.title.substr(0, 2))
+                    .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold), .foreground = tint});
+  }
 
   View tile_body;
   if (wb_style.rail_chrome == IdeRailChrome::MaterialPill) {

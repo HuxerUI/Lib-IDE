@@ -3,7 +3,7 @@
 #define HUXERUI_IDE_CONTRACTS_H
 
 /// @file
-/// @brief Headless plugin extension contracts (`LanguageProvider`, `ProjectSystem`, `DebugProvider`).
+/// @brief Headless plugin extension contracts (`LanguageProvider`, `LspServerProvider`, `ProjectSystem`, `DebugProvider`).
 ///
 /// Intentionally excludes `<huxerui/view.h>` so headless plugins (such as `clice`, Gradle/Android,
 /// CMake, or DAP adapters) generate zero `HuxerUI::RemoteRender` UI dependencies via `hpk gen`.
@@ -200,6 +200,30 @@ public:
 
 /// @brief Extension point identifier for registering `LanguageProvider` contributions.
 inline constexpr ExtensionPoint<LanguageProvider> LanguageProviders{"huxerui.ide.language-providers"};
+
+// ---------------------------------------------------------------------------
+// LspServerProvider
+// ---------------------------------------------------------------------------
+
+/// @brief Stdio LSP server launch resolver bridged onto the host's built-in `LspLanguageAdapter`.
+///
+/// Mirrors `DebugProvider` for language servers: plugins supply lightweight, workspace-aware launch
+/// parameters (`LspLaunchSpec`) while `Lib-IDE` runs the native LSP 3.17 client directly in the host
+/// process (zero double-IPC hops, full `completionItem/resolve`, decoration refresh, and Output logs).
+class IDE_REMOTE_CONTRACT("huxerui.ide.lsp-server-provider", 1) LspServerProvider {
+public:
+  virtual ~LspServerProvider() = default;
+
+  /// @brief Resolves launch executable, arguments, and `initializationOptions` for `env`.
+  /// @param env Synchronized workspace root, language identifier, and project properties.
+  /// @return Resolved `LspLaunchSpec`, or `std::nullopt` when this server cannot run in `env`.
+  IDE_CONCURRENT virtual Task<std::optional<LspLaunchSpec>> ResolveLaunchSpecAsync(
+      LanguageWorkspaceEnv env
+  ) = 0;
+};
+
+/// @brief Extension point identifier for registering stdio `LspServerProvider` contributions.
+inline constexpr ExtensionPoint<LspServerProvider> LspServerProviders{"huxerui.ide.lsp-server-providers"};
 
 // ---------------------------------------------------------------------------
 // ProjectSystem

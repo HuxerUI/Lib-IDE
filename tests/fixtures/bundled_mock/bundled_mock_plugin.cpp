@@ -1,4 +1,6 @@
+#include <huxerui/huxerui.h>
 #include <huxerui/ide/contracts.bindings.h>
+#include <huxerui/ide/ui_contracts.bindings.h>
 #include <huxerui/pluginkit/plugin.h>
 
 #include <cctype>
@@ -117,6 +119,34 @@ private:
   std::string label_;
 };
 
+class MockBundledLspServerProvider final : public sdk::LspServerProvider {
+public:
+  explicit MockBundledLspServerProvider(const pk::PluginContext&) {}
+
+  huxerui::Task<std::optional<sdk::LspLaunchSpec>> ResolveLaunchSpecAsync(
+      sdk::LanguageWorkspaceEnv
+  ) override {
+    co_return sdk::LspLaunchSpec{
+        .executable = {},
+        .arguments = {"--stdio"},
+        .initialization_options_json = {},
+        .environment = {},
+        .request_timeout_ms = 5000,
+    };
+  }
+};
+
+class MockBundledToolPanelProvider final : public sdk::ToolPanelProvider {
+public:
+  explicit MockBundledToolPanelProvider(const pk::PluginContext&) {}
+
+  huxerui::View BuildPanelView(std::string_view, std::shared_ptr<sdk::WorkbenchBridge>) override {
+    return huxerui::Column {
+      huxerui::Text("Bundled Mock Panel"),
+    }.With(huxerui::Padding(10.0F));
+  }
+};
+
 } // namespace bundled_mock
 
 HPK_EXPORT_PLUGIN(
@@ -124,5 +154,11 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, bundled_mock::MockBundledProjectSystem>(
         huxerui::ide::sdk::ProjectSystems
+    ),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, bundled_mock::MockBundledLspServerProvider>(
+        huxerui::ide::sdk::LspServerProviders
+    ),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, bundled_mock::MockBundledToolPanelProvider>(
+        huxerui::ide::sdk::ToolPanelProviders
     )
 )

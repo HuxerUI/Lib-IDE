@@ -18,6 +18,33 @@
         "priority": 90,
         "manifest_patterns": ["mock.proj"]
       }
+    },
+    {
+      "point": "huxerui.ide.lsp-server-providers",
+      "metadata": {
+        "provider_id": "test.mock.lsp",
+        "display_name": "Mock LSP",
+        "language_ids": ["mocklang"],
+        "role": "primary",
+        "priority": 90,
+        "executable": "definitely_nonexistent_mock_lsp_bin_xyz",
+        "executable_setting_key": "lsp_path",
+        "base_arguments": ["--stdio"]
+      }
+    },
+    {
+      "point": "huxerui.ide.tool-panel-providers",
+      "metadata": {
+        "id": "test.bundled.mock.panel",
+        "icon_id": "blocks",
+        "use_plugin_icon": true,
+        "preferred_zone": "left",
+        "allowed_zones": ["left", "right", "bottom"],
+        "default_visible": false,
+        "preferred_extent_dp": 240,
+        "order": 160,
+        "rail_section": "primary"
+      }
     }
   ],
   "settings": [
@@ -27,6 +54,13 @@
       "title": {"resource": "mock_bundled_res:strings/setting_label_title"},
       "description": {"resource": "mock_bundled_res:strings/setting_label_desc"},
       "default": "MockProject"
+    },
+    {
+      "key": "lsp_path",
+      "type": "string",
+      "title": {"resource": "mock_bundled_res:strings/setting_lsp_path_title"},
+      "description": {"resource": "mock_bundled_res:strings/setting_lsp_path_desc"},
+      "default": ""
     }
   ]
 }
