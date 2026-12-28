@@ -184,6 +184,10 @@ struct DocumentTabSummary {
   bool operator==(const DocumentTabSummary&) const = default;
 };
 
+namespace detail {
+struct DocumentInternal;
+} // namespace detail
+
 /// @brief Authoritative manager for open documents, language detection, large-file policy, atomic saving, and tab state.
 ///
 /// Publishes all lifecycle and edit events onto `EventBus()` and drives fine-grained UI updates
@@ -308,7 +312,11 @@ public:
   Task<IoResult<std::shared_ptr<DocumentModel>>> SaveAsAsync(std::string source_uri,
       std::shared_ptr<VirtualFile> destination, std::optional<std::string> text_override = std::nullopt);
 
-  /// @brief Closes an open document, publishes `DidClose`, and activates a neighbor tab if needed.
+  /// @brief Closes an open document across all editor groups, publishes `DidClose`, and activates a neighbor if needed.
+  ///
+  /// To close only a single tab instance in a split group while keeping other split views of the same document open,
+  /// use `WorkbenchController::CloseEditorTab()`.
+  ///
   /// @param uri Canonical URI of the document to close.
   /// @return `true` if the document was open and closed, `false` otherwise.
   bool Close(std::string_view uri);
@@ -421,6 +429,7 @@ public:
   static std::string_view LineEndingLabel(LineEnding ending) noexcept;
 
 private:
+  friend struct detail::DocumentInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

@@ -37,6 +37,73 @@ RecentEntry DeserializeRecent(const json& obj) {
   return r;
 }
 
+json SerializeEditorLayoutNode(const EditorLayoutNode& node) {
+  const char* kind_str = "group";
+  if (node.kind == EditorLayoutNodeKind::HorizontalSplit) {
+    kind_str = "horizontal_split";
+  } else if (node.kind == EditorLayoutNodeKind::VerticalSplit) {
+    kind_str = "vertical_split";
+  }
+  json obj{
+      {"kind", kind_str},
+      {"weight", node.weight},
+      {"is_active_group", node.is_active_group},
+  };
+  if (node.kind != EditorLayoutNodeKind::Group) {
+    json children = json::array();
+    for (const auto& ch : node.children) {
+      children.push_back(SerializeEditorLayoutNode(ch));
+    }
+    obj["children"] = std::move(children);
+  } else {
+    obj["tab_uris"] = node.tab_uris;
+    obj["active_uri"] = node.active_uri;
+  }
+  return obj;
+}
+
+EditorLayoutNode DeserializeEditorLayoutNode(const json& obj) {
+  EditorLayoutNode node;
+  if (!obj.is_object()) {
+    return node;
+  }
+  if (obj.contains("kind") && obj["kind"].is_string()) {
+    const std::string k = obj["kind"].get<std::string>();
+    if (k == "horizontal_split") {
+      node.kind = EditorLayoutNodeKind::HorizontalSplit;
+    } else if (k == "vertical_split") {
+      node.kind = EditorLayoutNodeKind::VerticalSplit;
+    } else {
+      node.kind = EditorLayoutNodeKind::Group;
+    }
+  } else if (obj.value("is_split", false)) {
+    node.kind =
+        obj.value("vertical", false) ? EditorLayoutNodeKind::VerticalSplit : EditorLayoutNodeKind::HorizontalSplit;
+  }
+  node.weight = obj.value("weight", 1.0F);
+  if (node.weight <= 0.0F) {
+    node.weight = 1.0F;
+  }
+  node.is_active_group = obj.value("is_active_group", false);
+  if (node.kind != EditorLayoutNodeKind::Group) {
+    if (obj.contains("children") && obj["children"].is_array()) {
+      for (const auto& ch : obj["children"]) {
+        node.children.push_back(DeserializeEditorLayoutNode(ch));
+      }
+    }
+  } else {
+    node.active_uri = obj.value("active_uri", std::string{});
+    if (obj.contains("tab_uris") && obj["tab_uris"].is_array()) {
+      for (const auto& u : obj["tab_uris"]) {
+        if (u.is_string() && !u.get<std::string>().empty()) {
+          node.tab_uris.push_back(u.get<std::string>());
+        }
+      }
+    }
+  }
+  return node;
+}
+
 json SerializeSession(const WorkspaceSessionRecord& s) {
   json tabs = json::array();
   for (const auto& t : s.open_tabs) {
@@ -67,6 +134,9 @@ json SerializeSession(const WorkspaceSessionRecord& s) {
   };
   if (s.workspace_remember_key) {
     obj["workspace_remember_key"] = *s.workspace_remember_key;
+  }
+  if (s.editor_layout) {
+    obj["editor_layout"] = SerializeEditorLayoutNode(*s.editor_layout);
   }
   return obj;
 }
@@ -102,6 +172,9 @@ WorkspaceSessionRecord DeserializeSession(const json& obj) {
     s.layout.left_width_dp = l.value("left_width_dp", 260.0F);
     s.layout.right_width_dp = l.value("right_width_dp", 300.0F);
     s.layout.bottom_height_dp = l.value("bottom_height_dp", 220.0F);
+  }
+  if (obj.contains("editor_layout") && obj["editor_layout"].is_object()) {
+    s.editor_layout = DeserializeEditorLayoutNode(obj["editor_layout"]);
   }
   return s;
 }

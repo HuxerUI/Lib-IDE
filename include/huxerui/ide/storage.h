@@ -78,6 +78,34 @@ struct WorkbenchLayoutRecord {
   bool operator==(const WorkbenchLayoutRecord&) const = default;
 };
 
+/// @brief Structural node kind in a persisted multi-group editor split tree.
+enum class EditorLayoutNodeKind : std::uint8_t {
+  /// Leaf tab group containing `tab_uris` and `active_uri`.
+  Group = 0,
+  /// Side-by-side horizontal split containing left-to-right `children`.
+  HorizontalSplit = 1,
+  /// Stacked vertical split containing top-to-bottom `children`.
+  VerticalSplit = 2,
+};
+
+/// @brief Recursive serialized editor split layout node persisted inside `WorkspaceSessionRecord`.
+struct EditorLayoutNode {
+  /// Structural node kind (`Group`, `HorizontalSplit`, or `VerticalSplit`).
+  EditorLayoutNodeKind kind = EditorLayoutNodeKind::Group;
+  /// Proportional grow weight of this node within its parent split (`> 0`).
+  float weight = 1.0F;
+  /// Ordered document URIs for a `Group` leaf node.
+  std::vector<std::string> tab_uris;
+  /// Canonical URI of the selected tab inside a `Group` leaf node.
+  std::string active_uri;
+  /// `true` when this `Group` leaf held workbench editor focus when saved.
+  bool is_active_group = false;
+  /// Child nodes for `HorizontalSplit` / `VerticalSplit` container nodes.
+  std::vector<EditorLayoutNode> children;
+
+  bool operator==(const EditorLayoutNode&) const = default;
+};
+
 /// @brief Complete persisted workbench session record for one workspace (or global single-file session).
 struct WorkspaceSessionRecord {
   /// Canonical workspace root URI, or empty string for the global single-file session.
@@ -90,6 +118,8 @@ struct WorkspaceSessionRecord {
   std::string active_tab_uri;
   /// Persisted dockable zone visibility, active panel IDs, and split extents.
   WorkbenchLayoutRecord layout;
+  /// Optional multi-group editor split layout restored when reopening the workspace.
+  std::optional<EditorLayoutNode> editor_layout;
 
   bool operator==(const WorkspaceSessionRecord&) const = default;
 };

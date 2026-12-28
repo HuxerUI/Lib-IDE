@@ -57,9 +57,11 @@ View IdeIconSegmentGroup(std::vector<IconSegmentOption> options, std::size_t act
 
 // Editor, Platform Chrome, and Built-in M1 Modules
 
-/// Renders the primary code editor surface for uri (`HuxerUI::CodeEditor` + SweetLine when enabled,
-/// falling back to a plain multiline TextField otherwise).
-View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri);
+/// Renders a code editor surface for `uri` (`HuxerUI::CodeEditor` + SweetLine when enabled,
+/// falling back to a plain multiline TextField otherwise). When mounted inside a multi-group split
+/// layout, `tab_id` and `is_active_group` scope hooks, focus activation, and the floating Find bar.
+View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::string tab_id = {},
+    bool is_active_group = true);
 
 /// Renders the desktop window MenuBar bound to CommandRegistry.
 View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime);

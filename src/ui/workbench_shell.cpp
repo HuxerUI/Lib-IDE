@@ -1136,7 +1136,8 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
 // Floating Rounded Pill Tab Strip (36dp) with Full Context Menu & Pin Support
 
 [[huxerui::composable]]
-View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, bool is_active) {
+View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, std::string tab_id,
+    bool is_selected_in_group, bool is_active_group, bool has_multiple_groups) {
   const auto hovered = UseState(false);
   const auto close_hovered = UseState(false);
   const auto wb_style = ui::UseIdeWorkbenchStyle();
@@ -1147,11 +1148,15 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   const auto clipboard = ui::TryUseClipboard();
   auto tasks = UseTaskScope();
   const bool is_hover = static_cast<bool>(hovered);
+  const bool is_focused_tab = is_selected_in_group && is_active_group;
+  const bool is_muted_selected = is_selected_in_group && !is_active_group;
 
   const Color label_color =
       wb_style.tab_chrome == IdeTabChrome::MaterialIndicator
-          ? (is_active ? theme.colors.primary : (is_hover ? theme.colors.on_surface : theme.colors.on_surface_variant))
-          : ((is_active || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+          ? (is_focused_tab
+                 ? theme.colors.primary
+                 : ((is_hover || is_muted_selected) ? theme.colors.on_surface : theme.colors.on_surface_variant))
+          : ((is_focused_tab || is_hover) ? theme.colors.on_surface : theme.colors.on_surface_variant);
   if (tab.is_synthetic) {
     (void)static_cast<std::uint64_t>(runtime->DocumentViews()->ObservableRevision());
   }
@@ -1166,20 +1171,20 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
                                     ? runtime->ResolveIcon(custom_view->descriptor.icon_id, 13.0F)
                                     : ui::ResolveFileIcon(tab.display_name, false, false, 13.0F));
   const Color file_tint =
-      (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_active)
+      (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator && is_focused_tab)
           ? theme.colors.primary
           : (use_custom_icon ? theme.colors.primary
                              : ui::ResolveFileIconTint(tab.display_name, false, pal, theme.colors));
   const auto close_icon = ui::ResolveIdeIcon("close", 11.5F);
   const auto pin_icon = ui::ResolveIdeIcon("pin", 11.0F);
   const std::string uri = tab.uri;
-  const bool show_close = is_active || is_hover;
+  const bool show_close = is_selected_in_group || is_hover;
 
   View trailing;
   if (tab.is_pinned && !is_hover) {
     trailing = Row {
       pin_icon ? View(Image(*pin_icon)
-                          .Tint(theme.colors.primary)
+                          .Tint(is_active_group ? theme.colors.primary : theme.colors.on_surface_variant)
                           .With(Frame{.width = 11.0F, .height = 11.0F}))
                : View{},
     }.With(
@@ -1191,7 +1196,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     trailing = Row {
       Column {}.With(
           Frame{.width = 6.5F, .height = 6.5F},
-          Background{theme.colors.primary},
+          Background{is_active_group ? theme.colors.primary : theme.colors.on_surface_variant},
           CornerRadius(3.5F)
       ),
     }.With(
@@ -1216,9 +1221,11 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         Tooltip(tab.is_pinned ? ui::UseIdeString(::huxerui_ide::strings::tab_unpin, "Unpin Tab")
                               : ui::UseIdeString(::huxerui_ide::strings::tab_close_tab, "Close Tab"))
     )
-        .OnClick([runtime, uri, pinned = tab.is_pinned] {
+        .OnClick([runtime, uri, tab_id, pinned = tab.is_pinned] {
           if (pinned) {
             (void)runtime->Documents()->SetPinned(uri, false);
+          } else if (!tab_id.empty()) {
+            (void)runtime->Workbench()->CloseEditorTab(tab_id);
           } else {
             (void)runtime->Documents()->Close(uri);
           }
@@ -1253,7 +1260,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   View content_row = Row {
     std::move(tab_icon_view),
     Text(tab_display_title)
-        .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_active ? FontWeight::Medium : FontWeight::Regular),
+        .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_focused_tab ? FontWeight::Medium
+                                                                               : FontWeight::Regular),
                          .foreground = label_color})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
@@ -1264,10 +1272,14 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
       CrossAlign(CrossAxisAlignment::Center)
   );
 
+  const Color muted_indicator = ui::WithAlpha(theme.colors.on_surface_variant, dark ? 0.36F : 0.28F);
+
   View tab_root;
   if (wb_style.tab_chrome == IdeTabChrome::MaterialIndicator) {
     // Authentic Material 3 Tab: flat surface, primary active text/icon, 3dp rounded bottom indicator bar, zero border/shadow.
     const Color hover_wash = is_hover ? ui::WithAlpha(theme.colors.primary, dark ? 0.10F : 0.065F) : Color::Transparent();
+    const Color bar_color =
+        is_focused_tab ? theme.colors.primary : (is_muted_selected ? muted_indicator : Color::Transparent());
     tab_root = Column {
       Row {
         std::move(content_row),
@@ -1279,7 +1291,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
       Stack {
         Column {}.With(
             Frame{.height = 2.5F},
-            Background{is_active ? theme.colors.primary : Color::Transparent()},
+            Background{bar_color},
             CornerRadius(1.25F)
         ),
       }.With(
@@ -1295,12 +1307,14 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     );
   } else if (wb_style.tab_chrome == IdeTabChrome::AttachedTopAccent) {
     // Classic flush attached IDE tab (VS Code / Xcode style): merges into editor_bg with 2dp top accent bar.
-    const Color tab_bg = is_active ? pal.editor_bg : (is_hover ? pal.hover_bg : pal.chrome_bg);
+    const Color tab_bg = is_selected_in_group ? pal.editor_bg : (is_hover ? pal.hover_bg : pal.chrome_bg);
+    const Color accent_bar =
+        is_focused_tab ? theme.colors.primary : (is_muted_selected ? muted_indicator : Color::Transparent());
     tab_root = Row {
       Column {
         Column {}.With(
             Frame{.height = 2.0F},
-            Background{is_active ? theme.colors.primary : Color::Transparent()}
+            Background{accent_bar}
         ),
         Row {
           std::move(content_row),
@@ -1320,19 +1334,20 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     );
   } else {
     // Studio / Floating Islands elevated rounded pill tab.
-    const Color pill_bg = is_active ? pal.elevated_bg : (is_hover ? pal.hover_bg : Color::Transparent());
-    const Color pill_border = is_active ? pal.hairline : Color::Transparent();
+    const Color pill_bg =
+        is_focused_tab ? pal.elevated_bg : ((is_muted_selected || is_hover) ? pal.hover_bg : Color::Transparent());
+    const Color pill_border = is_focused_tab ? pal.hairline : Color::Transparent();
     View pill = Row { std::move(content_row) }.With(
         Frame{.height = 26.0F},
         Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 9.0F}),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pill_bg},
-        Border(pill_border, is_active ? 1.0F : 0.0F),
+        Border(pill_border, is_focused_tab ? 1.0F : 0.0F),
         CornerRadius(7.0F),
         PointerCursor(PointerCursorKind::Hand),
         Tooltip(std::move(tab_tooltip))
     );
-    if (is_active) {
+    if (is_focused_tab) {
       pill = std::move(pill).With(Shadow{
           .color = dark ? Color::Rgb(0, 0, 0, 0.30F) : Color::Rgb(15, 23, 42, 0.075F),
           .offset = {0.0F, 1.0F},
@@ -1343,27 +1358,99 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   }
 
   return std::move(tab_root)
-      .OnClick([runtime, uri] { (void)runtime->Documents()->SetActive(uri); })
-      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, tab](Point pt) {
+      .OnClick([runtime, uri, tab_id] {
+        if (!tab_id.empty()) {
+          (void)runtime->Workbench()->ActivateEditorTab(tab_id);
+        } else {
+          (void)runtime->Documents()->SetActive(uri);
+        }
+      })
+      .On<ViewEvents::Pointer>([runtime, uri, tab_id](const PointerEvent& ev) {
+        if (ev.type == PointerEventType::Up && ev.changed_button == PointerButton::Middle) {
+          if (!tab_id.empty()) {
+            (void)runtime->Workbench()->CloseEditorTab(tab_id);
+          } else {
+            (void)runtime->Documents()->Close(uri);
+          }
+        }
+      })
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, tab, tab_id, has_multiple_groups](Point pt) {
         namespace s = ::huxerui_ide::strings;
         const std::string u = tab.uri;
         const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
         std::vector<MenuEntry> entries;
         entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::common_close, "Close"),
-                                              [runtime, u] { (void)runtime->Documents()->Close(u); }));
+                                              [runtime, u, tab_id] {
+                                                if (!tab_id.empty()) {
+                                                  (void)runtime->Workbench()->CloseEditorTab(tab_id);
+                                                } else {
+                                                  (void)runtime->Documents()->Close(u);
+                                                }
+                                              }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"),
-                                   [runtime, u] { (void)runtime->Documents()->CloseOthers(u); }));
+                                   [runtime, u, tab_id] {
+                                     if (!tab_id.empty()) {
+                                       (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(
+                                           *runtime->Workbench(), tab_id);
+                                     } else {
+                                       (void)runtime->Documents()->CloseOthers(u);
+                                     }
+                                   }));
+        entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_to_right, "Close Tabs to the Right"),
+                                   [runtime, u, tab_id] {
+                                     if (!tab_id.empty()) {
+                                       (void)detail::WorkbenchInternal::CloseTabsToRightInGroup(
+                                           *runtime->Workbench(), tab_id);
+                                     } else {
+                                       (void)runtime->Documents()->CloseToRight(u);
+                                     }
+                                   }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"),
-                                   [runtime] { (void)runtime->Documents()->CloseSaved(); }));
+                                   [runtime, tab_id] {
+                                     if (!tab_id.empty()) {
+                                       const auto groups = runtime->Workbench()->EditorGroups();
+                                       for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                                         for (const auto& t : groups[gi].tabs) {
+                                           if (t.id == tab_id) {
+                                             (void)detail::WorkbenchInternal::CloseSavedTabsInGroup(
+                                                 *runtime->Workbench(), gi);
+                                             return;
+                                           }
+                                         }
+                                       }
+                                     } else {
+                                       (void)runtime->Documents()->CloseSaved();
+                                     }
+                                   }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"),
                                    [runtime] { (void)runtime->Documents()->CloseAll(true); }));
+        if (!tab_id.empty()) {
+          entries.push_back(MenuSection{});
+          entries.push_back(ui::MakeIdeMenuItem(
+              "columns", ui::GetIdeString(runtime.get(), s::tab_split_right, "Split Right"),
+              [runtime, tab_id] { (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Right, tab_id); }));
+          entries.push_back(ui::MakeIdeMenuItem(
+              "rows", ui::GetIdeString(runtime.get(), s::tab_split_down, "Split Down"),
+              [runtime, tab_id] { (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Down, tab_id); }));
+          if (has_multiple_groups) {
+            entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::tab_move_next_group, "Move to Next Group"),
+                                       [runtime, tab_id] {
+                                         (void)detail::WorkbenchInternal::MoveEditorTabToAdjacentGroup(
+                                             *runtime->Workbench(), tab_id, detail::EditorCycleDirection::Next);
+                                       }));
+          }
+        }
         entries.push_back(MenuSection{});
         entries.push_back(ui::MakeIdeMenuItem(
             "save",
             ui::GetIdeString(runtime.get(), s::common_save, "Save"),
-            [runtime, tasks, u] {
-              tasks.Launch([runtime, u]() -> Task<void> {
-                (void)runtime->Documents()->SetActive(u);
+            [runtime, tasks, u, tab_id] {
+              tasks.Launch([runtime, u, tab_id]() -> Task<void> {
+                if (!tab_id.empty()) {
+                  (void)runtime->Workbench()->ActivateEditorTab(tab_id);
+                } else {
+                  (void)runtime->Documents()->SetActive(u);
+                }
                 (void)runtime->Commands()->Execute("ide.file.save");
                 co_return;
               });
@@ -1425,9 +1512,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
 }
 
 [[huxerui::composable]]
-View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
-  const auto tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
-  const std::string active_uri = runtime->Documents()->ObservableActiveUri();
+View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_selected_tab_id, std::string active_uri,
+    bool is_active_group, bool has_multiple_groups, std::vector<View> items) {
   const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
@@ -1435,15 +1521,10 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto more_anchor = UseViewHandle();
+  const bool compact = UseViewportClass() == ViewportClass::Compact;
 
-  if (tabs.empty()) {
+  if (items.empty()) {
     return View{};
-  }
-
-  std::vector<View> items;
-  items.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    items.push_back(EditorTabItem(runtime, tab, tab.uri == active_uri).Key("editor-tab-" + tab.uri));
   }
 
   namespace s = ::huxerui_ide::strings;
@@ -1497,42 +1578,112 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
     }
   }
 
+  const auto split_icon = ui::ResolveIdeIcon("columns", 14.0F);
   const auto plus_icon = ui::ResolveIdeIcon("plus", 14.0F);
   const auto more_icon = ui::ResolveIdeIcon("ellipsis", 14.0F);
+  const std::string split_right_label = ui::UseIdeString(s::cmd_split_right, "Split Editor Right");
   const std::string new_untitled_label = ui::UseIdeString(s::tab_new_untitled, "New Untitled File");
   const std::string more_actions_label = ui::UseIdeString(s::tab_more_actions, "More Editor Actions");
+
+  View split_btn;
+  if (!compact && split_icon && !group_selected_tab_id.empty()) {
+    split_btn = IconButton(*split_icon, split_right_label)
+                    .With(Tooltip(split_right_label + " (" + PrimaryShortcutHint("\\") + ")"))
+                    .OnClick([runtime, group_selected_tab_id] {
+                      (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Right, group_selected_tab_id);
+                    });
+  }
+
+  auto create_draft_in_group = [runtime, group_selected_tab_id] {
+    if (!group_selected_tab_id.empty()) {
+      (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
+    }
+    (void)runtime->Commands()->Execute("ide.file.newDraft");
+  };
   View new_btn = plus_icon ? View(IconButton(*plus_icon, new_untitled_label)
                                       .With(Tooltip(new_untitled_label + " (" + PrimaryShortcutHint("N") + ")"))
-                                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }))
-                           : View(Button("+").OnClick([runtime] {
-                               (void)runtime->Commands()->Execute("ide.file.newDraft");
-                             }));
+                                      .OnClick(create_draft_in_group))
+                           : View(Button("+").OnClick(create_draft_in_group));
   View more_btn;
   if (more_icon) {
     more_btn = IconButton(*more_icon, more_actions_label)
                    .With(more_anchor, Tooltip(more_actions_label))
-                   .OnClick([runtime, menu, more_anchor, active_uri] {
+                   .OnClick([runtime, menu, more_anchor, group_selected_tab_id, active_uri, has_multiple_groups] {
                      namespace s = ::huxerui_ide::strings;
                      std::vector<MenuEntry> entries;
+                     if (!group_selected_tab_id.empty()) {
+                       entries.push_back(ui::MakeIdeMenuItem(
+                           "columns", ui::GetIdeString(runtime.get(), s::cmd_split_right, "Split Editor Right"),
+                           [runtime, group_selected_tab_id] {
+                             (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Right,
+                                 group_selected_tab_id);
+                           }));
+                       entries.push_back(ui::MakeIdeMenuItem(
+                           "rows", ui::GetIdeString(runtime.get(), s::cmd_split_down, "Split Editor Down"),
+                           [runtime, group_selected_tab_id] {
+                             (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Down, group_selected_tab_id);
+                           }));
+                       if (has_multiple_groups) {
+                         entries.push_back(MenuItem(
+                             ui::GetIdeString(runtime.get(), s::cmd_join_all_groups, "Join All Editor Groups"),
+                             [runtime] { (void)runtime->Workbench()->JoinAllEditorGroups(); }));
+                         entries.push_back(MenuItem(
+                             ui::GetIdeString(runtime.get(), s::cmd_close_group, "Close Editor Group"),
+                             [runtime, group_selected_tab_id] {
+                               const auto groups = runtime->Workbench()->EditorGroups();
+                               for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                                 if (groups[gi].active_tab.id == group_selected_tab_id) {
+                                   (void)runtime->Workbench()->CloseEditorGroup(gi);
+                                   return;
+                                 }
+                               }
+                             }));
+                       }
+                       entries.push_back(MenuSection{});
+                     }
                      entries.push_back(ui::MakeIdeMenuItem("save", ui::GetIdeString(runtime.get(), s::cmd_save_all, "Save All"), [runtime] {
                        (void)runtime->Commands()->Execute("ide.file.saveAll");
                      }));
                      entries.push_back(ui::MakeIdeMenuItem("undo", ui::GetIdeString(runtime.get(), s::cmd_reopen_closed, "Reopen Closed Tab"),
-                                                           [runtime] {
+                                                           [runtime, group_selected_tab_id] {
+                                                             if (!group_selected_tab_id.empty()) {
+                                                               (void)runtime->Workbench()->ActivateEditorTab(
+                                                                   group_selected_tab_id);
+                                                             }
                                                              (void)runtime->Commands()->Execute("ide.file.reopenClosed");
                                                            },
                                                            runtime->Documents()->CanReopenClosedTab()));
-                     entries.push_back(ui::MakeIdeMenuItem("search", ui::GetIdeString(runtime.get(), s::cmd_find_in_file_ellipsis, "Find in File..."), [runtime] {
+                     entries.push_back(ui::MakeIdeMenuItem("search", ui::GetIdeString(runtime.get(), s::cmd_find_in_file_ellipsis, "Find in File..."), [runtime, group_selected_tab_id] {
+                       if (!group_selected_tab_id.empty()) {
+                         (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
+                       }
                        (void)runtime->Commands()->Execute("ide.edit.find");
                      }));
                      entries.push_back(ui::MakeIdeMenuItem("wrap", ui::GetIdeString(runtime.get(), s::cmd_toggle_word_wrap, "Toggle Word Wrap"), [runtime] {
                        (void)runtime->Commands()->Execute("ide.view.toggleWordWrap");
                      }));
                      entries.push_back(MenuSection{});
-                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"), [runtime, active_uri] {
-                       if (!active_uri.empty()) (void)runtime->Documents()->CloseOthers(active_uri);
+                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"), [runtime, group_selected_tab_id, active_uri] {
+                       if (!group_selected_tab_id.empty()) {
+                         (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(
+                             *runtime->Workbench(), group_selected_tab_id);
+                       } else if (!active_uri.empty()) {
+                         (void)runtime->Documents()->CloseOthers(active_uri);
+                       }
                      }));
-                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"), [runtime] { (void)runtime->Documents()->CloseSaved(); }));
+                     entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"), [runtime, group_selected_tab_id] {
+                       if (!group_selected_tab_id.empty()) {
+                         const auto groups = runtime->Workbench()->EditorGroups();
+                         for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                           if (groups[gi].active_tab.id == group_selected_tab_id) {
+                             (void)detail::WorkbenchInternal::CloseSavedTabsInGroup(*runtime->Workbench(), gi);
+                             return;
+                           }
+                         }
+                       } else {
+                         (void)runtime->Documents()->CloseSaved();
+                       }
+                     }));
                      entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"), [runtime] {
                        (void)runtime->Documents()->CloseAll(true);
                      }));
@@ -1544,6 +1695,7 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
   const bool is_m3_tabs = wb_style.tab_chrome == IdeTabChrome::MaterialIndicator;
   const float bar_h = is_attached ? 35.0F : 38.0F;
   const Color strip_bg = is_m3_tabs ? pal.editor_bg : pal.chrome_bg;
+  (void)is_active_group;
 
   return Column {
     Row {
@@ -1564,24 +1716,55 @@ View EditorTabBar(std::shared_ptr<IdeRuntime> runtime) {
             .ScrollAxis(Axis::Horizontal)
             .With(Grow(), Frame{.height = bar_h}),
       }.With(Grow(), Frame{.height = bar_h}, CrossAlign(CrossAxisAlignment::Center))
-          .On<ViewEvents::ContextMenuRequested>([runtime, menu](Point pt) {
+          .OnClick([runtime, group_selected_tab_id] {
+            if (!group_selected_tab_id.empty()) {
+              (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
+            }
+          })
+          .On<ViewEvents::ContextMenuRequested>([runtime, menu, group_selected_tab_id](Point pt) {
+            namespace s = ::huxerui_ide::strings;
             std::vector<MenuEntry> entries;
-            entries.push_back(ui::MakeIdeMenuItem("file_plus", "New File", [runtime] {
-              (void)runtime->Commands()->Execute("ide.file.newDraft");
-            }));
             entries.push_back(ui::MakeIdeMenuItem(
-                "undo", "Reopen Closed Tab",
-                [runtime] { (void)runtime->Commands()->Execute("ide.file.reopenClosed"); },
+                "file_plus", ui::GetIdeString(runtime.get(), s::common_new_file, "New File"),
+                [runtime, group_selected_tab_id] {
+                  if (!group_selected_tab_id.empty()) {
+                    (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
+                  }
+                  (void)runtime->Commands()->Execute("ide.file.newDraft");
+                }));
+            entries.push_back(ui::MakeIdeMenuItem(
+                "undo", ui::GetIdeString(runtime.get(), s::cmd_reopen_closed, "Reopen Closed Tab"),
+                [runtime, group_selected_tab_id] {
+                  if (!group_selected_tab_id.empty()) {
+                    (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
+                  }
+                  (void)runtime->Commands()->Execute("ide.file.reopenClosed");
+                },
                 runtime->Documents()->CanReopenClosedTab()));
             entries.push_back(MenuSection{});
-            entries.push_back(MenuItem("Close Saved Tabs", [runtime] { (void)runtime->Documents()->CloseSaved(); }));
-            entries.push_back(ui::MakeIdeMenuItem("close", "Close All Tabs", [runtime] {
-              (void)runtime->Documents()->CloseAll(true);
-            }));
+            entries.push_back(MenuItem(
+                ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"),
+                [runtime, group_selected_tab_id] {
+                  if (!group_selected_tab_id.empty()) {
+                    const auto groups = runtime->Workbench()->EditorGroups();
+                    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                      if (groups[gi].active_tab.id == group_selected_tab_id) {
+                        (void)detail::WorkbenchInternal::CloseSavedTabsInGroup(*runtime->Workbench(), gi);
+                        return;
+                      }
+                    }
+                  } else {
+                    (void)runtime->Documents()->CloseSaved();
+                  }
+                }));
+            entries.push_back(ui::MakeIdeMenuItem(
+                "close", ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"),
+                [runtime] { (void)runtime->Documents()->CloseAll(true); }));
             menu.ShowAt(pt, std::move(entries));
           }),
       Row {
         std::move(mode_controls),
+        std::move(split_btn),
         std::move(new_btn),
         std::move(more_btn),
       }.With(
@@ -1887,33 +2070,34 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
-View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_island = false) {
-  const std::string active_uri = runtime->Documents()->ObservableActiveUri();
+View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id, std::string uri,
+    bool is_active_group) {
   const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
-  auto tasks = UseTaskScope();
   auto split_ratio = UseState(0.5F);
 
   View body;
-  if (active_uri.empty()) {
+  if (uri.empty()) {
     body = WelcomeSurface(runtime);
   } else {
-    const std::string ext = VfsRegistry::ExtractExtension(active_uri);
-    const auto custom = runtime->DocumentViews()->MatchDocument(active_uri, ext);
+    const std::string ext = VfsRegistry::ExtractExtension(uri);
+    const auto custom = runtime->DocumentViews()->MatchDocument(uri, ext);
     if (custom && custom->factory) {
       const DocumentViewMode default_mode =
           custom->descriptor.supports_split ? DocumentViewMode::Split : DocumentViewMode::Preview;
-      const DocumentViewMode mode = runtime->Workbench()->GetDocumentViewMode(active_uri, default_mode);
+      const DocumentViewMode mode = runtime->Workbench()->GetDocumentViewMode(uri, default_mode);
       if (mode == DocumentViewMode::Preview) {
-        body = custom->factory(runtime, active_uri).Key("preview-" + active_uri);
+        body = custom->factory(runtime, uri).Key("preview-" + tab_id + "-" + uri);
       } else if (mode == DocumentViewMode::Split && custom->descriptor.supports_split) {
         const float ratio = std::clamp(static_cast<float>(split_ratio), 0.2F, 0.8F);
         body = SplitLayout {
-          ui::IdeCodeEditorSurface(runtime, active_uri).With(Grow(ratio)).Key("src-" + active_uri),
-          custom->factory(runtime, active_uri).With(Grow(1.0F - ratio)).Key("preview-" + active_uri),
+          ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group)
+              .With(Grow(ratio))
+              .Key("src-" + tab_id + "-" + uri),
+          custom->factory(runtime, uri).With(Grow(1.0F - ratio)).Key("preview-" + tab_id + "-" + uri),
         }
             .Orientation(Axis::Horizontal)
             .ShowSeparators(true)
@@ -1933,18 +2117,151 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
             })
             .With(Grow());
       } else {
-        body = ui::IdeCodeEditorSurface(runtime, active_uri).Key("src-" + active_uri);
+        body = ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group).Key("src-" + tab_id + "-" + uri);
       }
     } else {
-      body = ui::IdeCodeEditorSurface(runtime, active_uri).Key("src-" + active_uri);
+      body = ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group).Key("src-" + tab_id + "-" + uri);
     }
   }
 
-  View region = Column {
-    EditorTabBar(runtime),
-    ActiveDebugSessionBar(runtime),
-    active_uri.empty() ? View{} : EditorBreadcrumbBar(runtime, active_uri),
+  return Column {
+    uri.empty() ? View{} : EditorBreadcrumbBar(runtime, uri),
     std::move(body),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg})
+      .On<ViewEvents::PointerIntercept>([runtime, tab_id](const PointerEvent& ev) {
+        if (ev.type == PointerEventType::Down && !tab_id.empty() &&
+            runtime->Workbench()->ActiveEditorTabId() != tab_id) {
+          (void)runtime->Workbench()->ActivateEditorTab(tab_id);
+        }
+        return false;
+      });
+}
+
+[[huxerui::composable]]
+View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_island = false) {
+  const auto tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
+  const std::string active_uri = runtime->Documents()->ObservableActiveUri();
+  const auto wb = runtime->Workbench();
+  const std::uint64_t editor_layout_rev = wb->ObservableEditorLayoutRevision();
+  const std::uint64_t vm_rev = wb->ObservableViewModeRevision();
+  (void)editor_layout_rev;
+  (void)vm_rev;
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool compact = UseViewportClass() == ViewportClass::Compact;
+  auto tasks = UseTaskScope();
+
+  std::map<std::string, DocumentTabSummary, std::less<>> tab_by_uri;
+  for (const auto& t : tabs) {
+    tab_by_uri.emplace(t.uri, t);
+  }
+
+  const DockTree tree = detail::WorkbenchInternal::EditorLayoutTree(*wb);
+  const std::string active_tab_id = wb->ActiveEditorTabId();
+  const auto groups = wb->EditorGroups();
+
+  View center_content;
+  if (tree.Empty() || groups.empty()) {
+    center_content = Column {
+      ActiveDebugSessionBar(runtime),
+      WelcomeSurface(runtime),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  } else if (compact) {
+    // On Compact mobile viewports, keep a single uncluttered tab strip for the focused group.
+    const std::size_t active_g = std::min(wb->ActiveEditorGroupIndex().value_or(0U), groups.size() - 1);
+    const auto& grp = groups[active_g];
+    std::vector<View> compact_tabs;
+    compact_tabs.reserve(grp.tabs.size());
+    for (const auto& t : grp.tabs) {
+      DocumentTabSummary summary;
+      if (const auto it = tab_by_uri.find(t.uri); it != tab_by_uri.end()) {
+        summary = it->second;
+      } else {
+        summary.uri = t.uri;
+        summary.display_name = ui::DisplayPathForUri(t.uri);
+      }
+      compact_tabs.push_back(
+          EditorTabItem(runtime, std::move(summary), t.id, t.id == grp.active_tab.id, true, false)
+              .Key("editor-tab-" + t.id)
+      );
+    }
+    const std::string shown_uri = !grp.active_tab.uri.empty() ? grp.active_tab.uri : active_uri;
+    center_content = Column {
+      EditorGroupTabBar(runtime, grp.active_tab.id, shown_uri, true, false, std::move(compact_tabs)),
+      ActiveDebugSessionBar(runtime),
+      EditorGroupPaneBody(runtime, grp.active_tab.id, shown_uri, true).Key("dock-pane-" + grp.active_tab.id),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  } else {
+    const bool has_multiple_groups = groups.size() > 1U;
+    std::vector<DockItem> dock_items;
+    for (const auto& grp : groups) {
+      for (const auto& t : grp.tabs) {
+        const auto it = tab_by_uri.find(t.uri);
+        const bool is_pinned = (it != tab_by_uri.end() && it->second.is_pinned);
+        std::string safe_title = (it != tab_by_uri.end() && !it->second.display_name.empty())
+                                     ? it->second.display_name
+                                     : std::string("Untitled");
+        const bool is_selected_in_group = (t.id == grp.active_tab.id);
+        View item_view = is_selected_in_group
+                             ? EditorGroupPaneBody(runtime, t.id, t.uri, grp.is_active).Key("dock-pane-" + t.id)
+                             : View(Column {}.With(Grow()));
+        dock_items.push_back(DockItem(t.id, std::move(safe_title), std::move(item_view)).Closable(!is_pinned));
+      }
+    }
+
+    View dock_view =
+        DockLayout(std::move(dock_items), tree)
+            .ShowSeparators(true)
+            .TabBar([runtime, wb, tab_by_uri = std::move(tab_by_uri), active_tab_id,
+                     has_multiple_groups](const DockTabBarContext& ctx) -> View {
+              const auto items = ctx.Items();
+              if (items.empty()) {
+                return View{};
+              }
+              const std::string selected_id(ctx.Selected());
+              bool group_is_active = false;
+              for (const auto& item : items) {
+                if (item.id == active_tab_id) {
+                  group_is_active = true;
+                  break;
+                }
+              }
+              const std::string selected_uri = wb->EditorTabUri(selected_id);
+              std::vector<View> bound_tabs;
+              bound_tabs.reserve(items.size());
+              for (const auto& item : items) {
+                const std::string tid(item.id);
+                const std::string uri = wb->EditorTabUri(tid);
+                DocumentTabSummary summary;
+                if (const auto it = tab_by_uri.find(uri); it != tab_by_uri.end()) {
+                  summary = it->second;
+                } else {
+                  summary.uri = uri;
+                  summary.display_name = std::string(item.title);
+                }
+                View tab_view = EditorTabItem(runtime, std::move(summary), tid, tid == selected_id, group_is_active,
+                                    has_multiple_groups);
+                bound_tabs.push_back(
+                    ctx.BindTabDrop(item.id, ctx.BindTabDrag(item.id, std::move(tab_view))).Key("editor-tab-" + tid)
+                );
+              }
+              return EditorGroupTabBar(runtime, selected_id, selected_uri, group_is_active, has_multiple_groups,
+                  std::move(bound_tabs));
+            })
+            .OnChanged([wb](DockTree proposed) {
+              (void)detail::WorkbenchInternal::ApplyEditorDockTree(*wb, std::move(proposed));
+            })
+            .With(Grow());
+
+    center_content = Column {
+      ActiveDebugSessionBar(runtime),
+      std::move(dock_view),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  View region = Column {
+    std::move(center_content),
   }.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
@@ -3306,6 +3623,26 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
 
 [[huxerui::composable]]
 View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
+  const auto window = UseWindow();
+  const auto primary = CommandRegistry::PrimaryModifier();
+  const auto primary_alt = CommandRegistry::PrimaryModifier(false, true);
+  // Bind non-menu editor-group navigation shortcuts at window scope so they work even when
+  // no text input or code editor currently holds logical keyboard focus.
+  window.OnShortcut(Key::Digit1, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup1"); },
+      runtime);
+  window.OnShortcut(Key::Digit2, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup2"); },
+      runtime);
+  window.OnShortcut(Key::Digit3, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup3"); },
+      runtime);
+  window.OnShortcut(Key::ArrowRight, primary_alt,
+      [runtime] { return runtime->Commands()->Execute("ide.editor.focusNextGroup"); }, runtime);
+  window.OnShortcut(Key::ArrowLeft, primary_alt,
+      [runtime] { return runtime->Commands()->Execute("ide.editor.focusPreviousGroup"); }, runtime);
+  window.OnShortcut(Key::PageDown, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.nextTab"); },
+      runtime);
+  window.OnShortcut(Key::PageUp, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.previousTab"); },
+      runtime);
+
   const ViewportClass vp = UseViewportClass();
   View shell = vp == ViewportClass::Expanded
                    ? ExpandedShell(runtime)

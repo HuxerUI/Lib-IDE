@@ -143,6 +143,18 @@ inline std::string UseIdeCommandTitle(std::string_view cmd_id, std::string_view 
   if (cmd_id == "ide.file.closeSaved") return UseIdeString(s::cmd_close_saved, fallback);
   if (cmd_id == "ide.file.closeAll") return UseIdeString(s::cmd_close_all, fallback);
   if (cmd_id == "ide.file.reopenClosed") return UseIdeString(s::cmd_reopen_closed, fallback);
+  if (cmd_id == "ide.editor.splitRight") return UseIdeString(s::cmd_split_right, fallback);
+  if (cmd_id == "ide.editor.splitDown") return UseIdeString(s::cmd_split_down, fallback);
+  if (cmd_id == "ide.editor.focusGroup1") return UseIdeString(s::cmd_focus_group_1, fallback);
+  if (cmd_id == "ide.editor.focusGroup2") return UseIdeString(s::cmd_focus_group_2, fallback);
+  if (cmd_id == "ide.editor.focusGroup3") return UseIdeString(s::cmd_focus_group_3, fallback);
+  if (cmd_id == "ide.editor.focusNextGroup") return UseIdeString(s::cmd_focus_next_group, fallback);
+  if (cmd_id == "ide.editor.focusPreviousGroup") return UseIdeString(s::cmd_focus_prev_group, fallback);
+  if (cmd_id == "ide.editor.nextTab") return UseIdeString(s::cmd_next_tab, fallback);
+  if (cmd_id == "ide.editor.previousTab") return UseIdeString(s::cmd_prev_tab, fallback);
+  if (cmd_id == "ide.editor.moveTabNextGroup") return UseIdeString(s::cmd_move_tab_next_group, fallback);
+  if (cmd_id == "ide.editor.closeGroup") return UseIdeString(s::cmd_close_group, fallback);
+  if (cmd_id == "ide.editor.joinAllGroups") return UseIdeString(s::cmd_join_all_groups, fallback);
   if (cmd_id == "ide.quickOpen") return UseIdeString(s::cmd_quick_open_file, fallback);
   if (cmd_id == "ide.commandPalette") return UseIdeString(s::cmd_show_command_palette, fallback);
   if (cmd_id == "ide.view.settings") return UseIdeString(s::cmd_open_settings, fallback);

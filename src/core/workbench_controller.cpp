@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -437,6 +438,361 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<bool> status_is_error{false};
   detail::ReactiveCell<std::uint64_t> view_mode_revision{1};
   detail::ReactiveCell<std::uint64_t> layout_revision{1};
+  detail::ReactiveCell<std::uint64_t> editor_layout_revision{1};
+
+  // Multi-group editor layout state backed by HuxerUI's immutable DockTree.
+  std::weak_ptr<DocumentManager> documents;
+  std::function<void(std::size_t)> on_group_count_changed;
+  DockTree editor_tree;
+  std::map<std::string, std::string, std::less<>> tab_uris;
+  std::string active_tab_id;
+  std::uint64_t next_tab_seq = 1;
+  std::atomic<int> suppress_doc_activate{0};
+  std::atomic<int> suppress_doc_close{0};
+
+  struct LeafGroupInfo {
+    std::vector<std::string> tab_ids;
+    std::string selected_id;
+  };
+
+  static DockTree CopyNodeSizing(const DockTree& src, DockTree dst) {
+    dst = std::move(dst).With(src.GetFrame());
+    if (src.GetGrow().factor > 0.0F) {
+      dst = std::move(dst).With(src.GetGrow());
+    }
+    return dst;
+  }
+
+  static void CollectLeaves(const DockTree& node, std::vector<LeafGroupInfo>& out) {
+    if (node.Empty()) {
+      return;
+    }
+    if (node.SplitAxis().has_value()) {
+      for (const auto& child : node.Children()) {
+        CollectLeaves(child, out);
+      }
+      return;
+    }
+    LeafGroupInfo info;
+    const auto panels = node.Panels();
+    info.tab_ids.assign(panels.begin(), panels.end());
+    info.selected_id = std::string(node.Selected());
+    if (!info.tab_ids.empty()) {
+      out.push_back(std::move(info));
+    }
+  }
+
+  static std::size_t CountLeaves(const DockTree& node) {
+    if (node.Empty()) {
+      return 0;
+    }
+    if (node.SplitAxis().has_value()) {
+      std::size_t total = 0;
+      for (const auto& child : node.Children()) {
+        total += CountLeaves(child);
+      }
+      return total;
+    }
+    return node.Panels().empty() ? 0U : 1U;
+  }
+
+  static void CollectTreeIds(const DockTree& node, std::set<std::string, std::less<>>& out) {
+    if (node.Empty()) {
+      return;
+    }
+    if (node.SplitAxis().has_value()) {
+      for (const auto& child : node.Children()) {
+        CollectTreeIds(child, out);
+      }
+      return;
+    }
+    for (const auto& id : node.Panels()) {
+      out.insert(id);
+    }
+  }
+
+  // Normalizes a DockTree: drops unknown IDs, deduplicates same-URI tabs within each leaf group,
+  // keeps pinned tabs ordered at the leading edge of their group, and collapses 1-child splits.
+  static DockTree NormalizeTreeNode(const DockTree& node,
+      const std::map<std::string, std::string, std::less<>>& uri_map,
+      const std::set<std::string, std::less<>>& pinned_uris, std::string_view preferred_keep_id,
+      std::vector<std::string>& dropped_ids) {
+    if (node.Empty()) {
+      return {};
+    }
+    if (const auto axis = node.SplitAxis()) {
+      std::vector<DockTree> norm_children;
+      norm_children.reserve(node.Children().size());
+      for (const auto& child : node.Children()) {
+        DockTree norm = NormalizeTreeNode(child, uri_map, pinned_uris, preferred_keep_id, dropped_ids);
+        if (!norm.Empty()) {
+          norm_children.push_back(std::move(norm));
+        }
+      }
+      if (norm_children.empty()) {
+        return {};
+      }
+      if (norm_children.size() == 1U) {
+        return CopyNodeSizing(node, std::move(norm_children.front()));
+      }
+      return CopyNodeSizing(node, DockTree::Split(*axis, std::move(norm_children)));
+    }
+
+    const auto raw_panels = node.Panels();
+    const std::string_view raw_selected = node.Selected();
+    std::vector<std::string> valid;
+    valid.reserve(raw_panels.size());
+    for (const auto& id : raw_panels) {
+      if (uri_map.contains(id)) {
+        valid.push_back(id);
+      }
+    }
+    if (valid.empty()) {
+      return {};
+    }
+
+    // Deduplicate same-URI tabs inside this single leaf group (preferring `preferred_keep_id`, then `raw_selected`).
+    std::map<std::string, std::string, std::less<>> winner_for_uri;
+    for (const auto& id : valid) {
+      const std::string& uri = uri_map.at(id);
+      auto [it, inserted] = winner_for_uri.emplace(uri, id);
+      if (!inserted) {
+        if (id == preferred_keep_id || (it->second != preferred_keep_id && id == raw_selected)) {
+          dropped_ids.push_back(it->second);
+          it->second = id;
+        } else {
+          dropped_ids.push_back(id);
+        }
+      }
+    }
+
+    std::vector<std::string> kept;
+    kept.reserve(winner_for_uri.size());
+    for (const auto& id : valid) {
+      const std::string& uri = uri_map.at(id);
+      if (winner_for_uri[uri] == id) {
+        kept.push_back(id);
+      }
+    }
+    if (kept.empty()) {
+      return {};
+    }
+
+    // Keep pinned tabs grouped at the front of the tab strip while preserving manual order within each partition.
+    if (!pinned_uris.empty()) {
+      std::stable_partition(kept.begin(), kept.end(), [&](const std::string& id) {
+        const auto it = uri_map.find(id);
+        return it != uri_map.end() && pinned_uris.contains(it->second);
+      });
+    }
+
+    std::string selected;
+    if (!raw_selected.empty() && std::find(kept.begin(), kept.end(), raw_selected) != kept.end()) {
+      selected = std::string(raw_selected);
+    } else if (const auto it = uri_map.find(raw_selected); it != uri_map.end()) {
+      if (const auto win = winner_for_uri.find(it->second); win != winner_for_uri.end()) {
+        selected = win->second;
+      }
+    }
+    if (selected.empty()) {
+      selected = kept.front();
+    }
+    return CopyNodeSizing(node, DockTree::Tabs(std::move(kept), std::move(selected)));
+  }
+
+  std::set<std::string, std::less<>> SnapshotPinnedUris(const std::shared_ptr<DocumentManager>& docs) const {
+    std::set<std::string, std::less<>> pinned;
+    if (!docs) {
+      return pinned;
+    }
+    for (const auto& doc : docs->OpenDocuments()) {
+      if (doc && doc->is_pinned) {
+        pinned.insert(doc->uri);
+      }
+    }
+    return pinned;
+  }
+
+  std::string AllocateTabIdLocked(std::string uri) {
+    std::string id = uri;
+    if (id.empty() || tab_uris.contains(id)) {
+      do {
+        id = uri + "#split-" + std::to_string(next_tab_seq++);
+      } while (tab_uris.contains(id));
+    }
+    tab_uris.emplace(id, std::move(uri));
+    return id;
+  }
+
+  bool HasRemainingTabForUriLocked(std::string_view canonical_uri) const {
+    for (const auto& [_, u] : tab_uris) {
+      if (u == canonical_uri) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  std::string PickFallbackActiveTabLocked() const {
+    std::vector<LeafGroupInfo> leaves;
+    CollectLeaves(editor_tree, leaves);
+    if (leaves.empty()) {
+      return {};
+    }
+    if (!leaves.front().selected_id.empty()) {
+      return leaves.front().selected_id;
+    }
+    return leaves.front().tab_ids.empty() ? std::string{} : leaves.front().tab_ids.front();
+  }
+
+  void PruneOrphanedTabUrisLocked() {
+    std::set<std::string, std::less<>> live;
+    CollectTreeIds(editor_tree, live);
+    for (auto it = tab_uris.begin(); it != tab_uris.end();) {
+      if (!live.contains(it->first)) {
+        it = tab_uris.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  void NotifyLayoutAndSyncDocs(const std::shared_ptr<DocumentManager>& docs, std::size_t group_count,
+      const std::string& sync_active_uri, const std::vector<std::string>& close_uris) {
+    if (docs) {
+      if (!close_uris.empty()) {
+        suppress_doc_close.fetch_add(1, std::memory_order_relaxed);
+        for (const auto& u : close_uris) {
+          (void)docs->Close(u);
+        }
+        suppress_doc_close.fetch_sub(1, std::memory_order_relaxed);
+      }
+      if (!sync_active_uri.empty() && docs->ActiveUri() != sync_active_uri) {
+        suppress_doc_activate.fetch_add(1, std::memory_order_relaxed);
+        (void)docs->SetActive(sync_active_uri);
+        suppress_doc_activate.fetch_sub(1, std::memory_order_relaxed);
+      }
+    }
+    std::function<void(std::size_t)> cb;
+    {
+      std::lock_guard lock(mutex);
+      cb = on_group_count_changed;
+    }
+    if (cb) {
+      cb(group_count);
+    }
+    editor_layout_revision.Set(editor_layout_revision.Get() + 1);
+  }
+
+  static EditorLayoutNode ExportNodeLocked(const DockTree& node,
+      const std::map<std::string, std::string, std::less<>>& uri_map, const DocumentManager& docs,
+      std::string_view active_tab) {
+    EditorLayoutNode out;
+    out.weight = node.GetGrow().factor > 0.0F ? node.GetGrow().factor : 1.0F;
+    if (const auto axis = node.SplitAxis()) {
+      out.kind =
+          (*axis == Axis::Vertical) ? EditorLayoutNodeKind::VerticalSplit : EditorLayoutNodeKind::HorizontalSplit;
+      for (const auto& child : node.Children()) {
+        auto exported = ExportNodeLocked(child, uri_map, docs, active_tab);
+        const bool non_empty = (exported.kind == EditorLayoutNodeKind::Group) ? !exported.tab_uris.empty()
+                                                                              : !exported.children.empty();
+        if (non_empty) {
+          out.children.push_back(std::move(exported));
+        }
+      }
+      if (out.children.size() == 1U) {
+        auto single = std::move(out.children.front());
+        single.weight = out.weight;
+        return single;
+      }
+      return out;
+    }
+
+    out.kind = EditorLayoutNodeKind::Group;
+    const std::string_view selected_id = node.Selected();
+    for (const auto& tid : node.Panels()) {
+      if (tid == active_tab) {
+        out.is_active_group = true;
+      }
+      const auto it = uri_map.find(tid);
+      if (it == uri_map.end()) {
+        continue;
+      }
+      const auto doc = docs.Find(it->second);
+      if (!doc || doc->is_untitled || doc->is_synthetic || VfsRegistry::ExtractScheme(doc->uri) == "memory") {
+        continue;
+      }
+      if (std::find(out.tab_uris.begin(), out.tab_uris.end(), doc->uri) == out.tab_uris.end()) {
+        out.tab_uris.push_back(doc->uri);
+      }
+      if (tid == selected_id) {
+        out.active_uri = doc->uri;
+      }
+    }
+    if (out.active_uri.empty() && !out.tab_uris.empty()) {
+      out.active_uri = out.tab_uris.front();
+    }
+    return out;
+  }
+
+  DockTree RestoreNodeLocked(const EditorLayoutNode& session_node, const DocumentManager& docs,
+      std::string& out_active_tab) {
+    if (session_node.kind != EditorLayoutNodeKind::Group) {
+      std::vector<DockTree> children;
+      for (const auto& ch : session_node.children) {
+        DockTree built = RestoreNodeLocked(ch, docs, out_active_tab);
+        if (!built.Empty()) {
+          children.push_back(std::move(built));
+        }
+      }
+      if (children.empty()) {
+        return {};
+      }
+      if (children.size() == 1U) {
+        DockTree single = std::move(children.front());
+        if (session_node.weight > 0.0F) {
+          single = std::move(single).With(Grow(session_node.weight));
+        }
+        return single;
+      }
+      const Axis axis =
+          (session_node.kind == EditorLayoutNodeKind::VerticalSplit) ? Axis::Vertical : Axis::Horizontal;
+      DockTree split = DockTree::Split(axis, std::move(children));
+      if (session_node.weight > 0.0F) {
+        split = std::move(split).With(Grow(session_node.weight));
+      }
+      return split;
+    }
+
+    std::vector<std::string> ids;
+    std::string selected_id;
+    std::set<std::string, std::less<>> seen_uris;
+    for (const auto& raw_uri : session_node.tab_uris) {
+      const std::string norm = VfsRegistry::NormalizeUri(raw_uri);
+      if (!docs.Find(norm) || !seen_uris.insert(norm).second) {
+        continue;
+      }
+      const std::string tid = AllocateTabIdLocked(norm);
+      if (norm == VfsRegistry::NormalizeUri(session_node.active_uri)) {
+        selected_id = tid;
+      }
+      ids.push_back(tid);
+    }
+    if (ids.empty()) {
+      return {};
+    }
+    if (selected_id.empty()) {
+      selected_id = ids.front();
+    }
+    if (session_node.is_active_group && out_active_tab.empty()) {
+      out_active_tab = selected_id;
+    }
+    DockTree leaf = DockTree::Tabs(std::move(ids), selected_id);
+    if (session_node.weight > 0.0F) {
+      leaf = std::move(leaf).With(Grow(session_node.weight));
+    }
+    return leaf;
+  }
 
   detail::ReactiveCell<bool> find_bar_visible{false};
   detail::ReactiveCell<bool> find_bar_replace_mode{false};
@@ -640,6 +996,383 @@ DocumentViewMode WorkbenchController::GetDocumentViewMode(std::string_view uri, 
   return it != impl_->doc_view_modes.end() ? it->second : fallback;
 }
 
+std::vector<EditorGroupSnapshot> WorkbenchController::EditorGroups() const {
+  std::lock_guard lock(impl_->mutex);
+  std::vector<Impl::LeafGroupInfo> leaves;
+  Impl::CollectLeaves(impl_->editor_tree, leaves);
+  std::vector<EditorGroupSnapshot> out;
+  out.reserve(leaves.size());
+  for (const auto& leaf : leaves) {
+    EditorGroupSnapshot snap;
+    snap.tabs.reserve(leaf.tab_ids.size());
+    for (const auto& tid : leaf.tab_ids) {
+      const auto it = impl_->tab_uris.find(tid);
+      const std::string uri = it != impl_->tab_uris.end() ? it->second : std::string{};
+      if (tid == impl_->active_tab_id) {
+        snap.is_active = true;
+      }
+      if (tid == leaf.selected_id) {
+        snap.active_tab = EditorTab{.id = tid, .uri = uri};
+      }
+      snap.tabs.push_back(EditorTab{.id = tid, .uri = uri});
+    }
+    if (snap.active_tab.id.empty() && !snap.tabs.empty()) {
+      snap.active_tab = snap.tabs.front();
+    }
+    out.push_back(std::move(snap));
+  }
+  return out;
+}
+
+std::size_t WorkbenchController::EditorGroupCount() const {
+  std::lock_guard lock(impl_->mutex);
+  return Impl::CountLeaves(impl_->editor_tree);
+}
+
+std::optional<std::size_t> WorkbenchController::ActiveEditorGroupIndex() const {
+  const auto groups = EditorGroups();
+  for (std::size_t i = 0; i < groups.size(); ++i) {
+    if (groups[i].is_active) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+std::string WorkbenchController::ActiveEditorTabId() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->active_tab_id;
+}
+
+std::string WorkbenchController::EditorTabUri(std::string_view tab_id) const {
+  std::lock_guard lock(impl_->mutex);
+  if (const auto it = impl_->tab_uris.find(tab_id); it != impl_->tab_uris.end()) {
+    return it->second;
+  }
+  return {};
+}
+
+bool WorkbenchController::ActivateEditorTab(std::string_view tab_id) {
+  std::shared_ptr<DocumentManager> docs;
+  std::string sync_uri;
+  std::size_t group_count = 0;
+  bool changed = false;
+
+  {
+    std::lock_guard lock(impl_->mutex);
+    const auto it = impl_->tab_uris.find(tab_id);
+    if (it == impl_->tab_uris.end() || !impl_->editor_tree.Contains(tab_id)) {
+      return false;
+    }
+    sync_uri = it->second;
+    DockTree updated = impl_->editor_tree.Select(tab_id);
+    if (updated != impl_->editor_tree || impl_->active_tab_id != tab_id) {
+      impl_->editor_tree = std::move(updated);
+      impl_->active_tab_id = std::string(tab_id);
+      changed = true;
+    }
+    docs = impl_->documents.lock();
+    group_count = Impl::CountLeaves(impl_->editor_tree);
+  }
+
+  if (changed) {
+    impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+  } else if (docs && !sync_uri.empty() && docs->ActiveUri() != sync_uri) {
+    impl_->suppress_doc_activate.fetch_add(1, std::memory_order_relaxed);
+    (void)docs->SetActive(sync_uri);
+    impl_->suppress_doc_activate.fetch_sub(1, std::memory_order_relaxed);
+  }
+  return true;
+}
+
+bool WorkbenchController::FocusEditorGroup(std::size_t group_index) {
+  std::string target_tab;
+  {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<Impl::LeafGroupInfo> leaves;
+    Impl::CollectLeaves(impl_->editor_tree, leaves);
+    if (group_index >= leaves.size()) {
+      return false;
+    }
+    target_tab = leaves[group_index].selected_id;
+    if (target_tab.empty() && !leaves[group_index].tab_ids.empty()) {
+      target_tab = leaves[group_index].tab_ids.front();
+    }
+  }
+  return !target_tab.empty() && ActivateEditorTab(target_tab);
+}
+
+std::string WorkbenchController::SplitEditor(EditorSplitDirection direction, std::string_view source_tab_id,
+    EditorSplitMode mode) {
+  DockPlacement placement = DockPlacement::Right;
+  switch (direction) {
+    case EditorSplitDirection::Left:
+      placement = DockPlacement::Left;
+      break;
+    case EditorSplitDirection::Right:
+      placement = DockPlacement::Right;
+      break;
+    case EditorSplitDirection::Up:
+      placement = DockPlacement::Top;
+      break;
+    case EditorSplitDirection::Down:
+      placement = DockPlacement::Bottom;
+      break;
+  }
+
+  std::shared_ptr<DocumentManager> docs;
+  std::string result_tab;
+  std::string sync_uri;
+  std::size_t group_count = 0;
+
+  {
+    std::lock_guard lock(impl_->mutex);
+    const std::string src_id = source_tab_id.empty() ? impl_->active_tab_id : std::string(source_tab_id);
+    const auto it = impl_->tab_uris.find(src_id);
+    if (src_id.empty() || it == impl_->tab_uris.end() || !impl_->editor_tree.Contains(src_id)) {
+      return {};
+    }
+    sync_uri = it->second;
+
+    bool did_move = false;
+    if (mode == EditorSplitMode::Move) {
+      std::vector<Impl::LeafGroupInfo> leaves;
+      Impl::CollectLeaves(impl_->editor_tree, leaves);
+      for (const auto& leaf : leaves) {
+        if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), src_id) != leaf.tab_ids.end()) {
+          if (leaf.tab_ids.size() >= 2U) {
+            std::string sibling;
+            for (const auto& cand : leaf.tab_ids) {
+              if (cand != src_id) {
+                sibling = cand;
+                break;
+              }
+            }
+            if (!sibling.empty()) {
+              impl_->editor_tree = impl_->editor_tree.Dock(src_id, sibling, placement);
+              impl_->active_tab_id = src_id;
+              result_tab = src_id;
+              did_move = true;
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    if (!did_move) {
+      const std::string new_id = impl_->AllocateTabIdLocked(sync_uri);
+      impl_->editor_tree = impl_->editor_tree.Dock(new_id, src_id, placement);
+      impl_->active_tab_id = new_id;
+      result_tab = new_id;
+    }
+
+    docs = impl_->documents.lock();
+    group_count = Impl::CountLeaves(impl_->editor_tree);
+  }
+
+  impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+  return result_tab;
+}
+
+bool WorkbenchController::MoveEditorTabToGroup(std::string_view tab_id, std::size_t target_group_index) {
+  std::shared_ptr<DocumentManager> docs;
+  {
+    std::lock_guard lock(impl_->mutex);
+    docs = impl_->documents.lock();
+  }
+  const auto pinned_uris = impl_->SnapshotPinnedUris(docs);
+
+  std::string sync_uri;
+  std::size_t group_count = 0;
+
+  {
+    std::lock_guard lock(impl_->mutex);
+    const std::string src_id = tab_id.empty() ? impl_->active_tab_id : std::string(tab_id);
+    if (src_id.empty() || !impl_->tab_uris.contains(src_id)) {
+      return false;
+    }
+    std::vector<Impl::LeafGroupInfo> leaves;
+    Impl::CollectLeaves(impl_->editor_tree, leaves);
+    if (target_group_index >= leaves.size()) {
+      return false;
+    }
+    for (std::size_t gi = 0; gi < leaves.size(); ++gi) {
+      if (std::find(leaves[gi].tab_ids.begin(), leaves[gi].tab_ids.end(), src_id) != leaves[gi].tab_ids.end()) {
+        if (gi == target_group_index) {
+          return false;
+        }
+        break;
+      }
+    }
+    const std::string anchor = !leaves[target_group_index].selected_id.empty()
+                                   ? leaves[target_group_index].selected_id
+                                   : leaves[target_group_index].tab_ids.back();
+
+    DockTree proposed = impl_->editor_tree.Dock(src_id, anchor, DockPlacement::TabAfter);
+    std::vector<std::string> dropped;
+    impl_->editor_tree = Impl::NormalizeTreeNode(proposed, impl_->tab_uris, pinned_uris, src_id, dropped);
+    impl_->PruneOrphanedTabUrisLocked();
+    impl_->active_tab_id = impl_->tab_uris.contains(src_id) ? src_id : impl_->PickFallbackActiveTabLocked();
+    if (const auto it = impl_->tab_uris.find(impl_->active_tab_id); it != impl_->tab_uris.end()) {
+      sync_uri = it->second;
+    }
+    group_count = Impl::CountLeaves(impl_->editor_tree);
+  }
+
+  impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+  return true;
+}
+
+bool WorkbenchController::CloseEditorTab(std::string_view tab_id) {
+  std::shared_ptr<DocumentManager> docs;
+  std::string sync_uri;
+  std::vector<std::string> close_uris;
+  std::size_t group_count = 0;
+
+  {
+    std::lock_guard lock(impl_->mutex);
+    const std::string target = tab_id.empty() ? impl_->active_tab_id : std::string(tab_id);
+    const auto it = impl_->tab_uris.find(target);
+    if (target.empty() || it == impl_->tab_uris.end() || !impl_->editor_tree.Contains(target)) {
+      return false;
+    }
+    const std::string closed_uri = it->second;
+    std::vector<Impl::LeafGroupInfo> leaves_before;
+    Impl::CollectLeaves(impl_->editor_tree, leaves_before);
+
+    // Remember a surviving neighbor in the same group so closing the active tab stays in that group.
+    std::string preferred_neighbor;
+    for (const auto& leaf : leaves_before) {
+      const auto pos = std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), target);
+      if (pos != leaf.tab_ids.end()) {
+        const std::size_t idx = static_cast<std::size_t>(std::distance(leaf.tab_ids.begin(), pos));
+        if (idx + 1U < leaf.tab_ids.size()) {
+          preferred_neighbor = leaf.tab_ids[idx + 1U];
+        } else if (idx > 0U) {
+          preferred_neighbor = leaf.tab_ids[idx - 1U];
+        }
+        break;
+      }
+    }
+
+    impl_->editor_tree = impl_->editor_tree.Remove(target);
+    impl_->tab_uris.erase(it);
+    impl_->PruneOrphanedTabUrisLocked();
+
+    if (!impl_->HasRemainingTabForUriLocked(closed_uri)) {
+      close_uris.push_back(closed_uri);
+    }
+
+    if (impl_->active_tab_id == target || !impl_->tab_uris.contains(impl_->active_tab_id)) {
+      if (!preferred_neighbor.empty() && impl_->tab_uris.contains(preferred_neighbor)) {
+        impl_->active_tab_id = preferred_neighbor;
+      } else {
+        impl_->active_tab_id = impl_->PickFallbackActiveTabLocked();
+      }
+    }
+
+    if (const auto ait = impl_->tab_uris.find(impl_->active_tab_id); ait != impl_->tab_uris.end()) {
+      sync_uri = ait->second;
+    }
+    docs = impl_->documents.lock();
+    group_count = Impl::CountLeaves(impl_->editor_tree);
+  }
+
+  impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, close_uris);
+  return true;
+}
+
+bool WorkbenchController::CloseEditorGroup(std::size_t group_index) {
+  std::vector<std::string> targets;
+  {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<Impl::LeafGroupInfo> leaves;
+    Impl::CollectLeaves(impl_->editor_tree, leaves);
+    if (group_index >= leaves.size()) {
+      return false;
+    }
+    targets = leaves[group_index].tab_ids;
+  }
+  for (const auto& tid : targets) {
+    (void)CloseEditorTab(tid);
+  }
+  return true;
+}
+
+bool WorkbenchController::JoinAllEditorGroups() {
+  std::shared_ptr<DocumentManager> docs;
+  {
+    std::lock_guard lock(impl_->mutex);
+    docs = impl_->documents.lock();
+  }
+  const auto pinned_uris = impl_->SnapshotPinnedUris(docs);
+
+  std::string sync_uri;
+  std::size_t group_count = 0;
+
+  {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<Impl::LeafGroupInfo> leaves;
+    Impl::CollectLeaves(impl_->editor_tree, leaves);
+    if (leaves.size() < 2U) {
+      return false;
+    }
+
+    const std::string active_uri =
+        impl_->tab_uris.contains(impl_->active_tab_id) ? impl_->tab_uris[impl_->active_tab_id] : std::string{};
+
+    std::vector<std::string> merged;
+    std::map<std::string, std::string, std::less<>> kept_for_uri;
+    for (const auto& leaf : leaves) {
+      for (const auto& tid : leaf.tab_ids) {
+        const auto it = impl_->tab_uris.find(tid);
+        if (it == impl_->tab_uris.end()) {
+          continue;
+        }
+        const std::string& uri = it->second;
+        if (auto [kit, inserted] = kept_for_uri.emplace(uri, tid); inserted) {
+          merged.push_back(tid);
+        } else if (tid == impl_->active_tab_id) {
+          // Keep the currently focused tab instance when deduplicating across groups.
+          std::replace(merged.begin(), merged.end(), kit->second, tid);
+          kit->second = tid;
+        }
+      }
+    }
+    if (merged.empty()) {
+      impl_->editor_tree = DockTree{};
+      impl_->tab_uris.clear();
+      impl_->active_tab_id.clear();
+    } else {
+      if (!pinned_uris.empty()) {
+        std::stable_partition(merged.begin(), merged.end(), [&](const std::string& tid) {
+          const auto it = impl_->tab_uris.find(tid);
+          return it != impl_->tab_uris.end() && pinned_uris.contains(it->second);
+        });
+      }
+      std::string selected = impl_->active_tab_id;
+      if (std::find(merged.begin(), merged.end(), selected) == merged.end()) {
+        if (!active_uri.empty() && kept_for_uri.contains(active_uri)) {
+          selected = kept_for_uri[active_uri];
+        } else {
+          selected = merged.front();
+        }
+      }
+      impl_->editor_tree = DockTree::Tabs(std::move(merged), selected);
+      impl_->PruneOrphanedTabUrisLocked();
+      impl_->active_tab_id = selected;
+      if (const auto it = impl_->tab_uris.find(selected); it != impl_->tab_uris.end()) {
+        sync_uri = it->second;
+      }
+    }
+    group_count = Impl::CountLeaves(impl_->editor_tree);
+  }
+
+  impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+  return true;
+}
+
 bool WorkbenchController::IsQuickOpenVisible() const { return impl_->quick_open_visible.Get(); }
 void WorkbenchController::SetQuickOpenVisible(bool visible) {
   if (visible) {
@@ -745,6 +1478,9 @@ State<float> WorkbenchController::ObservableBottomHeightDp() const { return impl
 State<std::uint64_t> WorkbenchController::ObservableLayoutRevision() const {
   return impl_->layout_revision.Observable();
 }
+State<std::uint64_t> WorkbenchController::ObservableEditorLayoutRevision() const {
+  return impl_->editor_layout_revision.Observable();
+}
 
 State<bool> WorkbenchController::ObservableCompactDrawerOpen() const {
   return impl_->compact_drawer_open.Observable();
@@ -774,5 +1510,580 @@ State<std::string> WorkbenchController::ObservableRevealExplorerUri() const {
 State<std::vector<OutputLogEntry>> WorkbenchController::ObservableOutputLogs() const {
   return impl_->output_logs.Observable();
 }
+
+namespace detail {
+
+void WorkbenchInternal::BindDocuments(WorkbenchController& controller, std::shared_ptr<DocumentManager> documents,
+    std::function<void(std::size_t)> on_group_count_changed) {
+  std::lock_guard lock(controller.impl_->mutex);
+  controller.impl_->documents = std::move(documents);
+  controller.impl_->on_group_count_changed = std::move(on_group_count_changed);
+}
+
+DockTree WorkbenchInternal::EditorLayoutTree(const WorkbenchController& controller) {
+  std::lock_guard lock(controller.impl_->mutex);
+  return controller.impl_->editor_tree;
+}
+
+bool WorkbenchInternal::ApplyEditorDockTree(WorkbenchController& controller, DockTree proposed) {
+  auto& impl = *controller.impl_;
+  std::shared_ptr<DocumentManager> docs;
+  {
+    std::lock_guard lock(impl.mutex);
+    docs = impl.documents.lock();
+  }
+  const auto pinned_uris = impl.SnapshotPinnedUris(docs);
+
+  std::size_t group_count = 0;
+  std::string sync_uri;
+  std::vector<std::string> close_uris;
+
+  {
+    std::lock_guard lock(impl.mutex);
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> old_leaves;
+    WorkbenchController::Impl::CollectLeaves(impl.editor_tree, old_leaves);
+    std::map<std::string, std::size_t, std::less<>> old_group_of;
+    std::set<std::string, std::less<>> old_selected;
+    for (std::size_t gi = 0; gi < old_leaves.size(); ++gi) {
+      old_selected.insert(old_leaves[gi].selected_id);
+      for (const auto& tid : old_leaves[gi].tab_ids) {
+        old_group_of[tid] = gi;
+      }
+    }
+
+    // Identify any tab whose group membership changed or newly became selected in a group so we
+    // prefer keeping it when deduplicating same-URI tabs dropped into another group.
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> raw_new_leaves;
+    WorkbenchController::Impl::CollectLeaves(proposed, raw_new_leaves);
+    std::string preferred_tab;
+    for (std::size_t gi = 0; gi < raw_new_leaves.size(); ++gi) {
+      const auto& leaf = raw_new_leaves[gi];
+      if (leaf.tab_ids.size() == 1U && old_leaves.size() < raw_new_leaves.size()) {
+        if (const auto it = old_group_of.find(leaf.tab_ids.front()); it != old_group_of.end()) {
+          if (old_leaves[it->second].tab_ids.size() > 1U) {
+            preferred_tab = leaf.tab_ids.front();
+            break;
+          }
+        }
+      }
+      if (!leaf.selected_id.empty() && !old_selected.contains(leaf.selected_id)) {
+        preferred_tab = leaf.selected_id;
+      }
+    }
+    if (preferred_tab.empty()) {
+      for (const auto& leaf : raw_new_leaves) {
+        if (leaf.tab_ids.size() < 2U) {
+          continue;
+        }
+        std::map<std::size_t, std::size_t> group_counts;
+        for (const auto& tid : leaf.tab_ids) {
+          if (const auto it = old_group_of.find(tid); it != old_group_of.end()) {
+            ++group_counts[it->second];
+          }
+        }
+        if (group_counts.size() > 1U) {
+          for (const auto& tid : leaf.tab_ids) {
+            if (const auto it = old_group_of.find(tid); it != old_group_of.end() && group_counts[it->second] == 1U) {
+              preferred_tab = tid;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    std::vector<std::string> dropped_dups;
+    DockTree normalized = WorkbenchController::Impl::NormalizeTreeNode(
+        proposed, impl.tab_uris, pinned_uris, preferred_tab, dropped_dups);
+
+    std::set<std::string, std::less<>> new_live_ids;
+    WorkbenchController::Impl::CollectTreeIds(normalized, new_live_ids);
+    std::set<std::string, std::less<>> removed_uris;
+    for (const auto& [tid, u] : impl.tab_uris) {
+      if (!new_live_ids.contains(tid)) {
+        removed_uris.insert(u);
+      }
+    }
+
+    impl.editor_tree = std::move(normalized);
+    impl.PruneOrphanedTabUrisLocked();
+
+    for (const auto& u : removed_uris) {
+      if (!impl.HasRemainingTabForUriLocked(u)) {
+        close_uris.push_back(u);
+      }
+    }
+
+    if (!preferred_tab.empty() && impl.tab_uris.contains(preferred_tab)) {
+      impl.active_tab_id = preferred_tab;
+    } else if (impl.active_tab_id.empty() || !impl.tab_uris.contains(impl.active_tab_id)) {
+      impl.active_tab_id = impl.PickFallbackActiveTabLocked();
+    } else {
+      std::vector<WorkbenchController::Impl::LeafGroupInfo> final_leaves;
+      WorkbenchController::Impl::CollectLeaves(impl.editor_tree, final_leaves);
+      for (const auto& leaf : final_leaves) {
+        if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), impl.active_tab_id) != leaf.tab_ids.end()) {
+          if (!leaf.selected_id.empty() && leaf.selected_id != impl.active_tab_id) {
+            impl.active_tab_id = leaf.selected_id;
+          }
+          break;
+        }
+      }
+    }
+
+    if (const auto it = impl.tab_uris.find(impl.active_tab_id); it != impl.tab_uris.end()) {
+      sync_uri = it->second;
+    }
+    group_count = WorkbenchController::Impl::CountLeaves(impl.editor_tree);
+  }
+
+  impl.NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, close_uris);
+  return true;
+}
+
+void WorkbenchInternal::SyncTabPinnedOrder(WorkbenchController& controller) {
+  auto& impl = *controller.impl_;
+  std::shared_ptr<DocumentManager> docs;
+  {
+    std::lock_guard lock(impl.mutex);
+    docs = impl.documents.lock();
+  }
+  const auto pinned_uris = impl.SnapshotPinnedUris(docs);
+
+  bool changed = false;
+  std::size_t group_count = 0;
+  {
+    std::lock_guard lock(impl.mutex);
+    if (impl.editor_tree.Empty()) {
+      return;
+    }
+    std::vector<std::string> dropped;
+    DockTree normalized = WorkbenchController::Impl::NormalizeTreeNode(
+        impl.editor_tree, impl.tab_uris, pinned_uris, impl.active_tab_id, dropped);
+    if (normalized != impl.editor_tree) {
+      impl.editor_tree = std::move(normalized);
+      impl.PruneOrphanedTabUrisLocked();
+      changed = true;
+    }
+    group_count = WorkbenchController::Impl::CountLeaves(impl.editor_tree);
+  }
+  if (changed) {
+    impl.NotifyLayoutAndSyncDocs(docs, group_count, {}, {});
+  }
+}
+
+void WorkbenchInternal::OnDocumentOpened(WorkbenchController& controller, std::string_view uri) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  if (canonical.empty()) {
+    return;
+  }
+  std::shared_ptr<DocumentManager> docs;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    docs = controller.impl_->documents.lock();
+  }
+  const auto pinned_uris = controller.impl_->SnapshotPinnedUris(docs);
+
+  std::size_t group_count = 0;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    auto& impl = *controller.impl_;
+
+    // If the active group already contains this URI, simply select it without duplicating.
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(impl.editor_tree, leaves);
+    std::string active_group_anchor;
+    for (const auto& leaf : leaves) {
+      if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), impl.active_tab_id) != leaf.tab_ids.end()) {
+        for (const auto& tid : leaf.tab_ids) {
+          if (const auto it = impl.tab_uris.find(tid); it != impl.tab_uris.end() && it->second == canonical) {
+            impl.editor_tree = impl.editor_tree.Select(tid);
+            impl.active_tab_id = tid;
+            group_count = leaves.size();
+            goto done;
+          }
+        }
+        active_group_anchor = !leaf.tab_ids.empty() ? leaf.tab_ids.back() : std::string{};
+        break;
+      }
+    }
+
+    const std::string new_id = impl.AllocateTabIdLocked(canonical);
+    if (impl.editor_tree.Empty()) {
+      impl.editor_tree = DockTree::Tabs({new_id}, new_id);
+    } else {
+      if (active_group_anchor.empty() && !leaves.empty() && !leaves.front().tab_ids.empty()) {
+        active_group_anchor = leaves.front().tab_ids.back();
+      }
+      impl.editor_tree = impl.editor_tree.Dock(new_id, active_group_anchor, DockPlacement::TabAfter);
+      if (!pinned_uris.empty()) {
+        std::vector<std::string> dropped;
+        impl.editor_tree = WorkbenchController::Impl::NormalizeTreeNode(
+            impl.editor_tree, impl.tab_uris, pinned_uris, new_id, dropped);
+        impl.PruneOrphanedTabUrisLocked();
+      }
+    }
+    impl.active_tab_id = new_id;
+    group_count = WorkbenchController::Impl::CountLeaves(impl.editor_tree);
+  }
+done:
+  controller.impl_->NotifyLayoutAndSyncDocs(nullptr, group_count, {}, {});
+}
+
+void WorkbenchInternal::OnDocumentActivated(WorkbenchController& controller, std::string_view uri) {
+  if (controller.impl_->suppress_doc_activate.load(std::memory_order_relaxed) > 0) {
+    return;
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  if (canonical.empty()) {
+    return;
+  }
+
+  std::size_t group_count = 0;
+  bool changed = false;
+  bool needs_open = false;
+
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    auto& impl = *controller.impl_;
+
+    // Already active? Nothing to change.
+    if (const auto ait = impl.tab_uris.find(impl.active_tab_id);
+        ait != impl.tab_uris.end() && ait->second == canonical && impl.editor_tree.Contains(impl.active_tab_id)) {
+      return;
+    }
+
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(impl.editor_tree, leaves);
+
+    // 1. Prefer an existing tab for this URI inside the currently active group.
+    std::string match_id;
+    for (const auto& leaf : leaves) {
+      if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), impl.active_tab_id) != leaf.tab_ids.end()) {
+        for (const auto& tid : leaf.tab_ids) {
+          if (const auto it = impl.tab_uris.find(tid); it != impl.tab_uris.end() && it->second == canonical) {
+            match_id = tid;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    // 2. Otherwise focus the first split group that already has this URI open.
+    if (match_id.empty()) {
+      for (const auto& leaf : leaves) {
+        for (const auto& tid : leaf.tab_ids) {
+          if (const auto it = impl.tab_uris.find(tid); it != impl.tab_uris.end() && it->second == canonical) {
+            match_id = tid;
+            break;
+          }
+        }
+        if (!match_id.empty()) {
+          break;
+        }
+      }
+    }
+
+    if (!match_id.empty()) {
+      impl.editor_tree = impl.editor_tree.Select(match_id);
+      impl.active_tab_id = match_id;
+      changed = true;
+      group_count = leaves.size();
+    } else {
+      needs_open = true;
+    }
+  }
+
+  if (needs_open) {
+    OnDocumentOpened(controller, canonical);
+    return;
+  }
+  if (changed) {
+    controller.impl_->NotifyLayoutAndSyncDocs(nullptr, group_count, {}, {});
+  }
+}
+
+void WorkbenchInternal::OnDocumentClosed(WorkbenchController& controller, std::string_view uri) {
+  if (controller.impl_->suppress_doc_close.load(std::memory_order_relaxed) > 0) {
+    return;
+  }
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  if (canonical.empty()) {
+    return;
+  }
+
+  std::shared_ptr<DocumentManager> docs;
+  std::string sync_uri;
+  std::size_t group_count = 0;
+  bool changed = false;
+
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    auto& impl = *controller.impl_;
+    std::vector<std::string> doomed;
+    for (const auto& [tid, u] : impl.tab_uris) {
+      if (u == canonical) {
+        doomed.push_back(tid);
+      }
+    }
+    if (doomed.empty()) {
+      return;
+    }
+    for (const auto& tid : doomed) {
+      if (impl.editor_tree.Contains(tid)) {
+        impl.editor_tree = impl.editor_tree.Remove(tid);
+      }
+      impl.tab_uris.erase(tid);
+    }
+    impl.PruneOrphanedTabUrisLocked();
+    if (!impl.tab_uris.contains(impl.active_tab_id)) {
+      impl.active_tab_id = impl.PickFallbackActiveTabLocked();
+    }
+    if (const auto it = impl.tab_uris.find(impl.active_tab_id); it != impl.tab_uris.end()) {
+      sync_uri = it->second;
+    }
+    docs = impl.documents.lock();
+    group_count = WorkbenchController::Impl::CountLeaves(impl.editor_tree);
+    changed = true;
+  }
+
+  if (changed) {
+    controller.impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+  }
+}
+
+bool WorkbenchInternal::FocusAdjacentEditorGroup(WorkbenchController& controller, EditorCycleDirection direction) {
+  const auto groups = controller.EditorGroups();
+  if (groups.size() < 2U) {
+    return false;
+  }
+  const std::size_t cur = controller.ActiveEditorGroupIndex().value_or(0U);
+  const std::ptrdiff_t delta = (direction == EditorCycleDirection::Next) ? 1 : -1;
+  const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(groups.size());
+  const std::size_t next = static_cast<std::size_t>(((static_cast<std::ptrdiff_t>(cur) + delta) % n + n) % n);
+  return controller.FocusEditorGroup(next);
+}
+
+bool WorkbenchInternal::ActivateAdjacentEditorTab(WorkbenchController& controller, EditorCycleDirection direction) {
+  const std::ptrdiff_t delta = (direction == EditorCycleDirection::Next) ? 1 : -1;
+  std::string next_tab;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+    for (const auto& leaf : leaves) {
+      const auto it = std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), controller.impl_->active_tab_id);
+      if (it == leaf.tab_ids.end()) {
+        continue;
+      }
+      if (leaf.tab_ids.size() < 2U) {
+        return false;
+      }
+      const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(leaf.tab_ids.size());
+      const std::ptrdiff_t idx = std::distance(leaf.tab_ids.begin(), it);
+      const std::size_t next_idx = static_cast<std::size_t>(((idx + delta) % n + n) % n);
+      next_tab = leaf.tab_ids[next_idx];
+      break;
+    }
+  }
+  return !next_tab.empty() && controller.ActivateEditorTab(next_tab);
+}
+
+bool WorkbenchInternal::MoveEditorTabToAdjacentGroup(WorkbenchController& controller, std::string_view tab_id,
+    EditorCycleDirection direction) {
+  std::size_t dst_group = 0;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    const std::string src_id = tab_id.empty() ? controller.impl_->active_tab_id : std::string(tab_id);
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+    if (leaves.size() < 2U || src_id.empty()) {
+      return false;
+    }
+    std::size_t src_group = leaves.size();
+    for (std::size_t gi = 0; gi < leaves.size(); ++gi) {
+      if (std::find(leaves[gi].tab_ids.begin(), leaves[gi].tab_ids.end(), src_id) != leaves[gi].tab_ids.end()) {
+        src_group = gi;
+        break;
+      }
+    }
+    if (src_group >= leaves.size()) {
+      return false;
+    }
+    const std::ptrdiff_t delta = (direction == EditorCycleDirection::Next) ? 1 : -1;
+    const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(leaves.size());
+    dst_group = static_cast<std::size_t>(((static_cast<std::ptrdiff_t>(src_group) + delta) % n + n) % n);
+  }
+  return controller.MoveEditorTabToGroup(tab_id, dst_group);
+}
+
+std::size_t WorkbenchInternal::CloseOtherTabsInGroup(WorkbenchController& controller, std::string_view keep_tab_id) {
+  std::shared_ptr<DocumentManager> docs;
+  std::vector<std::string> targets;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    docs = controller.impl_->documents.lock();
+    const std::string keep = keep_tab_id.empty() ? controller.impl_->active_tab_id : std::string(keep_tab_id);
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+    for (const auto& leaf : leaves) {
+      if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), keep) == leaf.tab_ids.end()) {
+        continue;
+      }
+      for (const auto& tid : leaf.tab_ids) {
+        if (tid == keep) {
+          continue;
+        }
+        const auto it = controller.impl_->tab_uris.find(tid);
+        const auto doc = (docs && it != controller.impl_->tab_uris.end()) ? docs->Find(it->second) : nullptr;
+        if (doc && doc->is_pinned) {
+          continue;
+        }
+        targets.push_back(tid);
+      }
+      break;
+    }
+  }
+  std::size_t closed = 0;
+  for (const auto& tid : targets) {
+    if (controller.CloseEditorTab(tid)) {
+      ++closed;
+    }
+  }
+  if (!keep_tab_id.empty()) {
+    (void)controller.ActivateEditorTab(keep_tab_id);
+  }
+  return closed;
+}
+
+std::size_t WorkbenchInternal::CloseTabsToRightInGroup(WorkbenchController& controller,
+    std::string_view anchor_tab_id) {
+  std::shared_ptr<DocumentManager> docs;
+  std::vector<std::string> targets;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    docs = controller.impl_->documents.lock();
+    const std::string anchor = anchor_tab_id.empty() ? controller.impl_->active_tab_id : std::string(anchor_tab_id);
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+    for (const auto& leaf : leaves) {
+      bool past = false;
+      for (const auto& tid : leaf.tab_ids) {
+        if (past) {
+          const auto it = controller.impl_->tab_uris.find(tid);
+          const auto doc = (docs && it != controller.impl_->tab_uris.end()) ? docs->Find(it->second) : nullptr;
+          if (!doc || !doc->is_pinned) {
+            targets.push_back(tid);
+          }
+        } else if (tid == anchor) {
+          past = true;
+        }
+      }
+      if (past) {
+        break;
+      }
+    }
+  }
+  std::size_t closed = 0;
+  for (const auto& tid : targets) {
+    if (controller.CloseEditorTab(tid)) {
+      ++closed;
+    }
+  }
+  return closed;
+}
+
+std::size_t WorkbenchInternal::CloseSavedTabsInGroup(WorkbenchController& controller, std::size_t group_index) {
+  std::shared_ptr<DocumentManager> docs;
+  std::vector<std::string> targets;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    docs = controller.impl_->documents.lock();
+    std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+    WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+    if (group_index >= leaves.size()) {
+      return 0;
+    }
+    for (const auto& tid : leaves[group_index].tab_ids) {
+      const auto it = controller.impl_->tab_uris.find(tid);
+      const auto doc = (docs && it != controller.impl_->tab_uris.end()) ? docs->Find(it->second) : nullptr;
+      if (!doc || (!doc->IsDirty() && !doc->is_pinned)) {
+        targets.push_back(tid);
+      }
+    }
+  }
+  std::size_t closed = 0;
+  for (const auto& tid : targets) {
+    if (controller.CloseEditorTab(tid)) {
+      ++closed;
+    }
+  }
+  return closed;
+}
+
+std::optional<EditorLayoutNode> WorkbenchInternal::ExportEditorLayoutSession(
+    const WorkbenchController& controller, const DocumentManager& documents) {
+  std::lock_guard lock(controller.impl_->mutex);
+  if (controller.impl_->editor_tree.Empty()) {
+    return std::nullopt;
+  }
+  auto exported = WorkbenchController::Impl::ExportNodeLocked(
+      controller.impl_->editor_tree, controller.impl_->tab_uris, documents, controller.impl_->active_tab_id);
+  const bool empty = (exported.kind == EditorLayoutNodeKind::Group) ? exported.tab_uris.empty()
+                                                                    : exported.children.empty();
+  if (empty) {
+    return std::nullopt;
+  }
+  return exported;
+}
+
+void WorkbenchInternal::RestoreEditorLayoutSession(WorkbenchController& controller, const DocumentManager& documents,
+    const EditorLayoutNode& root) {
+  std::shared_ptr<DocumentManager> docs;
+  std::string sync_uri;
+  std::size_t group_count = 0;
+
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    auto& impl = *controller.impl_;
+    docs = impl.documents.lock();
+    impl.editor_tree = DockTree{};
+    impl.tab_uris.clear();
+    impl.active_tab_id.clear();
+
+    std::string restored_active;
+    DockTree built = impl.RestoreNodeLocked(root, documents, restored_active);
+    if (!built.Empty()) {
+      impl.editor_tree = std::move(built);
+      impl.active_tab_id = !restored_active.empty() ? restored_active : impl.PickFallbackActiveTabLocked();
+    } else {
+      // Fall back to placing any already-open documents in a single group.
+      std::vector<std::string> ids;
+      std::string sel;
+      const std::string active_doc = documents.ActiveUri();
+      for (const auto& doc : documents.OpenDocuments()) {
+        if (!doc) continue;
+        const std::string tid = impl.AllocateTabIdLocked(doc->uri);
+        if (doc->uri == active_doc) {
+          sel = tid;
+        }
+        ids.push_back(tid);
+      }
+      if (!ids.empty()) {
+        if (sel.empty()) sel = ids.front();
+        impl.editor_tree = DockTree::Tabs(std::move(ids), sel);
+        impl.active_tab_id = sel;
+      }
+    }
+    if (const auto it = impl.tab_uris.find(impl.active_tab_id); it != impl.tab_uris.end()) {
+      sync_uri = it->second;
+    }
+    group_count = WorkbenchController::Impl::CountLeaves(impl.editor_tree);
+  }
+
+  controller.impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+}
+
+} // namespace detail
 
 } // namespace huxerui::ide

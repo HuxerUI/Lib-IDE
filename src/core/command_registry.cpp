@@ -35,6 +35,22 @@ std::string KeyDisplayName(Key key) {
       return "/";
     case Key::Backslash:
       return "\\";
+    case Key::Equal:
+      return "=";
+    case Key::Minus:
+      return "-";
+    case Key::PageUp:
+      return "PgUp";
+    case Key::PageDown:
+      return "PgDn";
+    case Key::ArrowLeft:
+      return "Left";
+    case Key::ArrowRight:
+      return "Right";
+    case Key::ArrowUp:
+      return "Up";
+    case Key::ArrowDown:
+      return "Down";
     case Key::Enter:
       return "Enter";
     case Key::Escape:

@@ -273,11 +273,6 @@ private:
   std::shared_ptr<Impl> impl_;
 };
 
-/// @brief Reactive fine-grained UI state controller driving the six-platform adaptive `IdeWorkbench()`.
-///
-/// Every property exposes synchronous getters and setters backed by atomic reactive cells so
-/// composable UI scopes and headless queries stay strictly consistent. Empty docking zones
-/// never report visible and occupy strictly 0 dp.
 /// @brief Structured log entry displayed in the built-in Output bottom tool panel.
 struct OutputLogEntry {
   /// Monotonic sequence identifier assigned when appended.
@@ -294,6 +289,53 @@ struct OutputLogEntry {
   bool operator==(const OutputLogEntry&) const = default;
 };
 
+/// @brief Direction used when splitting an editor group into an adjacent sibling pane.
+enum class EditorSplitDirection : std::uint8_t {
+  Left = 0,
+  Right = 1,
+  Up = 2,
+  Down = 3,
+};
+
+/// @brief Whether splitting duplicates the source document or moves the tab into the new group.
+enum class EditorSplitMode : std::uint8_t {
+  /// Opens a synchronized second view of the same document in the new split group.
+  Duplicate = 0,
+  /// Moves the tab into the new split group when sibling tabs remain in the source group.
+  Move = 1,
+};
+
+/// @brief Single open tab instance inside an `EditorGroupSnapshot`.
+struct EditorTab {
+  /// Stable unique tab instance identifier within the workbench editor layout.
+  std::string id;
+  /// Canonical document URI displayed by this tab.
+  std::string uri;
+
+  bool operator==(const EditorTab&) const = default;
+};
+
+/// @brief Read-only snapshot of one leaf editor tab group in the workbench center area.
+struct EditorGroupSnapshot {
+  /// Ordered open tabs in this group.
+  std::vector<EditorTab> tabs;
+  /// Selected tab inside this group (empty `id` when unset).
+  EditorTab active_tab;
+  /// `true` when this group currently holds workbench editor focus.
+  bool is_active = false;
+
+  bool operator==(const EditorGroupSnapshot&) const = default;
+};
+
+namespace detail {
+struct WorkbenchInternal;
+} // namespace detail
+
+/// @brief Reactive fine-grained UI state controller driving the six-platform adaptive `IdeWorkbench()`.
+///
+/// Every property exposes synchronous getters and setters backed by atomic reactive cells so
+/// composable UI scopes and headless queries stay strictly consistent. Empty docking zones
+/// never report visible and occupy strictly 0 dp.
 class WorkbenchController final {
 public:
   /// @brief Constructs a workbench controller linked to `panels`.
@@ -367,6 +409,64 @@ public:
   /// @return Effective `DocumentViewMode`.
   DocumentViewMode GetDocumentViewMode(std::string_view uri,
       DocumentViewMode fallback = DocumentViewMode::Source) const;
+
+  // Multi-Group Editor Splits & Tab Ordering
+
+  /// @brief Returns ordered snapshots of all leaf editor groups (left-to-right, top-to-bottom).
+  std::vector<EditorGroupSnapshot> EditorGroups() const;
+
+  /// @brief Returns the current number of leaf editor groups (`0` when no tabs are open).
+  std::size_t EditorGroupCount() const;
+
+  /// @brief Returns the zero-based index of the focused group inside `EditorGroups()`, or `std::nullopt` when empty.
+  std::optional<std::size_t> ActiveEditorGroupIndex() const;
+
+  /// @brief Returns the tab instance ID currently holding workbench editor focus.
+  /// @return Active tab instance ID, or empty string when no tabs are open.
+  std::string ActiveEditorTabId() const;
+
+  /// @brief Resolves a tab instance ID from `EditorGroups()` to its canonical document URI.
+  /// @param tab_id Tab instance identifier.
+  /// @return Canonical document URI, or empty string if unknown.
+  std::string EditorTabUri(std::string_view tab_id) const;
+
+  /// @brief Selects `tab_id` within its group, focuses that group, and activates its document.
+  /// @param tab_id Target tab instance identifier.
+  /// @return `true` if `tab_id` exists in the current layout.
+  bool ActivateEditorTab(std::string_view tab_id);
+
+  /// @brief Focuses the editor group at zero-based `group_index` and activates its selected document.
+  /// @param group_index Zero-based index into `EditorGroups()`.
+  /// @return `true` if `group_index` was in range.
+  bool FocusEditorGroup(std::size_t group_index);
+
+  /// @brief Splits the active (or specified) editor tab into a new sibling group in `direction`.
+  /// @param direction Edge placement for the new split group.
+  /// @param source_tab_id Optional tab instance ID to split (empty uses `ActiveEditorTabId()`).
+  /// @param mode Whether to duplicate the document side-by-side or move the tab into the new group.
+  /// @return Tab instance ID active inside the newly created split group, or empty on failure.
+  std::string SplitEditor(EditorSplitDirection direction = EditorSplitDirection::Right,
+      std::string_view source_tab_id = {}, EditorSplitMode mode = EditorSplitMode::Duplicate);
+
+  /// @brief Moves a tab instance into the editor group at zero-based `target_group_index`.
+  /// @param tab_id Tab instance identifier (empty uses `ActiveEditorTabId()`).
+  /// @param target_group_index Zero-based destination index into `EditorGroups()`.
+  /// @return `true` if the tab was moved.
+  bool MoveEditorTabToGroup(std::string_view tab_id, std::size_t target_group_index);
+
+  /// @brief Closes a single tab instance in its group, closing the underlying document only when no other group holds it.
+  /// @param tab_id Tab instance identifier to close (empty closes `ActiveEditorTabId()`).
+  /// @return `true` if the tab existed and was closed.
+  bool CloseEditorTab(std::string_view tab_id = {});
+
+  /// @brief Closes all tabs inside the group at zero-based `group_index`, collapsing that split pane.
+  /// @param group_index Zero-based index into `EditorGroups()`.
+  /// @return `true` if the group existed and was closed.
+  bool CloseEditorGroup(std::size_t group_index);
+
+  /// @brief Merges all split editor groups into a single tab group without closing open documents.
+  /// @return `true` if multiple groups were merged.
+  bool JoinAllEditorGroups();
 
   // Overlays, Mobile Sheets, Cursor & Status
 
@@ -473,6 +573,8 @@ public:
   State<float> ObservableBottomHeightDp() const;
   /// @brief Observable revision counter incremented whenever a panel is moved between docking zones.
   State<std::uint64_t> ObservableLayoutRevision() const;
+  /// @brief Observable revision counter incremented whenever editor groups, split ratios, or tab order change.
+  State<std::uint64_t> ObservableEditorLayoutRevision() const;
 
   /// @brief Observable open state of the Medium/Compact navigation drawer.
   State<bool> ObservableCompactDrawerOpen() const;
@@ -504,6 +606,7 @@ public:
   State<std::vector<OutputLogEntry>> ObservableOutputLogs() const;
 
 private:
+  friend struct detail::WorkbenchInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

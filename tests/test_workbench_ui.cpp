@@ -73,7 +73,7 @@ View CustomDesignSystemRoot() {
 
 } // namespace
 
-int main() {
+int main() try {
   std::atomic<int> lazy_panel_builds{0};
   std::shared_ptr<IdeRuntime> captured_runtime;
 
@@ -469,10 +469,239 @@ int main() {
     EXPECT(!custom_ui.Find(testing::UiSelector::Key("titlebar-theme-picker")).Exists());
   }
 
+  // 9. Multi-group split editor (DockLayout), tab drag/move/reorder, same-file live sync,
+  //    shortcuts (Ctrl+\, Ctrl+1/2/3, Ctrl+PageUp/Down), Compact fallback, and session layout restore.
+  {
+    std::shared_ptr<IdeRuntime> split_rt;
+    const Application split_app{
+        WorkbenchRoot,
+        AppOptions{
+            .application_hooks = {Install({
+                .app_name = "SplitTestIDE",
+                .modules = {[&](IdeRuntime& runtime) { split_rt = runtime.shared_from_this(); }},
+            })},
+            .window_hooks = {InstallWindow()},
+        },
+    };
+    testing::UiTest ui(split_app, {.viewport = {1280.0F, 800.0F}});
+    ui.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+    ui.PumpAndSettle();
+
+    EXPECT(split_rt != nullptr);
+    auto wb = split_rt->Workbench();
+    auto docs = split_rt->Documents();
+    EXPECT(wb->EditorGroupCount() == 0U);
+    EXPECT(!wb->ActiveEditorGroupIndex().has_value());
+
+    // Open draft A ("alpha.cpp") in Group 1.
+    auto doc_a = docs->CreateDraft("int alpha = 1;\n", "alpha.cpp", "cpp");
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 1U);
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{0U});
+    EXPECT(wb->ActiveEditorTabId() == doc_a->uri);
+    EXPECT(ui.Find(testing::UiSelector::Key("editor-tab-" + doc_a->uri)).Exists());
+
+    // Split Right via keyboard shortcut (Ctrl+\ / Cmd+\) -> 2 groups showing alpha.cpp concurrently.
+    ui.PressKey(Key::Backslash, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 2U);
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{1U});
+    const auto groups_after_split = wb->EditorGroups();
+    EXPECT(groups_after_split.size() == 2U);
+    EXPECT(groups_after_split[0].active_tab.uri == doc_a->uri);
+    EXPECT(groups_after_split[1].active_tab.uri == doc_a->uri);
+    EXPECT(groups_after_split[0].active_tab.id != groups_after_split[1].active_tab.id);
+    EXPECT(!groups_after_split[0].is_active && groups_after_split[1].is_active);
+    const std::string tab_a_g1 = groups_after_split[0].active_tab.id;
+    const std::string tab_a_g2 = groups_after_split[1].active_tab.id;
+
+    // Verify both split group tab items are laid out side-by-side horizontally!
+    {
+      const auto t1 = ui.Find(testing::UiSelector::Key("editor-tab-" + tab_a_g1)).One();
+      const auto t2 = ui.Find(testing::UiSelector::Key("editor-tab-" + tab_a_g2)).One();
+      EXPECT(t2.bounds.x > t1.bounds.x + 200.0F);
+    }
+
+    // Same-file live editing in Group 2 must sync cleanly into Group 1 without double-applying edits.
+    const bool inserted = split_rt->InsertTextIntoActiveEditor("// split\n");
+    ui.PumpAndSettle();
+    EXPECT(inserted);
+    const auto doc_a_model = docs->Find(doc_a->uri);
+    EXPECT(doc_a_model != nullptr && doc_a_model->IsDirty());
+
+    // Open draft B ("beta.cpp") while Group 2 is focused -> lands in Group 2, Group 1 untouched.
+    auto doc_b = docs->CreateDraft("int beta = 2;\n", "beta.cpp", "cpp");
+    ui.PumpAndSettle();
+    {
+      const auto g = wb->EditorGroups();
+      EXPECT(g.size() == 2U);
+      EXPECT(g[0].tabs.size() == 1U && g[0].active_tab.uri == doc_a->uri);
+      EXPECT(g[1].tabs.size() == 2U && g[1].active_tab.uri == doc_b->uri);
+    }
+
+    // Pinning beta.cpp via DocumentManager automatically moves it to the leading edge of Group 2 (no manual sync call!).
+    EXPECT(docs->SetPinned(doc_b->uri, true));
+    ui.PumpAndSettle();
+    {
+      const auto g = wb->EditorGroups();
+      EXPECT(g.size() == 2U && g[1].tabs.size() == 2U);
+      EXPECT(g[1].tabs[0].uri == doc_b->uri);
+    }
+    EXPECT(docs->SetPinned(doc_b->uri, false));
+    ui.PumpAndSettle();
+
+    // Split Down via shortcut (Ctrl+Alt+\) -> nested horizontal + vertical split (3 groups).
+    ui.PressKey(Key::Backslash, CommandRegistry::PrimaryModifier(false, true));
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 3U);
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{2U});
+
+    // Focus Group 1 / 2 / 3 via Ctrl+1 / Ctrl+2 / Ctrl+3.
+    ui.PressKey(Key::Digit1, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{0U});
+    EXPECT(docs->ActiveUri() == doc_a->uri);
+
+    ui.PressKey(Key::Digit2, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{1U});
+    EXPECT(docs->ActiveUri() == doc_b->uri);
+
+    // Switch tabs inside Group 2 via Ctrl+PageDown (beta -> alpha -> beta).
+    ui.PressKey(Key::PageDown, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(docs->ActiveUri() == doc_a->uri);
+    ui.PressKey(Key::PageUp, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(docs->ActiveUri() == doc_b->uri);
+
+    // Close the duplicate beta.cpp tab in Group 3 -> Group 3 collapses cleanly while beta.cpp stays open in Group 2.
+    ui.PressKey(Key::Digit3, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(wb->ActiveEditorGroupIndex() == std::optional<std::size_t>{2U});
+    ui.PressKey(Key::W, CommandRegistry::PrimaryModifier());
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 2U);
+    EXPECT(docs->Find(doc_b->uri) != nullptr);
+
+    // Move Group 2's alpha.cpp tab to Group 1 (which already has alpha.cpp) -> deduplicates cleanly!
+    EXPECT(wb->EditorTabUri(tab_a_g2) == doc_a->uri);
+    EXPECT(wb->MoveEditorTabToGroup(tab_a_g2, 0U));
+    ui.PumpAndSettle();
+    {
+      const auto g = wb->EditorGroups();
+      EXPECT(g.size() == 2U);
+      EXPECT(g[0].tabs.size() == 1U && g[0].tabs[0].uri == doc_a->uri);
+      EXPECT(g[1].tabs.size() == 1U && g[1].tabs[0].uri == doc_b->uri);
+    }
+
+    // Verify Compact viewport renders cleanly with active splits and preserves splits on return to Expanded.
+    ui.SetWindowMetrics({.viewport = {390.0F, 844.0F}});
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 2U);
+    ui.SetWindowMetrics({.viewport = {1280.0F, 800.0F}});
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 2U);
+
+    // Join All Editor Groups merges cleanly back to 1 group without closing any open document.
+    EXPECT(wb->JoinAllEditorGroups());
+    ui.PumpAndSettle();
+    EXPECT(wb->EditorGroupCount() == 1U);
+    EXPECT(wb->EditorGroups()[0].tabs.size() == 2U);
+    EXPECT(docs->Find(doc_a->uri) != nullptr && docs->Find(doc_b->uri) != nullptr);
+  }
+
+  // 10. Multi-group editor layout JSON serialization round-trip in IdeStateStore (file + SQLite)
+  //     and end-to-end SaveSessionAsync / RestoreSessionAsync split-layout recovery.
+  {
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "huxerui_ide_split_session_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    const Application session_app{
+        []() -> View {
+          return Text("SessionTest");
+        },
+        AppOptions{
+            .application_hooks = {[&](ApplicationContext&) {
+              auto scope = UseApplicationTaskScope();
+              scope.Launch([tmp_dir, &done, &ok]() -> Task<void> {
+                WorkspaceSessionRecord rec;
+                rec.workspace_uri = "file:///tmp/split-ws";
+                rec.active_tab_uri = "file:///tmp/split-ws/b.cpp";
+                rec.open_tabs = {
+                    {.uri = "file:///tmp/split-ws/a.cpp", .cursor_line = 3, .cursor_column = 1, .pinned = true},
+                    {.uri = "file:///tmp/split-ws/b.cpp", .cursor_line = 12, .cursor_column = 4, .pinned = false},
+                };
+                EditorLayoutNode left_leaf;
+                left_leaf.kind = EditorLayoutNodeKind::Group;
+                left_leaf.weight = 0.4F;
+                left_leaf.tab_uris = {"file:///tmp/split-ws/a.cpp"};
+                left_leaf.active_uri = "file:///tmp/split-ws/a.cpp";
+                EditorLayoutNode right_leaf;
+                right_leaf.kind = EditorLayoutNodeKind::Group;
+                right_leaf.weight = 0.6F;
+                right_leaf.tab_uris = {"file:///tmp/split-ws/b.cpp"};
+                right_leaf.active_uri = "file:///tmp/split-ws/b.cpp";
+                right_leaf.is_active_group = true;
+                EditorLayoutNode root_split;
+                root_split.kind = EditorLayoutNodeKind::HorizontalSplit;
+                root_split.children = {left_leaf, right_leaf};
+                rec.editor_layout = root_split;
+
+                auto file_store = CreateFileStateStore(File((tmp_dir / "state.json").string()));
+                EXPECT((co_await file_store->InitializeAsync()).Succeeded());
+                EXPECT((co_await file_store->SaveSessionAsync(rec)).Succeeded());
+                auto loaded = co_await file_store->LoadSessionAsync(rec.workspace_uri);
+                EXPECT(loaded.Succeeded() && loaded.Value().has_value());
+                if (loaded.Succeeded() && loaded.Value().has_value()) {
+                  const auto& s = *loaded.Value();
+                  EXPECT(s.editor_layout.has_value());
+                  EXPECT(s.editor_layout->kind == EditorLayoutNodeKind::HorizontalSplit);
+                  EXPECT(s.editor_layout->children.size() == 2U);
+                  EXPECT(s.editor_layout->children[1].is_active_group);
+                  EXPECT(s.editor_layout->children[1].active_uri == "file:///tmp/split-ws/b.cpp");
+                }
+
+                if (IsSqliteStateStoreAvailable()) {
+                  auto sql_store = CreateSqliteStateStore(File((tmp_dir / "state.db").string()));
+                  EXPECT((co_await sql_store->InitializeAsync()).Succeeded());
+                  EXPECT((co_await sql_store->SaveSessionAsync(rec)).Succeeded());
+                  auto sql_loaded = co_await sql_store->LoadSessionAsync(rec.workspace_uri);
+                  EXPECT(sql_loaded.Succeeded() && sql_loaded.Value().has_value());
+                  if (sql_loaded.Succeeded() && sql_loaded.Value().has_value()) {
+                    const auto& s = *sql_loaded.Value();
+                    EXPECT(s.editor_layout.has_value());
+                    EXPECT(s.editor_layout->kind == EditorLayoutNodeKind::HorizontalSplit);
+                    EXPECT(s.editor_layout->children.size() == 2U);
+                    EXPECT(s.editor_layout->children[0].tab_uris.size() == 1U);
+                  }
+                }
+                ok = true;
+                done = true;
+              });
+            }},
+        },
+    };
+    testing::UiTest session_ui(session_app, {.viewport = {400.0F, 300.0F}});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!done && std::chrono::steady_clock::now() < deadline) {
+      session_ui.Pump(std::chrono::milliseconds{16});
+    }
+    EXPECT(done && ok);
+    std::filesystem::remove_all(tmp_dir, ec);
+  }
+
   if (g_failures > 0) {
     std::cerr << g_failures << " failure(s) in test_workbench_ui\n";
     return 1;
   }
   std::cout << "test_workbench_ui PASSED\n";
   return 0;
+} catch (const std::exception& e) {
+  std::cerr << "UNCAUGHT EXCEPTION in test_workbench_ui: " << e.what() << "\n";
+  return 99;
 }

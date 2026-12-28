@@ -199,7 +199,7 @@ struct IdeRuntime::Impl final {
   std::map<std::string, IdeIconFactory, std::less<>> custom_icons;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
-  std::optional<detail::ActiveEditorHooks> active_editor_hooks;
+  std::vector<detail::ActiveEditorHooks> mounted_editor_hooks;
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   std::map<std::string, std::shared_ptr<detail::CachedEditorDocument>, std::less<>> editor_cache;
 #endif
@@ -243,20 +243,58 @@ SettingsCategoryRequest RuntimeInternal::GetSettingsCategoryRequest(const IdeRun
 void RuntimeInternal::SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks) {
   hooks.uri = VfsRegistry::NormalizeUri(hooks.uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
-  runtime.impl_->active_editor_hooks = std::move(hooks);
+  auto& list = runtime.impl_->mounted_editor_hooks;
+  if (!hooks.pane_id.empty()) {
+    for (auto& existing : list) {
+      if (existing.pane_id == hooks.pane_id) {
+        existing = std::move(hooks);
+        return;
+      }
+    }
+  } else {
+    for (auto& existing : list) {
+      if (existing.pane_id.empty() && existing.uri == hooks.uri) {
+        existing = std::move(hooks);
+        return;
+      }
+    }
+  }
+  list.push_back(std::move(hooks));
 }
 
-void RuntimeInternal::ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+void RuntimeInternal::ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view pane_id_or_uri) {
+  const std::string canonical = VfsRegistry::NormalizeUri(pane_id_or_uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
-  if (runtime.impl_->active_editor_hooks && runtime.impl_->active_editor_hooks->uri == canonical) {
-    runtime.impl_->active_editor_hooks.reset();
-  }
+  std::erase_if(runtime.impl_->mounted_editor_hooks, [&](const ActiveEditorHooks& h) {
+    return (!h.pane_id.empty() && h.pane_id == pane_id_or_uri) || h.uri == canonical;
+  });
 }
 
 std::optional<ActiveEditorHooks> RuntimeInternal::GetActiveEditorHooks(const IdeRuntime& runtime) {
+  const std::string active_tab = runtime.impl_->workbench ? runtime.impl_->workbench->ActiveEditorTabId() : std::string{};
+  const std::string active_uri = runtime.impl_->documents ? runtime.impl_->documents->ActiveUri() : std::string{};
   std::lock_guard lock(runtime.impl_->runtime_mutex);
-  return runtime.impl_->active_editor_hooks;
+  const auto& list = runtime.impl_->mounted_editor_hooks;
+  if (list.empty()) {
+    return std::nullopt;
+  }
+  // 1. Exact match on the focused split tab instance.
+  if (!active_tab.empty()) {
+    for (auto it = list.rbegin(); it != list.rend(); ++it) {
+      if (it->tab_id == active_tab) {
+        return *it;
+      }
+    }
+  }
+  // 2. Fall back to any mounted pane matching the active document URI.
+  if (!active_uri.empty()) {
+    for (auto it = list.rbegin(); it != list.rend(); ++it) {
+      if (it->uri == active_uri) {
+        return *it;
+      }
+    }
+  }
+  return list.back();
 }
 
 std::optional<std::string> RuntimeInternal::ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri) {
@@ -276,8 +314,12 @@ std::optional<std::string> RuntimeInternal::ReadLiveEditorText(const IdeRuntime&
   std::function<std::optional<std::string>()> fallback_reader;
   {
     std::lock_guard lock(runtime.impl_->runtime_mutex);
-    if (runtime.impl_->active_editor_hooks && runtime.impl_->active_editor_hooks->uri == canonical) {
-      fallback_reader = runtime.impl_->active_editor_hooks->read_text;
+    for (auto it = runtime.impl_->mounted_editor_hooks.rbegin(); it != runtime.impl_->mounted_editor_hooks.rend();
+         ++it) {
+      if (it->uri == canonical && it->read_text) {
+        fallback_reader = it->read_text;
+        break;
+      }
     }
   }
   return fallback_reader ? fallback_reader() : std::nullopt;
@@ -318,6 +360,82 @@ std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(Id
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   auto [it, inserted] = runtime.impl_->editor_cache.emplace(canonical, entry);
   return it->second;
+}
+
+huxerui::codeeditor::Document RuntimeInternal::CheckoutEditorDocument(IdeRuntime& runtime,
+    const std::shared_ptr<DocumentModel>& doc, std::string_view pane_id, bool& out_is_primary) {
+  auto entry = GetOrCreateEditorEntry(runtime, doc);
+  if (!entry) {
+    out_is_primary = true;
+    return ce::Document{};
+  }
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  if (entry->primary_pane_id.empty() || entry->primary_pane_id == pane_id) {
+    entry->primary_pane_id = std::string(pane_id);
+    out_is_primary = true;
+    return entry->document;
+  }
+  // Concurrent split pane on the same URI: check if already checked out for this pane.
+  for (const auto& [pid, secondary_doc] : entry->secondary_panes) {
+    if (pid == pane_id) {
+      out_is_primary = false;
+      return secondary_doc;
+    }
+  }
+  // Read-only large files cannot be mutated, so sharing the zero-copy mmap handle is safe.
+  if (doc && doc->is_large_file && doc->is_read_only) {
+    out_is_primary = false;
+    entry->secondary_panes.emplace_back(std::string(pane_id), entry->document);
+    return entry->document;
+  }
+  // Editable documents get an independent CodeEditor buffer kept live-synced via DocumentEventBus.
+  ce::Document copy(entry->document.GetText());
+  entry->secondary_panes.emplace_back(std::string(pane_id), copy);
+  out_is_primary = false;
+  return copy;
+}
+
+void RuntimeInternal::ReleaseEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  const auto it = runtime.impl_->editor_cache.find(canonical);
+  if (it == runtime.impl_->editor_cache.end() || !it->second) {
+    return;
+  }
+  auto& entry = *it->second;
+  if (entry.primary_pane_id == pane_id) {
+    if (!entry.secondary_panes.empty()) {
+      entry.primary_pane_id = std::move(entry.secondary_panes.front().first);
+      entry.document = std::move(entry.secondary_panes.front().second);
+      entry.secondary_panes.erase(entry.secondary_panes.begin());
+    } else {
+      entry.primary_pane_id.clear();
+    }
+    return;
+  }
+  std::erase_if(entry.secondary_panes, [&](const auto& pair) { return pair.first == pane_id; });
+}
+
+void RuntimeInternal::UpdatePaneEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id,
+    huxerui::codeeditor::Document reloaded_doc) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  const auto it = runtime.impl_->editor_cache.find(canonical);
+  if (it == runtime.impl_->editor_cache.end() || !it->second) {
+    return;
+  }
+  auto& entry = *it->second;
+  if (entry.primary_pane_id == pane_id) {
+    entry.document = std::move(reloaded_doc);
+    entry.loaded_from_disk = true;
+    return;
+  }
+  for (auto& [pid, secondary_doc] : entry.secondary_panes) {
+    if (pid == pane_id) {
+      secondary_doc = std::move(reloaded_doc);
+      return;
+    }
+  }
 }
 
 void RuntimeInternal::FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri,
@@ -971,31 +1089,66 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     impl_->debug->AttachStateStore(impl_->state_store);
   }
 
-  // Automatically maintain `hasActiveDocument`, clean up caches on DidClose, and sync LanguageManager.
+  // Bind DocumentManager into WorkbenchController so split groups stay in lockstep with open documents.
+  detail::WorkbenchInternal::BindDocuments(
+      *impl_->workbench,
+      impl_->documents,
+      [weak_impl](std::size_t group_count) {
+        if (auto impl = weak_impl.lock(); impl && impl->commands) {
+          impl->commands->SetContext("hasMultipleEditorGroups", group_count > 1U);
+        }
+      }
+  );
+  detail::DocumentInternal::SetPinnedObserver(
+      *impl_->documents,
+      [weak_impl](std::string_view, bool) {
+        if (auto impl = weak_impl.lock(); impl && impl->workbench) {
+          detail::WorkbenchInternal::SyncTabPinnedOrder(*impl->workbench);
+        }
+      }
+  );
+  impl_->commands->SetContext("hasMultipleEditorGroups", false);
+
+  // Automatically maintain `hasActiveDocument`, sync multi-group editor layout, clean up caches on DidClose,
+  // and forward lifecycle events to LanguageManager and DebugManager.
   impl_->doc_bus_subscription = impl_->documents->EventBus().Subscribe([weak_impl](const DocumentEvent& evt) {
     auto impl = weak_impl.lock();
     if (!impl) {
       return;
     }
-    if (evt.kind == DocumentEventKind::DidOpen || evt.kind == DocumentEventKind::DidActivate) {
+    if (evt.kind == DocumentEventKind::DidOpen) {
+      if (impl->workbench) {
+        detail::WorkbenchInternal::OnDocumentOpened(*impl->workbench, evt.uri);
+      }
+      impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
+    } else if (evt.kind == DocumentEventKind::DidActivate) {
+      if (impl->workbench) {
+        detail::WorkbenchInternal::OnDocumentActivated(*impl->workbench, evt.uri);
+      }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     } else if (evt.kind == DocumentEventKind::DidChange && evt.origin_view_id.empty() &&
                evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-      // Keep cached CodeEditor documents synchronized for inactive tabs when a file reloads from disk.
+      // Keep cached CodeEditor documents synchronized for unmounted tabs when a file reloads from disk.
+      // Mounted panes handle the reload directly in their own DocumentEventBus listener so split panes
+      // maintain independent buffer handles.
       const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
       const std::string& raw = evt.changes[0].text;
-      ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
-                                  ? ce::Document(detail::SanitizeUtf8Lossy(raw))
-                                  : ce::Document(raw);
       std::lock_guard lock(impl->runtime_mutex);
-      if (const auto it = impl->editor_cache.find(canonical); it != impl->editor_cache.end() && it->second) {
+      if (const auto it = impl->editor_cache.find(canonical);
+          it != impl->editor_cache.end() && it->second && it->second->primary_pane_id.empty()) {
+        ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
+                                    ? ce::Document(detail::SanitizeUtf8Lossy(raw))
+                                    : ce::Document(raw);
         it->second->document = std::move(reloaded);
         it->second->loaded_from_disk = true;
       }
 #endif
     } else if (evt.kind == DocumentEventKind::DidClose) {
       const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      if (impl->workbench) {
+        detail::WorkbenchInternal::OnDocumentClosed(*impl->workbench, canonical);
+      }
       {
         std::lock_guard lock(impl->runtime_mutex);
         impl->diff_sessions.erase(canonical);
@@ -1003,9 +1156,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
         impl->editor_cache.erase(canonical);
 #endif
-        if (impl->active_editor_hooks && impl->active_editor_hooks->uri == canonical) {
-          impl->active_editor_hooks.reset();
-        }
+        std::erase_if(impl->mounted_editor_hooks, [&](const detail::ActiveEditorHooks& h) {
+          return h.uri == canonical;
+        });
       }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     }
@@ -1442,8 +1595,10 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const std::string uri = self->Documents()->ActiveUri();
-          if (!uri.empty()) {
+          const std::string active_tab = self->Workbench()->ActiveEditorTabId();
+          if (!active_tab.empty()) {
+            (void)self->Workbench()->CloseEditorTab(active_tab);
+          } else if (const std::string uri = self->Documents()->ActiveUri(); !uri.empty()) {
             (void)self->Documents()->Close(uri);
           }
         }
@@ -1651,8 +1806,10 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const std::string active = self->Documents()->ActiveUri();
-          if (!active.empty()) {
+          const std::string active_tab = self->Workbench()->ActiveEditorTabId();
+          if (!active_tab.empty()) {
+            (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(*self->Workbench(), active_tab);
+          } else if (const std::string active = self->Documents()->ActiveUri(); !active.empty()) {
             (void)self->Documents()->CloseOthers(active);
           }
         }
@@ -1668,7 +1825,11 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          (void)self->Documents()->CloseSaved();
+          if (const auto idx = self->Workbench()->ActiveEditorGroupIndex()) {
+            (void)detail::WorkbenchInternal::CloseSavedTabsInGroup(*self->Workbench(), *idx);
+          } else {
+            (void)self->Documents()->CloseSaved();
+          }
         }
       }
   );
@@ -1683,6 +1844,190 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           (void)self->Documents()->CloseAll(true);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.splitRight",
+          .title = "Split Editor Right",
+          .category = "View",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Backslash, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->SplitEditor(EditorSplitDirection::Right);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.splitDown",
+          .title = "Split Editor Down",
+          .category = "View",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Backslash, CommandRegistry::PrimaryModifier(false, true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->SplitEditor(EditorSplitDirection::Down);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.focusGroup1",
+          .title = "Focus First Editor Group",
+          .category = "Navigation",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::Digit1, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->FocusEditorGroup(0);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.focusGroup2",
+          .title = "Focus Second Editor Group",
+          .category = "Navigation",
+          .when = "hasMultipleEditorGroups",
+          .default_shortcut = KeyChord{Key::Digit2, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->FocusEditorGroup(1);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.focusGroup3",
+          .title = "Focus Third Editor Group",
+          .category = "Navigation",
+          .when = "hasMultipleEditorGroups",
+          .default_shortcut = KeyChord{Key::Digit3, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->FocusEditorGroup(2);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.focusNextGroup",
+          .title = "Focus Next Editor Group",
+          .category = "Navigation",
+          .when = "hasMultipleEditorGroups",
+          .default_shortcut = KeyChord{Key::ArrowRight, CommandRegistry::PrimaryModifier(false, true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)detail::WorkbenchInternal::FocusAdjacentEditorGroup(
+              *self->Workbench(), detail::EditorCycleDirection::Next);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.focusPreviousGroup",
+          .title = "Focus Previous Editor Group",
+          .category = "Navigation",
+          .when = "hasMultipleEditorGroups",
+          .default_shortcut = KeyChord{Key::ArrowLeft, CommandRegistry::PrimaryModifier(false, true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)detail::WorkbenchInternal::FocusAdjacentEditorGroup(
+              *self->Workbench(), detail::EditorCycleDirection::Previous);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.nextTab",
+          .title = "Switch to Next Tab",
+          .category = "Navigation",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::PageDown, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)detail::WorkbenchInternal::ActivateAdjacentEditorTab(
+              *self->Workbench(), detail::EditorCycleDirection::Next);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.previousTab",
+          .title = "Switch to Previous Tab",
+          .category = "Navigation",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::PageUp, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)detail::WorkbenchInternal::ActivateAdjacentEditorTab(
+              *self->Workbench(), detail::EditorCycleDirection::Previous);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.moveTabNextGroup",
+          .title = "Move Editor to Next Group",
+          .category = "View",
+          .when = "hasMultipleEditorGroups",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)detail::WorkbenchInternal::MoveEditorTabToAdjacentGroup(
+              *self->Workbench(), {}, detail::EditorCycleDirection::Next);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.closeGroup",
+          .title = "Close Editor Group",
+          .category = "View",
+          .when = "hasMultipleEditorGroups",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (const auto idx = self->Workbench()->ActiveEditorGroupIndex()) {
+            (void)self->Workbench()->CloseEditorGroup(*idx);
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.editor.joinAllGroups",
+          .title = "Join All Editor Groups",
+          .category = "View",
+          .when = "hasMultipleEditorGroups",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          (void)self->Workbench()->JoinAllEditorGroups();
         }
       }
   );
@@ -2450,6 +2795,9 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("view", {.label = "Toggle Word Wrap", .command_id = "ide.view.toggleWordWrap", .group = "4_editor", .order = 10});
   impl_->menus->RegisterItem("view", {.label = "Toggle Whitespace", .command_id = "ide.view.toggleWhitespace", .group = "4_editor", .order = 20});
   impl_->menus->RegisterItem("view", {.label = "Toggle Line Numbers", .command_id = "ide.view.toggleLineNumbers", .group = "4_editor", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = "Split Editor Right", .command_id = "ide.editor.splitRight", .group = "4b_split", .order = 10, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("view", {.label = "Split Editor Down", .command_id = "ide.editor.splitDown", .group = "4b_split", .order = 20, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("view", {.label = "Join All Editor Groups", .command_id = "ide.editor.joinAllGroups", .group = "4b_split", .order = 30, .when = "hasMultipleEditorGroups"});
   impl_->menus->RegisterItem("view", {.label = "Toggle Left Sidebar", .command_id = "ide.view.toggleLeftZone", .group = "5_layout", .order = 10});
   impl_->menus->RegisterItem("view", {.label = "Toggle Right Sidebar", .command_id = "ide.view.toggleRightZone", .group = "5_layout", .order = 20});
   impl_->menus->RegisterItem("view", {.label = "Toggle Bottom Panel", .command_id = "ide.view.toggleBottomZone", .group = "5_layout", .order = 30});
@@ -2510,13 +2858,11 @@ Task<bool> IdeRuntime::OpenFileAtPositionAsync(std::string uri, TextPosition pos
   impl_->workbench->SetActiveCursor(position);
 
   std::function<bool(TextPosition)> goto_fn;
-  {
+  if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this); hooks && hooks->uri == canonical) {
+    goto_fn = hooks->goto_position;
+  } else {
     std::lock_guard lock(impl_->runtime_mutex);
-    if (impl_->active_editor_hooks && impl_->active_editor_hooks->uri == canonical) {
-      goto_fn = impl_->active_editor_hooks->goto_position;
-    } else {
-      impl_->pending_navigation[canonical] = position;
-    }
+    impl_->pending_navigation[canonical] = position;
   }
   if (goto_fn) {
     (void)goto_fn(position);
@@ -2586,36 +2932,18 @@ void IdeRuntime::OpenExtensionTab(std::string_view plugin_id) {
 }
 
 bool IdeRuntime::InsertTextIntoActiveEditor(std::string_view text) {
-  std::function<bool(std::string_view)> fn;
-  {
-    std::lock_guard lock(impl_->runtime_mutex);
-    if (impl_->active_editor_hooks) {
-      fn = impl_->active_editor_hooks->insert_text;
-    }
-  }
-  return fn ? fn(text) : false;
+  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+  return (hooks && hooks->insert_text) ? hooks->insert_text(text) : false;
 }
 
 bool IdeRuntime::UndoActiveEditor() {
-  std::function<bool()> fn;
-  {
-    std::lock_guard lock(impl_->runtime_mutex);
-    if (impl_->active_editor_hooks) {
-      fn = impl_->active_editor_hooks->undo;
-    }
-  }
-  return fn ? fn() : false;
+  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+  return (hooks && hooks->undo) ? hooks->undo() : false;
 }
 
 bool IdeRuntime::RedoActiveEditor() {
-  std::function<bool()> fn;
-  {
-    std::lock_guard lock(impl_->runtime_mutex);
-    if (impl_->active_editor_hooks) {
-      fn = impl_->active_editor_hooks->redo;
-    }
-  }
-  return fn ? fn() : false;
+  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+  return (hooks && hooks->redo) ? hooks->redo() : false;
 }
 
 Task<void> IdeRuntime::HandleActivationAsync(const ApplicationActivation& activation) {
@@ -2712,6 +3040,8 @@ Task<void> IdeRuntime::SaveSessionAsync() {
   session.layout.left_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Left);
   session.layout.right_width_dp = impl_->workbench->ZoneExtentDp(PanelZone::Right);
   session.layout.bottom_height_dp = impl_->workbench->ZoneExtentDp(PanelZone::Bottom);
+  session.editor_layout =
+      detail::WorkbenchInternal::ExportEditorLayoutSession(*impl_->workbench, *impl_->documents);
 
   (void)co_await impl_->state_store->SaveSessionAsync(std::move(session));
 }
@@ -2736,7 +3066,10 @@ Task<void> IdeRuntime::RestoreSessionAsync() {
       }
     }
   }
-  if (!session.active_tab_uri.empty()) {
+  if (session.editor_layout) {
+    detail::WorkbenchInternal::RestoreEditorLayoutSession(*impl_->workbench, *impl_->documents,
+        *session.editor_layout);
+  } else if (!session.active_tab_uri.empty()) {
     (void)impl_->documents->SetActive(session.active_tab_uri);
   }
   if (session.layout.left_visible && !session.layout.active_left_panel.empty()) {

@@ -45,6 +45,10 @@ std::string ShortcutText(std::string_view mac_text, std::string_view other_text)
 /// Holds per-mounted-pane CodeEditor event-bus and language-intelligence synchronization state.
 struct EditorPaneBinding final {
   std::string pane_id;
+  std::string tab_id;
+  std::optional<ce::Document> bound_document;
+  bool is_primary_buffer = true;
+  bool is_active_group = true;
   IdeSubscription bus_subscription;
   IdeSubscription diag_subscription;
   IdeSubscription deco_refresh_subscription;
@@ -2528,7 +2532,8 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
 } // namespace
 
 [[huxerui::composable]]
-View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
+View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::string tab_id,
+    bool is_active_group) {
   const auto doc = runtime->Documents()->Find(uri);
   const ThemeSpec& theme = UseTheme();
   namespace s = ::huxerui_ide::strings;
@@ -2630,9 +2635,16 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   if (!holder.Get()) {
     auto created = std::make_shared<EditorPaneBinding>();
     created->pane_id = "pane-" + std::to_string(g_next_pane_id.fetch_add(1, std::memory_order_relaxed));
+    created->tab_id = tab_id;
+    created->bound_document = detail::RuntimeInternal::CheckoutEditorDocument(
+        *runtime, doc, created->pane_id, created->is_primary_buffer);
     holder = created;
   }
   const std::shared_ptr<EditorPaneBinding> state = holder.Get();
+  state->is_active_group = is_active_group;
+  if (!tab_id.empty()) {
+    state->tab_id = tab_id;
+  }
   auto loading_large = UseState(doc->is_large_file && !cached->loaded_from_disk);
 
   const auto diag_deco = diag_deco_state.Get();
@@ -2997,10 +3009,13 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         }
     );
 
-    // Bind active editor imperative hooks so menus, shortcuts, mobile symbol bar, and language actions work seamlessly.
+    // Bind per-pane imperative hooks so menus, shortcuts, mobile symbol bar, and language actions
+    // always route to the focused split editor group.
     detail::RuntimeInternal::SetActiveEditorHooks(
         *runtime,
         detail::ActiveEditorHooks{
+            .pane_id = state->pane_id,
+            .tab_id = state->tab_id,
             .uri = uri,
             .insert_text = [controller](std::string_view text) { return controller.InsertText(std::string(text)); },
             .undo = [controller]() { return controller.Undo(); },
@@ -3041,23 +3056,21 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
     // Subscribe to DocumentEventBus to reflect external edits from other panes/providers or disk reloads.
     state->bus_subscription = runtime->Documents()->EventBus().Subscribe(
-        [uri, state, cached, controller](const DocumentEvent& evt) {
+        [runtime, uri, state, controller](const DocumentEvent& evt) {
           if (evt.kind != DocumentEventKind::DidChange || evt.uri != uri || evt.origin_view_id == state->pane_id ||
               evt.changes.empty()) {
             return;
           }
-          // Full-document replacement (for example automatic reload from disk): swap the buffer cleanly
-          // while preserving/clamping the user's cursor position.
+          // Full-document replacement (for example automatic reload from disk): swap this pane's
+          // independent buffer cleanly while preserving/clamping the user's cursor position.
           if (evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
             const auto prev_cursor = controller.GetCursorPosition();
             const std::string& raw = evt.changes[0].text;
             ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
                                         ? ce::Document(detail::SanitizeUtf8Lossy(raw))
                                         : ce::Document(raw);
-            if (cached) {
-              cached->document = reloaded;
-              cached->loaded_from_disk = true;
-            }
+            state->bound_document = reloaded;
+            detail::RuntimeInternal::UpdatePaneEditorDocument(*runtime, uri, state->pane_id, reloaded);
             state->applying_external_sync = true;
             controller.LoadDocument(reloaded);
             if (prev_cursor) {
@@ -3102,12 +3115,13 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       state->deco_refresh_subscription.Reset();
       state->debug_bp_subscription.Reset();
       state->debug_frame_subscription.Reset();
-      detail::RuntimeInternal::ClearActiveEditorHooks(*runtime, uri);
+      detail::RuntimeInternal::ReleaseEditorDocument(*runtime, uri, state->pane_id);
+      detail::RuntimeInternal::ClearActiveEditorHooks(*runtime, state->pane_id);
     };
   });
 
   ce::EditorOptions options;
-  options.document = cached->document;
+  options.document = state->bound_document ? *state->bound_document : cached->document;
   options.theme = BuildIdeEditorTheme(theme, pal, syntax_theme, rainbow_brackets,
       use_theme_syntax ? wb_style.syntax_palette : std::nullopt);
   options.settings.read_only = doc->is_read_only;
@@ -3286,13 +3300,16 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                         }
                     )
                     .On<ce::EditorEvents::CursorChanged>(
-                        [runtime, uri, signature_overlay](const ce::CursorChangedEvent& evt) {
+                        [runtime, uri, state, signature_overlay](const ce::CursorChangedEvent& evt) {
                           const TextPosition pos{
                               static_cast<std::uint32_t>(evt.cursor_position.line),
                               static_cast<std::uint32_t>(evt.cursor_position.column),
                           };
                           runtime->Documents()->UpdateCursor(uri, pos);
-                          runtime->Workbench()->SetActiveCursor(pos);
+                          if (state->is_active_group ||
+                              (!state->tab_id.empty() && runtime->Workbench()->ActiveEditorTabId() == state->tab_id)) {
+                            runtime->Workbench()->SetActiveCursor(pos);
+                          }
                           if (const auto sig = signature_overlay.Get(); sig && sig->trigger_line != pos.line) {
                             signature_overlay = std::nullopt;
                           }
@@ -3489,7 +3506,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     std::move(anchored_hover_layer),
     Stack {
       Column {
-        EditorFindBar(runtime, controller, is_read_only),
+        is_active_group ? EditorFindBar(runtime, controller, is_read_only) : View{},
         EditorRenameBar(runtime, uri, rename_open, rename_input, rename_pos),
         hover_anchored
             ? View{}
@@ -3524,6 +3541,14 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         Align(HorizontalAlignment::End, VerticalAlignment::Start)
     ),
   }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
+      .On<ViewEvents::PointerIntercept>([runtime, state, current_cursor_pos](const PointerEvent& ev) {
+        if (ev.type == PointerEventType::Down && !state->tab_id.empty() &&
+            runtime->Workbench()->ActiveEditorTabId() != state->tab_id) {
+          (void)runtime->Workbench()->ActivateEditorTab(state->tab_id);
+          runtime->Workbench()->SetActiveCursor(current_cursor_pos());
+        }
+        return false;
+      })
       .On<ViewEvents::KeyIntercept>([dismiss_editor_overlays](const KeyEvent& ev) {
         if (ev.type != KeyEventType::Down || ev.key != Key::Escape) {
           return false;

@@ -1,5 +1,7 @@
 #include <huxerui/ide/document.h>
 
+#include "core/runtime_internal.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -108,6 +110,7 @@ struct DocumentManager::Impl final {
   std::uint64_t next_draft_id = 1;
   State<std::vector<DocumentTabSummary>> tabs_state;
   State<std::string> active_uri_state;
+  std::function<void(std::string_view, bool)> pinned_observer;
 
   void SyncObservables() {
     if (tabs_state.IsValid()) {
@@ -548,6 +551,9 @@ bool DocumentManager::SetPinned(std::string_view uri, bool pinned) {
   }
   impl_->documents.insert(insert_pos, std::move(doc));
   impl_->SyncObservables();
+  if (impl_->pinned_observer) {
+    impl_->pinned_observer(norm, pinned);
+  }
   return true;
 }
 
@@ -973,5 +979,14 @@ State<std::string> DocumentManager::ObservableActiveUri() const {
   }
   return impl_->active_uri_state;
 }
+
+namespace detail {
+
+void DocumentInternal::SetPinnedObserver(DocumentManager& documents,
+    std::function<void(std::string_view uri, bool pinned)> observer) {
+  documents.impl_->pinned_observer = std::move(observer);
+}
+
+} // namespace detail
 
 } // namespace huxerui::ide

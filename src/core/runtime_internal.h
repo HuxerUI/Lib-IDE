@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <huxerui/ide/app.h>
+#include <huxerui/ide/storage.h>
 #include <huxerui/state.h>
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
@@ -83,9 +84,13 @@ private:
   mutable State<T> state_;
 };
 
-/// Imperative callbacks registered by the currently mounted active editor surface so menus,
-/// shortcuts, and the mobile symbol accessory bar can drive editing actions cleanly.
+/// Imperative callbacks registered by each mounted editor surface so menus,
+/// shortcuts, and the mobile symbol accessory bar route cleanly to the focused split pane.
 struct ActiveEditorHooks final {
+  /// Unique mounted editor pane identifier.
+  std::string pane_id;
+  /// Owning editor tab instance identifier inside `WorkbenchController`'s split layout.
+  std::string tab_id;
   /// Canonical URI of the document bound to these hooks.
   std::string uri;
   /// Inserts UTF-8 text at the active caret (or replaces selection).
@@ -133,6 +138,10 @@ struct CachedEditorDocument final {
   std::string language_id;
   /// False while an asynchronous large-file mmap load is still in flight.
   bool loaded_from_disk = false;
+  /// Pane ID currently bound directly to `document` (empty when unmounted).
+  std::string primary_pane_id;
+  /// Additional mounted split panes showing the same URI concurrently with independent buffers.
+  std::vector<std::pair<std::string, huxerui::codeeditor::Document>> secondary_panes;
 };
 
 #endif // HUXERUI_IDE_HAS_CODEEDITOR
@@ -305,6 +314,41 @@ struct SettingsCategoryRequest final {
   bool operator==(const SettingsCategoryRequest&) const = default;
 };
 
+/// Friend bridge exposing internal pin-state notifications on DocumentManager.
+struct DocumentInternal final {
+  static void SetPinnedObserver(DocumentManager& documents,
+      std::function<void(std::string_view uri, bool pinned)> observer);
+};
+
+/// Internal relative cycling direction for editor groups and tabs.
+enum class EditorCycleDirection : std::uint8_t {
+  Previous = 0,
+  Next = 1,
+};
+
+/// Friend bridge exposing internal DockTree access and editor-group synchronization on WorkbenchController.
+struct WorkbenchInternal final {
+  static void BindDocuments(WorkbenchController& controller, std::shared_ptr<DocumentManager> documents,
+      std::function<void(std::size_t group_count)> on_group_count_changed = {});
+  static DockTree EditorLayoutTree(const WorkbenchController& controller);
+  static bool ApplyEditorDockTree(WorkbenchController& controller, DockTree proposed);
+  static void SyncTabPinnedOrder(WorkbenchController& controller);
+  static bool FocusAdjacentEditorGroup(WorkbenchController& controller, EditorCycleDirection direction);
+  static bool ActivateAdjacentEditorTab(WorkbenchController& controller, EditorCycleDirection direction);
+  static bool MoveEditorTabToAdjacentGroup(WorkbenchController& controller, std::string_view tab_id,
+      EditorCycleDirection direction);
+  static std::size_t CloseOtherTabsInGroup(WorkbenchController& controller, std::string_view keep_tab_id);
+  static std::size_t CloseTabsToRightInGroup(WorkbenchController& controller, std::string_view anchor_tab_id);
+  static std::size_t CloseSavedTabsInGroup(WorkbenchController& controller, std::size_t group_index);
+  static void OnDocumentOpened(WorkbenchController& controller, std::string_view uri);
+  static void OnDocumentActivated(WorkbenchController& controller, std::string_view uri);
+  static void OnDocumentClosed(WorkbenchController& controller, std::string_view uri);
+  static std::optional<EditorLayoutNode> ExportEditorLayoutSession(const WorkbenchController& controller,
+      const DocumentManager& documents);
+  static void RestoreEditorLayoutSession(WorkbenchController& controller, const DocumentManager& documents,
+      const EditorLayoutNode& root);
+};
+
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {
   static std::optional<DiffSessionRequest> FindDiffSession(const IdeRuntime& runtime, std::string_view uri);
@@ -312,7 +356,7 @@ struct RuntimeInternal final {
   static State<SettingsCategoryRequest> ObservableSettingsCategoryRequest(const IdeRuntime& runtime);
   static SettingsCategoryRequest GetSettingsCategoryRequest(const IdeRuntime& runtime);
   static void SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks);
-  static void ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view uri);
+  static void ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view pane_id_or_uri);
   static std::optional<ActiveEditorHooks> GetActiveEditorHooks(const IdeRuntime& runtime);
   static std::optional<std::string> ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri);
   static std::optional<TaskScope> AppTaskScope(const IdeRuntime& runtime);
@@ -320,6 +364,15 @@ struct RuntimeInternal final {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,
       const std::shared_ptr<DocumentModel>& doc);
+  /// Checks out a `CodeEditor::Document` for `pane_id`. The first mounted pane claims the cached
+  /// document directly; concurrent split panes on the same URI receive an independent synced copy.
+  static huxerui::codeeditor::Document CheckoutEditorDocument(IdeRuntime& runtime,
+      const std::shared_ptr<DocumentModel>& doc, std::string_view pane_id, bool& out_is_primary);
+  /// Releases `pane_id` on unmount, promoting a surviving secondary pane to primary when present.
+  static void ReleaseEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id);
+  /// Updates a secondary pane's stored buffer handle after a full-document disk reload.
+  static void UpdatePaneEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id,
+      huxerui::codeeditor::Document reloaded_doc);
   static void FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri, huxerui::codeeditor::Document loaded_doc);
   static std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> SharedKeyMap();
 #endif
