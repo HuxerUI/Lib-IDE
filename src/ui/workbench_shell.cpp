@@ -30,20 +30,11 @@ std::string LowerAscii(std::string_view input) {
   return out;
 }
 
-std::string PrimaryShortcutHint(std::string_view key_label) {
-#if defined(__APPLE__)
-  return "⌘" + std::string(key_label);
-#else
-  return "Ctrl+" + std::string(key_label);
-#endif
-}
-
-std::string ShiftPrimaryShortcutHint(std::string_view key_label) {
-#if defined(__APPLE__)
-  return "⇧⌘" + std::string(key_label);
-#else
-  return "Ctrl+Shift+" + std::string(key_label);
-#endif
+std::string WithShortcutSuffix(std::string_view label, std::string_view shortcut) {
+  if (shortcut.empty()) {
+    return std::string(label);
+  }
+  return std::string(label) + " (" + std::string(shortcut) + ")";
 }
 
 struct BreadcrumbSegment {
@@ -741,7 +732,34 @@ View StatusDebugBadge(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
+View StatusPendingChordBadge(State<std::string> pending_label) {
+  const std::string chord = static_cast<std::string>(pending_label);
+  if (chord.empty()) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const std::string prompt = ui::UseIdeFormat(
+      StringVariant::Format(::huxerui_ide::strings::status_pending_chord_fmt, chord),
+      "(" + chord + ") waiting for second key...");
+  return Row {
+    Text(prompt)
+        .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::Medium),
+                         .foreground = theme.colors.primary})
+        .LineLimit(1),
+  }.With(
+      Frame{.height = 18.0F},
+      Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{ui::WithAlpha(theme.colors.primary, dark ? 0.22F : 0.12F)},
+      CornerRadius(4.0F)
+  ).Key("status-pending-chord");
+}
+
+[[huxerui::composable]]
 View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)cmd_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
@@ -759,6 +777,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
     compact ? View{} : StatusProjectBadge(runtime),
     StatusProblemsBadge(runtime),
     compact ? View{} : StatusDebugBadge(runtime),
+    StatusPendingChordBadge(runtime->Commands()->ObservablePendingChordLabel()),
     StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
     StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
     !compact && custom_zoom
@@ -766,7 +785,7 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
               std::to_string(static_cast<int>(font_size + 0.5F)) + "px",
               std::nullopt,
               theme.colors.primary,
-              "Reset Font Size (" + PrimaryShortcutHint("0") + ")",
+              WithShortcutSuffix("Reset Font Size", runtime->Commands()->ShortcutLabel("ide.view.zoomReset")),
               [runtime] { (void)runtime->Commands()->Execute("ide.view.zoomReset"); },
               true
           )
@@ -1031,13 +1050,18 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   }
 
   namespace s = ::huxerui_ide::strings;
+  const std::uint64_t welcome_cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)welcome_cmd_rev;
+  const std::string new_file_sc = runtime->Commands()->ShortcutLabel("ide.file.newDraft");
+  const std::string quick_open_sc = runtime->Commands()->ShortcutLabel("ide.quickOpen");
+  const std::string cmd_palette_sc = runtime->Commands()->ShortcutLabel("ide.commandPalette");
   View quick_cards;
   if (compact) {
     quick_cards = Column {
       WelcomeSecondaryLink(ui::UseIdeString(s::common_open_folder_ellipsis, "Open Folder..."), "folder_plus", {}, open_folder),
-      WelcomeSecondaryLink(ui::UseIdeString(s::common_new_file, "New File"), "file_plus", PrimaryShortcutHint("N"),
+      WelcomeSecondaryLink(ui::UseIdeString(s::common_new_file, "New File"), "file_plus", new_file_sc,
                            [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
-      WelcomeSecondaryLink(ui::UseIdeString(s::cmd_quick_open, "Quick Open..."), "search", PrimaryShortcutHint("P"),
+      WelcomeSecondaryLink(ui::UseIdeString(s::cmd_quick_open, "Quick Open..."), "search", quick_open_sc,
                            [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
   } else {
@@ -1046,11 +1070,11 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
                        ui::UseIdeString(s::welcome_open_folder_desc, "Browse workspace"), "folder_plus", {}, open_folder),
       WelcomeQuickCard(ui::UseIdeString(s::common_new_file, "New File"),
                        ui::UseIdeString(s::welcome_new_file_desc, "Start clean draft"), "file_plus",
-                       PrimaryShortcutHint("N"),
+                       new_file_sc,
                        [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
       WelcomeQuickCard(ui::UseIdeString(s::cmd_quick_open, "Quick Open"),
                        ui::UseIdeString(s::welcome_quick_open_desc, "Jump to any file"), "search",
-                       PrimaryShortcutHint("P"),
+                       quick_open_sc,
                        [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
     }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
   }
@@ -1058,7 +1082,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   View secondary_row = Row {
     WelcomeSecondaryLink(ui::UseIdeString(s::common_open_file_ellipsis, "Open File..."), "folder_open", {}, open_file),
     WelcomeSecondaryLink(ui::UseIdeString(s::cmd_command_palette, "Command Palette..."), "command",
-                         ShiftPrimaryShortcutHint("P"),
+                         cmd_palette_sc,
                          [runtime] { (void)runtime->Commands()->Execute("ide.commandPalette"); }),
     Spacer().With(Grow()),
   }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
@@ -1582,6 +1606,8 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
   const auto split_icon = ui::ResolveIdeIcon("columns", 14.0F);
   const auto plus_icon = ui::ResolveIdeIcon("plus", 14.0F);
   const auto more_icon = ui::ResolveIdeIcon("ellipsis", 14.0F);
+  const std::uint64_t tab_cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)tab_cmd_rev;
   const std::string split_right_label = ui::UseIdeString(s::cmd_split_right, "Split Editor Right");
   const std::string new_untitled_label = ui::UseIdeString(s::tab_new_untitled, "New Untitled File");
   const std::string more_actions_label = ui::UseIdeString(s::tab_more_actions, "More Editor Actions");
@@ -1589,7 +1615,8 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
   View split_btn;
   if (!compact && split_icon && !group_selected_tab_id.empty()) {
     split_btn = IconButton(*split_icon, split_right_label)
-                    .With(Tooltip(split_right_label + " (" + PrimaryShortcutHint("\\") + ")"))
+                    .With(Tooltip(WithShortcutSuffix(split_right_label,
+                                                     runtime->Commands()->ShortcutLabel("ide.editor.splitRight"))))
                     .OnClick([runtime, group_selected_tab_id] {
                       (void)runtime->Workbench()->SplitEditor(EditorSplitDirection::Right, group_selected_tab_id);
                     });
@@ -1602,7 +1629,9 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
     (void)runtime->Commands()->Execute("ide.file.newDraft");
   };
   View new_btn = plus_icon ? View(IconButton(*plus_icon, new_untitled_label)
-                                      .With(Tooltip(new_untitled_label + " (" + PrimaryShortcutHint("N") + ")"))
+                                      .With(Tooltip(WithShortcutSuffix(
+                                          new_untitled_label,
+                                          runtime->Commands()->ShortcutLabel("ide.file.newDraft"))))
                                       .OnClick(create_draft_in_group))
                            : View(Button("+").OnClick(create_draft_in_group));
   View more_btn;
@@ -2247,6 +2276,8 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
     return View{};
   }
 
+  const std::uint64_t dbg_cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)dbg_cmd_rev;
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ui::UseIdePalette(theme);
@@ -2293,13 +2324,16 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
                  ? View(IconButton(*play_icon, "Continue")
                             .With(Enabled(paused),
                                   Foreground(paused ? pal.git_added : pal.muted_text),
-                                  Tooltip("Continue (F5)"))
+                                  Tooltip(WithShortcutSuffix("Continue",
+                                                             runtime->Commands()->ShortcutLabel("ide.debug.start"))))
                             .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.start"); })
                             .Key("debug-bar-continue"))
                  : View{})
           : (pause_icon
                  ? View(IconButton(*pause_icon, "Pause")
-                            .With(Foreground(pal.git_warning), Tooltip("Pause (F6)"))
+                            .With(Foreground(pal.git_warning),
+                                  Tooltip(WithShortcutSuffix("Pause",
+                                                             runtime->Commands()->ShortcutLabel("ide.debug.pause"))))
                             .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.pause"); })
                             .Key("debug-bar-pause"))
                  : View{}),
@@ -2307,7 +2341,8 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
           ? View(IconButton(*over_icon, "Step Over")
                      .With(Enabled(paused),
                            Foreground(paused ? theme.colors.primary : pal.muted_text),
-                           Tooltip("Step Over (F10)"))
+                           Tooltip(WithShortcutSuffix("Step Over",
+                                                      runtime->Commands()->ShortcutLabel("ide.debug.stepOver"))))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOver"); })
                      .Key("debug-bar-step-over"))
           : View{},
@@ -2315,7 +2350,8 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
           ? View(IconButton(*into_icon, "Step Into")
                      .With(Enabled(paused),
                            Foreground(paused ? theme.colors.primary : pal.muted_text),
-                           Tooltip("Step Into (F11)"))
+                           Tooltip(WithShortcutSuffix("Step Into",
+                                                      runtime->Commands()->ShortcutLabel("ide.debug.stepInto"))))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepInto"); })
                      .Key("debug-bar-step-into"))
           : View{},
@@ -2323,19 +2359,24 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
           ? View(IconButton(*out_icon, "Step Out")
                      .With(Enabled(paused),
                            Foreground(paused ? theme.colors.primary : pal.muted_text),
-                           Tooltip("Step Out (Shift+F11)"))
+                           Tooltip(WithShortcutSuffix("Step Out",
+                                                      runtime->Commands()->ShortcutLabel("ide.debug.stepOut"))))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stepOut"); })
                      .Key("debug-bar-step-out"))
           : View{},
       restart_icon
           ? View(IconButton(*restart_icon, "Restart")
-                     .With(Foreground(pal.git_added), Tooltip("Restart Debugging"))
+                     .With(Foreground(pal.git_added),
+                           Tooltip(WithShortcutSuffix("Restart Debugging",
+                                                      runtime->Commands()->ShortcutLabel("ide.debug.restart"))))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.restart"); })
                      .Key("debug-bar-restart"))
           : View{},
       stop_icon
           ? View(IconButton(*stop_icon, "Stop")
-                     .With(Foreground(pal.git_deleted), Tooltip("Stop Debugging (Shift+F5)"))
+                     .With(Foreground(pal.git_deleted),
+                           Tooltip(WithShortcutSuffix("Stop Debugging",
+                                                      runtime->Commands()->ShortcutLabel("ide.debug.stop"))))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stop"); })
                      .Key("debug-bar-stop"))
           : View{},
@@ -3683,6 +3724,9 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
   const float pill_h = is_m3 ? 28.0F : (is_flat ? 24.0F : 26.0F);
   const float radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 8.0F);
 
+  const std::uint64_t pill_cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)pill_cmd_rev;
+  const std::string quick_open_sc = runtime->Commands()->ShortcutLabel("ide.quickOpen");
   const bool has_projects = (ws.mode == WorkspaceMode::L2_Projects);
   const float desired_w = has_projects ? 320.0F : 380.0F;
   View pill = Row {
@@ -3696,11 +3740,13 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .With(Grow()),
-    Text(PrimaryShortcutHint("P"))
-        .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
-        .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
-              Background{pal.hover_bg},
-              CornerRadius(is_m3 ? 8.0F : 4.0F)),
+    !quick_open_sc.empty()
+        ? View(Text(quick_open_sc)
+                   .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
+                   .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)),
+                         Background{pal.hover_bg},
+                         CornerRadius(is_m3 ? 8.0F : 4.0F)))
+        : View{},
   }.With(
       Frame{.width = desired_w, .height = pill_h, .max_width = 440.0F},
       Padding(EdgeInsets{.top = 0.0F, .right = is_m3 ? 10.0F : 6.0F, .bottom = 0.0F, .left = is_m3 ? 12.0F : 10.0F}),
@@ -3711,7 +3757,7 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
              is_m3 ? 0.0F : 1.0F),
       CornerRadius(radius),
       PointerCursor(PointerCursorKind::Hand),
-      Tooltip("Quick Open File (" + PrimaryShortcutHint("P") + ")")
+      Tooltip(WithShortcutSuffix("Quick Open File", quick_open_sc))
   );
   if (wb_style.control_chrome == IdeControlChrome::ElevatedSoft) {
     pill = std::move(pill).With(Shadow{
@@ -3958,13 +4004,19 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
   const std::string run_unavail_tip =
       ui::UseIdeString(s::msg_local_run_unavailable, "Local run is unavailable on this platform");
 
+  const std::uint64_t run_cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)run_cmd_rev;
+  const std::string build_sc = runtime->Commands()->ShortcutLabel("ide.project.build");
+  const std::string stop_sc = runtime->Commands()->ShortcutLabel("ide.project.stop");
+  const std::string run_sc = runtime->Commands()->ShortcutLabel("ide.project.run");
+  const std::string debug_sc = runtime->Commands()->ShortcutLabel("ide.debug.start");
+
   return Row {
     std::move(selector_pill),
     build_icon
         ? View(IconButton(*build_icon, build_label)
                    .With(Enabled(can_spawn && !is_busy),
-                         Tooltip(can_spawn ? (build_tip + " (" + PrimaryShortcutHint("⇧B") + ")")
-                                           : build_unavail_tip))
+                         Tooltip(can_spawn ? WithShortcutSuffix(build_tip, build_sc) : build_unavail_tip))
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.build"); })
                    .Key("titlebar-project-build"))
         : View{},
@@ -3972,7 +4024,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
         ? (stop_icon
                ? View(IconButton(*stop_icon, stop_label)
                           .With(Foreground(pal.git_deleted),
-                                Tooltip(stop_tip + " (" + PrimaryShortcutHint(".") + ")"))
+                                Tooltip(WithShortcutSuffix(stop_tip, stop_sc)))
                           .OnClick([runtime] { runtime->Projects()->StopActive(); })
                           .Key("titlebar-project-stop"))
                : View{})
@@ -3980,8 +4032,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                ? View(IconButton(*play_icon, run_label)
                           .With(Enabled(can_spawn && !dbg_active),
                                 Foreground((can_spawn && !dbg_active) ? pal.git_added : pal.muted_text),
-                                Tooltip(can_spawn ? (run_tip + " (" + PrimaryShortcutHint("R") + ")")
-                                                  : run_unavail_tip))
+                                Tooltip(can_spawn ? WithShortcutSuffix(run_tip, run_sc) : run_unavail_tip))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
                           .Key("titlebar-project-run"))
                : View{}),
@@ -3995,7 +4046,8 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                                      ? debug_stop_label
                                      : (!can_spawn
                                             ? run_unavail_tip
-                                            : (active_supports_debug ? (debug_tip + " (F5)") : debug_unsupported_tip))))
+                                            : (active_supports_debug ? WithShortcutSuffix(debug_tip, debug_sc)
+                                                                     : debug_unsupported_tip))))
                    .OnClick([runtime, dbg_active] {
                      if (dbg_active) {
                        runtime->Workbench()->ShowPanel("ide.debug", false);
@@ -4492,36 +4544,62 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
-View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
+View WindowShortcutSlot(KeyChord chord, std::shared_ptr<IdeRuntime> runtime) {
   const auto window = UseWindow();
-  const auto primary = CommandRegistry::PrimaryModifier();
-  const auto primary_alt = CommandRegistry::PrimaryModifier(false, true);
-  // Bind non-menu editor-group navigation shortcuts at window scope so they work even when
-  // no text input or code editor currently holds logical keyboard focus.
-  window.OnShortcut(Key::Digit1, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup1"); },
-      runtime);
-  window.OnShortcut(Key::Digit2, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup2"); },
-      runtime);
-  window.OnShortcut(Key::Digit3, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.focusGroup3"); },
-      runtime);
-  window.OnShortcut(Key::ArrowRight, primary_alt,
-      [runtime] { return runtime->Commands()->Execute("ide.editor.focusNextGroup"); }, runtime);
-  window.OnShortcut(Key::ArrowLeft, primary_alt,
-      [runtime] { return runtime->Commands()->Execute("ide.editor.focusPreviousGroup"); }, runtime);
-  window.OnShortcut(Key::PageDown, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.nextTab"); },
-      runtime);
-  window.OnShortcut(Key::PageUp, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.previousTab"); },
-      runtime);
-  window.OnShortcut(Key::F5, KeyModifiers{.alt = true},
-      [runtime] { return runtime->Commands()->Execute("ide.git.nextChange"); }, runtime);
-  window.OnShortcut(Key::F5, KeyModifiers{.shift = true, .alt = true},
-      [runtime] { return runtime->Commands()->Execute("ide.git.prevChange"); }, runtime);
+  window.OnShortcut(chord.key, chord.modifiers, [runtime, chord] {
+    return runtime->Commands()->DispatchShortcut(chord.key, chord.modifiers);
+  }, runtime);
+  return View{};
+}
 
+[[huxerui::composable]]
+View WindowShortcutHost(std::shared_ptr<IdeRuntime> runtime, bool desktop_menu_active) {
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  const std::uint64_t menu_rev = runtime->Menus()->ObservableRevision();
+  (void)cmd_rev;
+  (void)menu_rev;
+
+  std::vector<KeyChord> menu_chords;
+  if (desktop_menu_active) {
+    menu_chords = detail::CommandInternal::CollectMenuBarBoundChords(*runtime->Commands(), *runtime->Menus());
+  }
+
+  std::vector<KeyChord> active_non_menu_chords;
+  for (const auto& resolved : runtime->Commands()->AllResolvedShortcuts()) {
+    for (const auto& binding : resolved.bindings) {
+      if (!binding.IsSingleChord()) {
+        continue;
+      }
+      const KeyChord chord = binding.first;
+      if (std::find(menu_chords.begin(), menu_chords.end(), chord) != menu_chords.end()) {
+        continue;
+      }
+      if (std::find(active_non_menu_chords.begin(), active_non_menu_chords.end(), chord) ==
+          active_non_menu_chords.end()) {
+        active_non_menu_chords.push_back(chord);
+      }
+    }
+  }
+
+  std::vector<View> slots;
+  slots.reserve(active_non_menu_chords.size());
+  for (const auto& chord : active_non_menu_chords) {
+    const std::string key = "wk-" + CommandRegistry::SerializeBinding(KeyBinding::Chord(chord.key, chord.modifiers));
+    slots.push_back(WindowShortcutSlot(chord, runtime).Key(key));
+  }
+  return Stack(std::move(slots)).With(Frame{.width = 0.0F, .height = 0.0F});
+}
+
+[[huxerui::composable]]
+View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
+  const auto& caps = runtime->Capabilities();
   const ViewportClass vp = UseViewportClass();
+  const bool desktop_menu_active = (vp == ViewportClass::Expanded) && !caps.is_mobile && !caps.is_web;
   View shell = vp == ViewportClass::Expanded
                    ? ExpandedShell(runtime)
                    : (vp == ViewportClass::Medium ? MediumShell(runtime) : CompactShell(runtime));
   return Stack {
+    WindowShortcutHost(runtime, desktop_menu_active),
     std::move(shell),
     QuickOpenOverlay(runtime),
     CommandPaletteOverlay(runtime),
@@ -4530,13 +4608,10 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
     OpenRecentOverlay(runtime),
   }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
       .On<ViewEvents::KeyIntercept>([runtime](const KeyEvent& ev) {
-        if (ev.type != KeyEventType::Down || ev.repeat) {
-          return false;
-        }
-        if (runtime->Commands()->DispatchShortcut(ev.key, ev.modifiers)) {
+        if (runtime->Commands()->HandleKeyEvent(ev)) {
           return true;
         }
-        if (ev.key == Key::Escape) {
+        if (ev.type == KeyEventType::Down && !ev.repeat && ev.key == Key::Escape) {
           if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*runtime);
               hooks && hooks->dismiss_overlays && hooks->dismiss_overlays()) {
             return true;

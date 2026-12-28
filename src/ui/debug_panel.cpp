@@ -298,6 +298,13 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
     }
   }
 
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)cmd_rev;
+  auto with_shortcut = [&](const std::string& label, std::string_view cmd_id) {
+    const std::string sc = runtime->Commands()->ShortcutLabel(cmd_id);
+    return sc.empty() ? label : (label + " (" + sc + ")");
+  };
+
   namespace s = ::huxerui_ide::strings;
   const std::string clear_console_label = UseIdeString(s::debug_clear_console, "Clear Console");
   const std::string clear_console_tip = UseIdeString(s::debug_clear_console_tooltip, "Clear Debug Console");
@@ -308,17 +315,17 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
   const std::string continue_label = UseIdeString(s::debug_continue, "Continue");
   const std::string start_debug_label = UseIdeString(s::debug_start, "Start Debugging");
   const std::string pause_label = UseIdeString(s::debug_pause, "Pause");
-  const std::string pause_tip = UseIdeString(s::debug_pause_tooltip, "Pause (F6)");
+  const std::string pause_tip = with_shortcut(pause_label, "ide.debug.pause");
   const std::string step_over_label = UseIdeString(s::cmd_debug_step_over, "Step Over");
-  const std::string step_over_tip = UseIdeString(s::debug_step_over_tooltip, "Step Over (F10)");
+  const std::string step_over_tip = with_shortcut(step_over_label, "ide.debug.stepOver");
   const std::string step_into_label = UseIdeString(s::cmd_debug_step_into, "Step Into");
-  const std::string step_into_tip = UseIdeString(s::debug_step_into_tooltip, "Step Into (F11)");
+  const std::string step_into_tip = with_shortcut(step_into_label, "ide.debug.stepInto");
   const std::string step_out_label = UseIdeString(s::cmd_debug_step_out, "Step Out");
-  const std::string step_out_tip = UseIdeString(s::debug_step_out_tooltip, "Step Out (Shift+F11)");
+  const std::string step_out_tip = with_shortcut(step_out_label, "ide.debug.stepOut");
   const std::string restart_label = UseIdeString(s::debug_restart, "Restart");
-  const std::string restart_tip = UseIdeString(s::cmd_debug_restart, "Restart Debugging");
+  const std::string restart_tip = with_shortcut(UseIdeString(s::cmd_debug_restart, "Restart Debugging"), "ide.debug.restart");
   const std::string stop_label = UseIdeString(s::common_stop, "Stop");
-  const std::string stop_tip = UseIdeString(s::debug_stop_tooltip, "Stop Debugging (Shift+F5)");
+  const std::string stop_tip = with_shortcut(UseIdeString(s::cmd_debug_stop, "Stop Debugging"), "ide.debug.stop");
 
   View tabs_control;
   if (!narrow_layout) {
@@ -437,7 +444,7 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
                ? View(IconButton(*play_icon, paused ? continue_label : start_debug_label)
                           .With(Enabled(paused || (idle && can_start)),
                                 Foreground((paused || (idle && can_start)) ? pal.git_added : pal.muted_text),
-                                Tooltip((paused ? continue_label : start_debug_label) + " (F5)"))
+                                Tooltip(with_shortcut(paused ? continue_label : start_debug_label, "ide.debug.start")))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.start"); })
                           .Key("debug-panel-continue"))
                : View{})

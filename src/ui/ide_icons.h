@@ -165,6 +165,7 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "circle_check") return ic::ToVectorAsset(ic::circle_check, opts);
   if (icon_id == "warning") return ic::ToVectorAsset(ic::triangle_exclamation_point, opts);
   if (icon_id == "info") return ic::ToVectorAsset(ic::info, opts);
+  if (icon_id == "keyboard") return ic::ToVectorAsset(ic::keyboard, opts);
   return std::nullopt;
 #else
   (void)icon_id;

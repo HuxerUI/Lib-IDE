@@ -92,6 +92,9 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
 View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc,
     bool show_plugin_badge = true);
 
+/// Interactive keyboard shortcut table and live key recorder embedded inside Settings -> Keymap.
+View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string filter_query, bool modified_only);
+
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
 /// Builds a theme-harmonized MarkdownStyle layered on MarkdownStyle::FromTheme / CompactFromTheme.
 markdown::MarkdownStyle BuildIdeMarkdownStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal,

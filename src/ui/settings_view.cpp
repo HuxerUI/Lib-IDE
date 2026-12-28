@@ -22,6 +22,7 @@ namespace {
 
 std::string CategoryIconId(std::string_view cat) noexcept {
   if (cat == "Appearance") return "sun";
+  if (cat == "Keymap") return "keyboard";
   if (cat == "Editor") return "code";
   if (cat == "Diff Viewer") return "diff";
   if (cat == "Source Control") return "git_branch";
@@ -454,6 +455,9 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     return h.find(q_lower) != std::string::npos;
   };
   for (auto& d : matched) {
+    if (cur_cat == "Keymap" && d.category != "Keymap") {
+      continue;
+    }
     if (q_text.empty()) {
       if (!cur_cat.empty()) {
         if (d.category != cur_cat) continue;
@@ -503,6 +507,10 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       setting_sections.push_back(Divider());
     }
     setting_sections.push_back(SettingDescriptorRowView(registry, desc, true).Key("set-" + desc.id));
+  }
+
+  if (cur_cat == "Keymap") {
+    setting_sections.push_back(KeymapSettingsSectionView(runtime, q_text, mod_filter));
   }
 
   if (setting_sections.empty()) {

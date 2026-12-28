@@ -167,12 +167,17 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
     if (!contrib.command_id.empty()) {
       const std::string cmd_id = contrib.command_id;
       MenuItem item(label, [runtime, cmd_id] { (void)runtime->Commands()->Execute(cmd_id); });
-      if (const auto desc = runtime->Commands()->Find(cmd_id); desc && desc->default_shortcut) {
-        const KeyChord chord = *desc->default_shortcut;
+      const auto resolved = runtime->Commands()->ResolveShortcut(cmd_id);
+      for (const auto& binding : resolved.bindings) {
+        if (!binding.IsSingleChord()) {
+          continue;
+        }
+        const KeyChord chord = binding.first;
         if (std::find(bound_chords.begin(), bound_chords.end(), chord) == bound_chords.end()) {
           bound_chords.push_back(chord);
           item = std::move(item).Shortcut(chord.key, chord.modifiers);
         }
+        break;
       }
       return item;
     }

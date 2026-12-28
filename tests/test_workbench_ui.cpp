@@ -164,25 +164,35 @@ int main() try {
     ui.Pump();
     EXPECT(ui.Find(testing::UiSelector::Text("Untitled-1")).Exists());
 
-    // 5. Verify keyboard shortcut dispatch (Cmd/Ctrl+Shift+P, Cmd/Ctrl+P, Cmd/Ctrl+B) and overlay mutual exclusion.
-    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
+    // 5. Verify keyboard shortcut dispatch under default JetBrains keymap (and overlay mutual exclusion).
+    auto press_first_chord = [&](std::string_view cmd_id) {
+      const auto resolved = captured_runtime->Commands()->ResolveShortcut(cmd_id);
+      for (const auto& b : resolved.bindings) {
+        if (b.IsSingleChord()) {
+          ui.PressKey(b.first.key, b.first.modifiers);
+          return;
+        }
+      }
+      EXPECT(false);
+    };
+    press_first_chord("ide.commandPalette");
     ui.Pump();
     EXPECT(captured_runtime->Workbench()->IsCommandPaletteVisible());
     EXPECT(ui.Find(testing::UiSelector::Key("command-palette-card")).Exists());
     EXPECT(!captured_runtime->Workbench()->IsQuickOpenVisible());
 
-    // Pressing Cmd/Ctrl+P while Command Palette is open switches seamlessly to Quick Open.
-    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier());
+    // Pressing Quick Open while Command Palette is open switches seamlessly to Quick Open.
+    press_first_chord("ide.quickOpen");
     ui.Pump();
     EXPECT(captured_runtime->Workbench()->IsQuickOpenVisible());
     EXPECT(ui.Find(testing::UiSelector::Key("quick-open-card")).Exists());
     EXPECT(!captured_runtime->Workbench()->IsCommandPaletteVisible());
 
-    // Pressing Cmd/Ctrl+Shift+P switches back to Command Palette, and pressing it again closes it.
-    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
+    // Pressing Command Palette switches back, and pressing it again closes it.
+    press_first_chord("ide.commandPalette");
     ui.Pump();
     EXPECT(captured_runtime->Workbench()->IsCommandPaletteVisible());
-    ui.PressKey(Key::P, CommandRegistry::PrimaryModifier(true));
+    press_first_chord("ide.commandPalette");
     ui.Pump();
     EXPECT(!captured_runtime->Workbench()->IsCommandPaletteVisible());
     EXPECT(ui.Find(testing::UiSelector::Text("Untitled-1")).Exists());
@@ -551,6 +561,10 @@ int main() try {
     EXPECT(docs->SetPinned(doc_b->uri, false));
     ui.PumpAndSettle();
 
+    // Switch to VS Code preset to exercise Primary+1/2/3 group focus and Primary+PageDown/PageUp tab cycling.
+    EXPECT(split_rt->Commands()->SetActiveKeymap("vscode"));
+    ui.PumpAndSettle();
+
     // Split Down via shortcut (Ctrl+Alt+\) -> nested horizontal + vertical split (3 groups).
     ui.PressKey(Key::Backslash, CommandRegistry::PrimaryModifier(false, true));
     ui.PumpAndSettle();
@@ -803,6 +817,144 @@ int main() try {
     }
     EXPECT(done && ok);
     std::filesystem::remove_all(nav_tmp, ec);
+  }
+
+  // Unified Keymap presets (JetBrains default, VS Code, Xcode, Sublime), Double Shift,
+  // two-chord sequences, conflict detection, user overrides, and live UI hot-swap.
+  {
+    const auto km_tmp = std::filesystem::temp_directory_path() / "huxerui_ide_keymap_test";
+    std::error_code ec;
+    std::filesystem::remove_all(km_tmp, ec);
+    std::filesystem::create_directories(km_tmp, ec);
+
+    auto runtime = std::make_shared<IdeRuntime>(IdeOptions{
+        .app_name = "KeymapTest",
+        .storage_directory_override = File((km_tmp / "store").string()),
+    });
+    runtime->Initialize();
+    auto cmds = runtime->Commands();
+
+    // Default preset is JetBrains; all 4 built-in presets exist and have zero internal conflicts.
+    EXPECT(cmds->ActiveKeymapId() == "jetbrains");
+    EXPECT(cmds->ActiveEditorKeymapStyle() == EditorKeymapStyle::JetBrains);
+    EXPECT(cmds->KeymapPresets().size() >= 4U);
+
+    for (const char* preset_id : {"jetbrains", "vscode", "xcode", "sublime"}) {
+      EXPECT(cmds->SetActiveKeymap(preset_id));
+      const auto resolved = cmds->AllResolvedShortcuts();
+      for (const auto& entry : resolved) {
+        if (!entry.conflicting_command_ids.empty()) {
+          std::cerr << "Preset '" << preset_id << "' conflict on " << entry.command_id << " with "
+                    << entry.conflicting_command_ids.front() << "\n";
+        }
+        EXPECT(entry.conflicting_command_ids.empty());
+      }
+    }
+
+    // Serialization / parsing round-trip across single chord, two-chord sequence, and Double Shift.
+    const auto b_single = KeyBinding::Chord(Key::O, CommandRegistry::PrimaryModifier(true));
+    const auto b_seq = KeyBinding::Sequence(KeyChord{Key::K, CommandRegistry::PrimaryModifier()},
+                                            KeyChord{Key::S, CommandRegistry::PrimaryModifier()});
+    const auto b_shift = KeyBinding::DoubleTap(Key::ShiftLeft);
+    EXPECT(b_single.IsSingleChord() && b_seq.IsTwoChord() && b_shift.IsDoubleTap());
+    EXPECT(CommandRegistry::ParseBinding(CommandRegistry::SerializeBinding(b_single)) == b_single);
+    EXPECT(CommandRegistry::ParseBinding(CommandRegistry::SerializeBinding(b_seq)) == b_seq);
+    EXPECT(CommandRegistry::ParseBinding(CommandRegistry::SerializeBinding(b_shift)) == b_shift);
+    EXPECT(!CommandRegistry::FormatBinding(b_shift).empty());
+    EXPECT(!CommandRegistry::FormatBinding(b_seq).empty());
+
+    // Priority resolution (User > Preset > CommandDefault), unbind, conflict detection, and reset.
+    EXPECT(cmds->SetActiveKeymap("jetbrains"));
+    EXPECT(cmds->ActiveEditorKeymapStyle() == EditorKeymapStyle::JetBrains);
+    const auto jb_def = cmds->ResolveShortcut("ide.language.gotoDefinition");
+    EXPECT(jb_def.source == KeyBindingSource::Preset);
+    EXPECT(!jb_def.bindings.empty() && jb_def.bindings.front().first.key == Key::B);
+
+    cmds->SetUserBindings("ide.language.gotoDefinition", {KeyBinding::Chord(Key::F4, KeyModifiers{})});
+    EXPECT(cmds->ResolveShortcut("ide.language.gotoDefinition").source == KeyBindingSource::User);
+    EXPECT(cmds->ResolveShortcut("ide.language.gotoDefinition").bindings.front().first.key == Key::F4);
+    // Explicit empty user binding unbinds cleanly without falling back to preset.
+    cmds->SetUserBindings("ide.language.gotoDefinition", {});
+    EXPECT(cmds->ResolveShortcut("ide.language.gotoDefinition").source == KeyBindingSource::User);
+    EXPECT(cmds->ResolveShortcut("ide.language.gotoDefinition").bindings.empty());
+    EXPECT(cmds->ShortcutLabel("ide.language.gotoDefinition").empty());
+    // Conflict detection flags duplicate user bindings.
+    cmds->SetUserBindings("ide.language.gotoDefinition", cmds->ResolveShortcut("ide.file.save").bindings);
+    EXPECT(!cmds->ResolveShortcut("ide.language.gotoDefinition").conflicting_command_ids.empty());
+    EXPECT(cmds->ResetUserBindings("ide.language.gotoDefinition"));
+    EXPECT(cmds->ResolveShortcut("ide.language.gotoDefinition").source == KeyBindingSource::Preset);
+
+    // Double Shift triggers Quick Open in JetBrains mode, while typing Shift+A does not falsely trigger.
+    EXPECT(!runtime->Workbench()->IsQuickOpenVisible());
+    KeyEvent shift_down{.type = KeyEventType::Down, .key = Key::ShiftLeft, .modifiers = {.shift = true}};
+    KeyEvent shift_up{.type = KeyEventType::Up, .key = Key::ShiftLeft, .modifiers = {}};
+    KeyEvent shift_a_down{.type = KeyEventType::Down, .key = Key::A, .modifiers = {.shift = true}};
+    KeyEvent shift_a_up{.type = KeyEventType::Up, .key = Key::A, .modifiers = {.shift = true}};
+    EXPECT(!cmds->HandleKeyEvent(shift_down));
+    EXPECT(!cmds->HandleKeyEvent(shift_a_down));
+    EXPECT(!cmds->HandleKeyEvent(shift_a_up));
+    EXPECT(!cmds->HandleKeyEvent(shift_up));
+    // One clean Shift tap after typing 'A' must NOT trigger Double Shift.
+    EXPECT(!cmds->HandleKeyEvent(shift_down));
+    EXPECT(!cmds->HandleKeyEvent(shift_up));
+    EXPECT(!runtime->Workbench()->IsQuickOpenVisible());
+    // A second clean Shift tap immediately after triggers Quick Open!
+    KeyEvent rshift_down{.type = KeyEventType::Down, .key = Key::ShiftRight, .modifiers = {.shift = true}};
+    KeyEvent rshift_up{.type = KeyEventType::Up, .key = Key::ShiftRight, .modifiers = {}};
+    EXPECT(!cmds->HandleKeyEvent(rshift_down));
+    EXPECT(cmds->HandleKeyEvent(rshift_up));
+    EXPECT(runtime->Workbench()->IsQuickOpenVisible());
+    runtime->Workbench()->SetQuickOpenVisible(false);
+
+    // Two-chord sequence in VS Code mode (`Primary+K Primary+S` opens Keyboard Shortcuts).
+    EXPECT(cmds->SetActiveKeymap("vscode"));
+    EXPECT(cmds->ActiveEditorKeymapStyle() == EditorKeymapStyle::VSCode);
+    const auto pri = CommandRegistry::PrimaryModifier();
+    KeyEvent k_down{.type = KeyEventType::Down, .key = Key::K, .modifiers = pri};
+    KeyEvent s_down{.type = KeyEventType::Down, .key = Key::S, .modifiers = pri};
+    KeyEvent esc_down{.type = KeyEventType::Down, .key = Key::Escape, .modifiers = {}};
+    EXPECT(cmds->HandleKeyEvent(k_down));
+    EXPECT(cmds->PendingChord().has_value());
+    EXPECT(cmds->HandleKeyEvent(esc_down));
+    EXPECT(!cmds->PendingChord().has_value());
+    EXPECT(cmds->HandleKeyEvent(k_down));
+    EXPECT(cmds->PendingChord().has_value());
+    EXPECT(cmds->HandleKeyEvent(s_down));
+    EXPECT(!cmds->PendingChord().has_value());
+    EXPECT(runtime->Documents()->ActiveUri() == "settings://preferences");
+
+    // Live UI hot-swap across all 4 presets with DesktopMenuBar + WindowShortcutHost mounted,
+    // verifying zero shortcut-collision exceptions and Keymap Settings UI rendering.
+    const Application km_app{
+        []() -> View { return IdeWorkbench(); },
+        AppOptions{
+            .application_hooks = {[runtime](ApplicationContext& ctx) {
+              ctx.Provide(runtime);
+              runtime->BindApplicationTaskScope(UseApplicationTaskScope());
+            }},
+        },
+    };
+    testing::UiTestOptions km_opts{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+    km_opts.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+    testing::UiTest km_ui(km_app, std::move(km_opts));
+    km_ui.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+    km_ui.Pump();
+    km_ui.Pump();
+    runtime->OpenSettingsTab("Keymap");
+    km_ui.Pump();
+    km_ui.Pump();
+    EXPECT(km_ui.Find(testing::UiSelector::Key("keymap-settings-section")).Exists());
+
+    for (const char* preset_id : {"jetbrains", "vscode", "xcode", "sublime", "jetbrains"}) {
+      EXPECT(cmds->SetActiveKeymap(preset_id));
+      km_ui.Pump();
+      km_ui.Pump();
+    }
+    EXPECT(cmds->ActiveKeymapId() == "jetbrains");
+
+    std::filesystem::remove_all(km_tmp, ec);
   }
 
   if (g_failures > 0) {

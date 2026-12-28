@@ -35,7 +35,7 @@ namespace {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 namespace ce = huxerui::codeeditor;
 
-std::string ShortcutText(std::string_view mac_text, std::string_view other_text) {
+std::string ClipboardShortcutText(std::string_view mac_text, std::string_view other_text) {
 #if defined(__APPLE__)
   return std::string(mac_text);
 #else
@@ -2752,7 +2752,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto wb_style = UseIdeWorkbenchStyle();
   const auto pal = ResolveIdePalette(wb_style, theme);
   const std::uint64_t settings_rev = reg->ObservableRevision();
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
   (void)settings_rev;
+  (void)cmd_rev;
+  const EditorKeymapStyle active_editor_keymap = runtime->Commands()->ActiveEditorKeymapStyle();
   const bool word_wrap = reg->GetBool("editor.wordWrap", false);
   const std::uint32_t tab_size =
       static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
@@ -3530,7 +3533,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   options.settings.gutter_sticky = sticky_gutter;
   options.settings.max_gutter_icons = doc->is_synthetic ? 0U : 1U;
   options.settings.current_line_render_mode = ce::CurrentLineRenderMode::BACKGROUND;
-  options.key_map = detail::RuntimeInternal::SharedKeyMap();
+  options.key_map = detail::RuntimeInternal::SharedKeyMap(active_editor_keymap);
   options.language_configuration = cached->language_config;
   if (cached->syntax_provider) {
     options.decoration_providers.push_back(cached->syntax_provider);
@@ -3600,25 +3603,28 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                                   },
                               });
                             }
+                            const auto sc = [&](std::string_view cmd_id) {
+                              return runtime->Commands()->ShortcutLabel(cmd_id);
+                            };
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
                                     {.id = "ide.lang.def",
                                      .label = GetIdeString(runtime.get(), s::cmd_lang_definition, "Go to Definition"),
-                                     .secondary_label = "F12"},
+                                     .secondary_label = sc("ide.language.gotoDefinition")},
                                     {.id = "ide.lang.refs",
                                      .label = GetIdeString(runtime.get(), s::cmd_lang_references, "Find All References"),
-                                     .secondary_label = "⇧F12"},
+                                     .secondary_label = sc("ide.language.findReferences")},
                                     {.id = "ide.lang.rename",
                                      .label = GetIdeString(runtime.get(), s::cmd_lang_rename, "Rename Symbol"),
-                                     .secondary_label = "F2",
+                                     .secondary_label = sc("ide.language.rename"),
                                      .enabled = !is_read_only},
                                     {.id = "ide.lang.fix",
                                      .label = GetIdeString(runtime.get(), s::editor_quick_fix_ellipsis, "Quick Fix..."),
-                                     .secondary_label = ShortcutText("⌥↵", "Alt+Enter"),
+                                     .secondary_label = sc("ide.language.codeActions"),
                                      .enabled = !is_read_only},
                                     {.id = "ide.lang.format",
                                      .label = GetIdeString(runtime.get(), s::cmd_lang_format, "Format Document"),
-                                     .secondary_label = ShortcutText("⇧⌥F", "Shift+Alt+F"),
+                                     .secondary_label = sc("ide.language.formatDocument"),
                                      .enabled = !is_read_only},
                                 },
                             });
@@ -3626,7 +3632,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                               std::vector<ce::ContextMenuItem> dbg_items;
                               dbg_items.push_back({.id = "ide.debug.toggle_bp",
                                                    .label = GetIdeString(runtime.get(), s::cmd_debug_toggle_bp, "Toggle Breakpoint"),
-                                                   .secondary_label = "F9"});
+                                                   .secondary_label = sc("ide.debug.toggleBreakpoint")});
                               if (req.has_selection) {
                                 dbg_items.push_back({.id = "ide.debug.add_watch",
                                                      .label = GetIdeString(runtime.get(), s::debug_add_watch, "Add to Watch")});
@@ -3638,30 +3644,32 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                               if (!state->git_diff_result.IsEmpty()) {
                                 git_items.push_back({.id = "ide.git.next_change",
                                                      .label = GetIdeString(runtime.get(), s::cmd_git_next_change, "Go to Next Git Change"),
-                                                     .secondary_label = ShortcutText("⌥F5", "Alt+F5")});
+                                                     .secondary_label = sc("ide.git.nextChange")});
                                 if (!is_read_only &&
                                     state->git_diff_result.FindHunkAtModifiedLine(req.cursor_position.line).has_value()) {
                                   git_items.push_back({.id = "ide.git.revert_hunk",
-                                                       .label = GetIdeString(runtime.get(), s::cmd_git_revert_hunk, "Revert Git Change at Cursor")});
+                                                       .label = GetIdeString(runtime.get(), s::cmd_git_revert_hunk, "Revert Git Change at Cursor"),
+                                                       .secondary_label = sc("ide.git.revertHunk")});
                                 }
                               }
                               git_items.push_back({.id = "ide.git.toggle_inline_diff",
-                                                   .label = GetIdeString(runtime.get(), s::cmd_git_toggle_inline_diff, "Toggle Inline Git Diff")});
+                                                   .label = GetIdeString(runtime.get(), s::cmd_git_toggle_inline_diff, "Toggle Inline Git Diff"),
+                                                   .secondary_label = sc("ide.git.toggleInlineDiff")});
                               sections.push_back(ce::ContextMenuSection{.items = std::move(git_items)});
                             }
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
                                     {.id = "cut",
                                      .label = GetIdeString(runtime.get(), s::editor_ctx_cut, "Cut"),
-                                     .secondary_label = ShortcutText("⌘X", "Ctrl+X"),
+                                     .secondary_label = ClipboardShortcutText("⌘X", "Ctrl+X"),
                                      .enabled = req.has_selection && !is_read_only},
                                     {.id = "copy",
                                      .label = GetIdeString(runtime.get(), s::editor_ctx_copy, "Copy"),
-                                     .secondary_label = ShortcutText("⌘C", "Ctrl+C"),
+                                     .secondary_label = ClipboardShortcutText("⌘C", "Ctrl+C"),
                                      .enabled = req.has_selection},
                                     {.id = "paste",
                                      .label = GetIdeString(runtime.get(), s::editor_ctx_paste, "Paste"),
-                                     .secondary_label = ShortcutText("⌘V", "Ctrl+V"),
+                                     .secondary_label = ClipboardShortcutText("⌘V", "Ctrl+V"),
                                      .enabled = !is_read_only},
                                 },
                             });
@@ -3672,7 +3680,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                                     {.id = "ide.reveal", .label = GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer"), .enabled = has_ws},
                                     {.id = "ide.cmd_palette",
                                      .label = GetIdeString(runtime.get(), s::cmd_command_palette, "Command Palette..."),
-                                     .secondary_label = ShortcutText("⇧⌘P", "Ctrl+Shift+P")},
+                                     .secondary_label = sc("ide.commandPalette")},
                                 },
                             });
                             return sections;

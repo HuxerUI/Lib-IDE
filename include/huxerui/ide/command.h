@@ -27,6 +27,10 @@
 
 namespace huxerui::ide {
 
+namespace detail {
+struct CommandInternal;
+} // namespace detail
+
 /// @brief Single keyboard shortcut chord combining a layout-independent key code and modifiers.
 struct KeyChord {
   /// Layout-independent HuxerUI `Key` code.
@@ -35,6 +39,112 @@ struct KeyChord {
   KeyModifiers modifiers{};
 
   bool operator==(const KeyChord&) const = default;
+};
+
+/// @brief Portable keybinding trigger supporting single chords, two-chord sequences, and modifier double-taps.
+struct KeyBinding {
+  /// Primary chord (for modifier double-tap, `first.key` holds the normalized left modifier key such as `Key::ShiftLeft`).
+  KeyChord first{};
+  /// Optional second chord for two-step sequences (for example `Cmd+K Cmd+S`).
+  std::optional<KeyChord> second;
+  /// `true` when triggered by two rapid clean presses of the modifier key in `first.key` (for example Double Shift).
+  bool double_tap = false;
+
+  /// @brief Reports whether no key trigger is configured.
+  bool IsEmpty() const noexcept { return first.key == Key::Unknown; }
+  /// @brief Reports whether this trigger is a single key chord (eligible for native menu bar accelerators).
+  bool IsSingleChord() const noexcept { return !double_tap && !IsEmpty() && !IsTwoChord(); }
+  /// @brief Reports whether this trigger is a two-chord sequence.
+  bool IsTwoChord() const noexcept { return !double_tap && second.has_value() && second->key != Key::Unknown; }
+  /// @brief Reports whether this trigger is a clean modifier double-tap (for example Double Shift).
+  bool IsDoubleTap() const noexcept { return double_tap && !IsEmpty(); }
+
+  /// @brief Constructs a single-chord keybinding.
+  static KeyBinding Chord(Key key, KeyModifiers modifiers = {}) noexcept {
+    return KeyBinding{.first = KeyChord{key, modifiers}};
+  }
+  /// @brief Constructs a two-chord sequential keybinding.
+  static KeyBinding Sequence(KeyChord first_chord, KeyChord second_chord) noexcept {
+    return KeyBinding{.first = first_chord, .second = second_chord};
+  }
+  /// @brief Constructs a modifier double-tap keybinding (normalizes right-side modifiers to left-side identity).
+  static KeyBinding DoubleTap(Key modifier_key) noexcept {
+    if (modifier_key == Key::ShiftRight) modifier_key = Key::ShiftLeft;
+    else if (modifier_key == Key::ControlRight) modifier_key = Key::ControlLeft;
+    else if (modifier_key == Key::AltRight) modifier_key = Key::AltLeft;
+    else if (modifier_key == Key::MetaRight) modifier_key = Key::MetaLeft;
+    return KeyBinding{.first = KeyChord{modifier_key, {}}, .double_tap = true};
+  }
+
+  bool operator==(const KeyBinding&) const = default;
+};
+
+/// @brief CodeEditor line/buffer editing shortcut style synchronized with the active workbench Keymap preset.
+enum class EditorKeymapStyle : std::uint8_t {
+  /// JetBrains IDE line-editing shortcuts (for example `Cmd+Backspace` / `Ctrl+Y` delete line, `Cmd/Ctrl+D` duplicate).
+  JetBrains = 0,
+  /// Visual Studio Code line-editing shortcuts (for example `Cmd/Ctrl+Shift+K` delete line, `Alt+Up/Down` move line).
+  VSCode = 1,
+  /// Xcode line-editing shortcuts.
+  Xcode = 2,
+  /// Sublime Text line-editing shortcuts.
+  Sublime = 3,
+};
+
+/// @brief Provenance of a command's currently active keybinding list.
+enum class KeyBindingSource : std::uint8_t {
+  /// Command has no active keybinding.
+  None = 0,
+  /// Inherited from `CommandDescriptor::default_shortcut`.
+  CommandDefault = 1,
+  /// Provided by the currently active `KeymapPreset`.
+  Preset = 2,
+  /// Explicitly customized (or unbound) by the user.
+  User = 3,
+};
+
+/// @brief Named, extensible keymap preset overriding command bindings and CodeEditor line-editing shortcuts.
+///
+/// Built-in presets (`"jetbrains"`, `"vscode"`, `"xcode"`, `"sublime"`) are registered automatically.
+/// Host applications and plugins may register additional presets via `CommandRegistry::RegisterKeymapPreset()`.
+///
+/// @code{.cpp}
+/// huxerui::ide::KeymapPreset custom;
+/// custom.id = "myide.custom";
+/// custom.display_name = "MyIDE Custom";
+/// custom.editor_style = huxerui::ide::EditorKeymapStyle::JetBrains;
+/// custom.bindings["ide.quickOpen"] = {huxerui::ide::KeyBinding::DoubleTap(huxerui::Key::ShiftLeft)};
+/// runtime->Commands()->RegisterKeymapPreset(std::move(custom));
+/// @endcode
+struct KeymapPreset {
+  /// Stable unique preset identifier (for example `"jetbrains"`, `"vscode"`, `"xcode"`, `"sublime"`).
+  std::string id;
+  /// User-facing preset name shown in Settings.
+  std::string display_name;
+  /// Concise description explaining the preset's conventions.
+  std::string description;
+  /// CodeEditor line-editing shortcut style activated alongside this preset.
+  EditorKeymapStyle editor_style = EditorKeymapStyle::JetBrains;
+  /// Per-command binding overrides; an empty vector explicitly unbinds that command in this preset.
+  std::map<std::string, std::vector<KeyBinding>, std::less<>> bindings;
+
+  bool operator==(const KeymapPreset&) const = default;
+};
+
+/// @brief Effective keybinding resolution, display label, source, and conflict diagnostics for one command.
+struct ResolvedCommandShortcut {
+  /// Target command identifier.
+  std::string command_id;
+  /// Ordered active bindings (first entry is primary; empty means unbound).
+  std::vector<KeyBinding> bindings;
+  /// Platform-formatted label for the primary binding (empty when unbound).
+  std::string primary_label;
+  /// Origin of the active binding list.
+  KeyBindingSource source = KeyBindingSource::None;
+  /// Other command IDs sharing an identical active binding under non-disjoint `when` clauses.
+  std::vector<std::string> conflicting_command_ids;
+
+  bool operator==(const ResolvedCommandShortcut&) const = default;
 };
 
 /// @brief Typed context value stored in `CommandContext` for `CommandDescriptor::when` evaluation.
@@ -52,7 +162,7 @@ struct CommandDescriptor {
   std::string when;
   /// Optional default keyboard shortcut chord registered on host windows.
   std::optional<KeyChord> default_shortcut;
-  /// Optional human-readable shortcut hint label (auto-formatted from `default_shortcut` if empty).
+  /// Optional human-readable shortcut hint label (auto-formatted from the resolved active shortcut).
   std::string shortcut_label;
 
   bool operator==(const CommandDescriptor&) const = default;
@@ -110,7 +220,7 @@ private:
 /// Receives an optional command argument string (empty when triggered from shortcuts or palettes).
 using CommandHandler = std::function<void(std::string_view argument)>;
 
-/// @brief Thread-safe central registry of workbench commands, keyboard shortcuts, and context variables.
+/// @brief Thread-safe central registry of workbench commands, keymap presets, shortcuts, and context variables.
 ///
 /// Handlers execute outside internal registry locks so commands may safely register, query,
 /// or invoke other commands without deadlocking.
@@ -121,6 +231,8 @@ public:
   CommandRegistry(const CommandRegistry&) = delete;
   CommandRegistry& operator=(const CommandRegistry&) = delete;
   ~CommandRegistry();
+
+  // Command Registration & Execution
 
   /// @brief Registers or replaces a command descriptor and its execution handler.
   /// @param descriptor Command metadata including unique `id`, `title`, optional `when`, and shortcut.
@@ -152,11 +264,7 @@ public:
   /// @return `true` if the command existed, passed its `when` guard (or `ignore_when` was `true`), and ran.
   bool Execute(std::string_view command_id, std::string_view argument = {}, bool ignore_when = false) const;
 
-  /// @brief Dispatches an incoming keyboard chord to the first matching available command.
-  /// @param key Layout-independent key code.
-  /// @param modifiers Active modifier flags.
-  /// @return `true` if a matching command satisfied its `when` guard and executed.
-  bool DispatchShortcut(Key key, KeyModifiers modifiers) const;
+  // Context (`when` Evaluation)
 
   /// @brief Sets or updates a workbench context key evaluated by command `when` clauses.
   /// @param key Context variable name.
@@ -167,15 +275,97 @@ public:
   /// @return Copy of the active `CommandContext`.
   CommandContext ContextSnapshot() const;
 
-  /// @brief Returns a reactive revision counter incremented whenever commands or context keys change.
-  /// @return Observable revision state for declarative UI (menus, command palette).
-  State<std::uint64_t> ObservableRevision() const;
+  // Keymap Presets & User Overrides
 
-  /// @brief Binds all currently registered shortcut chords to a HuxerUI window via `WindowHandle::OnShortcut()`.
+  /// @brief Registers or replaces an extensible named `KeymapPreset` (built-in, host, or plugin).
+  /// @param preset Preset descriptor and command binding table.
+  void RegisterKeymapPreset(KeymapPreset preset);
+
+  /// @brief Removes a registered keymap preset by identifier.
+  /// @param preset_id Unique preset identifier.
+  /// @return `true` if a matching preset existed and was removed.
+  bool UnregisterKeymapPreset(std::string_view preset_id);
+
+  /// @brief Returns all registered keymap presets in registration order.
+  std::vector<KeymapPreset> KeymapPresets() const;
+
+  /// @brief Returns the identifier of the currently active keymap preset (empty if none active).
+  std::string ActiveKeymapId() const;
+
+  /// @brief Switches the active keymap preset by identifier and increments `ObservableRevision()`.
+  /// @param preset_id Identifier of a registered preset.
+  /// @return `true` if `preset_id` exists and became active.
+  bool SetActiveKeymap(std::string_view preset_id);
+
+  /// @brief Returns the `EditorKeymapStyle` associated with the currently active keymap preset.
+  EditorKeymapStyle ActiveEditorKeymapStyle() const;
+
+  /// @brief Sets or clears a user custom binding override for `command_id` (empty vector explicitly unbinds).
+  /// @param command_id Target command identifier.
+  /// @param bindings Replacement binding list (empty to unbind).
+  void SetUserBindings(std::string command_id, std::vector<KeyBinding> bindings);
+
+  /// @brief Removes the user custom override for `command_id`, restoring the active preset or command default.
+  /// @param command_id Target command identifier.
+  /// @return `true` if a user override existed and was removed.
+  bool ResetUserBindings(std::string_view command_id);
+
+  /// @brief Clears all user custom keybinding overrides across all commands.
+  void ResetAllUserBindings();
+
+  /// @brief Returns a snapshot map of all user custom keybinding overrides.
+  std::map<std::string, std::vector<KeyBinding>, std::less<>> UserBindings() const;
+
+  /// @brief Resolves the active binding list, formatted label, provenance, and conflicts for `command_id`.
+  /// @param command_id Target command identifier.
+  ResolvedCommandShortcut ResolveShortcut(std::string_view command_id) const;
+
+  /// @brief Returns the formatted primary shortcut label for `command_id` under the active keymap (empty if unbound).
+  /// @param command_id Target command identifier.
+  std::string ShortcutLabel(std::string_view command_id) const;
+
+  /// @brief Returns resolved shortcut metadata and conflict diagnostics for all registered commands.
+  std::vector<ResolvedCommandShortcut> AllResolvedShortcuts() const;
+
+  // Shortcut Dispatch & Window Binding
+
+  /// @brief Dispatches an incoming single keyboard chord to the first matching available command.
+  /// @param key Layout-independent key code.
+  /// @param modifiers Active modifier flags.
+  /// @return `true` if a matching command satisfied its `when` guard and executed.
+  bool DispatchShortcut(Key key, KeyModifiers modifiers) const;
+
+  /// @brief Processes a full keyboard event (`Down` and `Up`) through the active keymap state machine.
+  ///
+  /// Handles single chords, two-chord sequences (with 1.5s timeout and `Escape` cancellation), and
+  /// clean modifier double-taps (such as Double Shift) without false triggers during typing.
+  ///
+  /// @param event Incoming HuxerUI `KeyEvent`.
+  /// @return `true` when the event matched a command or advanced/cancelled a pending chord sequence.
+  bool HandleKeyEvent(const KeyEvent& event);
+
+  /// @brief Cancels any in-progress two-chord prefix or double-tap state.
+  void ClearPendingShortcutState();
+
+  /// @brief Returns the active pending first chord when awaiting a second chord, or `std::nullopt`.
+  std::optional<KeyChord> PendingChord() const;
+
+  /// @brief Binds all currently resolved single-chord shortcuts to a HuxerUI window via `WindowHandle::OnShortcut()`.
   /// @note Must be invoked from an active composition (`[[huxerui::composable]]`) targeting `window`.
   ///       `IdeWorkbench()` dispatches `CommandRegistry` shortcuts automatically without requiring this call.
   /// @param window Target host window handle.
   void BindShortcutsToWindow(const WindowHandle& window) const;
+
+  // Fine-Grained Reactive Observables
+
+  /// @brief Returns a reactive revision counter incremented whenever commands, context keys, or keymaps change.
+  /// @return Observable revision state for declarative UI (menus, command palette, editor keymaps).
+  State<std::uint64_t> ObservableRevision() const;
+
+  /// @brief Observable formatted label of the pending first chord (empty when idle) for status bar display.
+  State<std::string> ObservablePendingChordLabel() const;
+
+  // Static Key & Formatting Utilities
 
   /// @brief Returns the platform primary shortcut modifier (`meta` on macOS, `control` on Windows/Linux/Web).
   /// @param shift Include the Shift modifier when `true`.
@@ -185,10 +375,26 @@ public:
 
   /// @brief Formats a `KeyChord` into a concise platform-idiomatic shortcut label.
   /// @param chord Shortcut chord to format.
-  /// @return Formatted label (for example `"Cmd+Shift+P"` on macOS or `"Ctrl+Shift+P"` elsewhere).
+  /// @return Formatted label (for example `"⇧⌘P"` on macOS or `"Ctrl+Shift+P"` elsewhere).
   static std::string FormatShortcut(const KeyChord& chord);
 
+  /// @brief Formats a `KeyBinding` (single chord, two-chord sequence, or modifier double-tap) for UI display.
+  /// @param binding Keybinding trigger to format.
+  /// @return Formatted platform-idiomatic label (empty when `binding.IsEmpty()`).
+  static std::string FormatBinding(const KeyBinding& binding);
+
+  /// @brief Serializes a `KeyBinding` into a stable, portable ASCII token string for persistence.
+  /// @param binding Keybinding trigger to serialize.
+  /// @return Serialized representation (for example `"Meta+Shift+O"`, `"Ctrl+K Ctrl+S"`, `"DoubleShift"`).
+  static std::string SerializeBinding(const KeyBinding& binding);
+
+  /// @brief Parses a portable ASCII keybinding string produced by `SerializeBinding()`.
+  /// @param text Serialized binding string.
+  /// @return Parsed `KeyBinding`, or `std::nullopt` if invalid or empty.
+  static std::optional<KeyBinding> ParseBinding(std::string_view text);
+
 private:
+  friend struct detail::CommandInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

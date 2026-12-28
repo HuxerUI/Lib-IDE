@@ -158,6 +158,7 @@ inline std::string UseIdeCommandTitle(std::string_view cmd_id, std::string_view 
   if (cmd_id == "ide.quickOpen") return UseIdeString(s::cmd_quick_open_file, fallback);
   if (cmd_id == "ide.commandPalette") return UseIdeString(s::cmd_show_command_palette, fallback);
   if (cmd_id == "ide.view.settings") return UseIdeString(s::cmd_open_settings, fallback);
+  if (cmd_id == "ide.view.keymaps") return UseIdeString(s::cmd_keymaps, fallback);
   if (cmd_id == "ide.view.zoomIn") return UseIdeString(s::cmd_zoom_in_font, fallback);
   if (cmd_id == "ide.view.zoomOut") return UseIdeString(s::cmd_zoom_out_font, fallback);
   if (cmd_id == "ide.view.zoomReset") return UseIdeString(s::cmd_zoom_reset_font, fallback);
@@ -226,6 +227,7 @@ inline std::string UseIdeMenuItemLabel(std::string_view item_id, std::string_vie
   if (command_id == "ide.file.close") return UseIdeString(s::cmd_close_tab, fallback);
   if (command_id == "ide.quickOpen") return UseIdeString(s::cmd_quick_open, fallback);
   if (command_id == "ide.view.settings") return UseIdeString(s::cmd_settings_ellipsis, fallback);
+  if (command_id == "ide.view.keymaps") return UseIdeString(s::cmd_keymaps_ellipsis, fallback);
   if (command_id == "ide.edit.find") return UseIdeString(s::cmd_find_in_file_ellipsis, fallback);
   if (command_id == "ide.edit.replace") return UseIdeString(s::cmd_replace_in_file_ellipsis, fallback);
   if (command_id == "ide.edit.gotoLine") return UseIdeString(s::cmd_goto_line_ellipsis, fallback);
@@ -250,6 +252,7 @@ inline std::string UseIdeMenuItemLabel(std::string_view item_id, std::string_vie
 inline std::string UseIdeSettingCategory(std::string_view cat) {
   namespace s = ::huxerui_ide::strings;
   if (cat == "Appearance") return UseIdeString(s::setting_cat_appearance, cat);
+  if (cat == "Keymap") return UseIdeString(s::setting_cat_keymap, cat);
   if (cat == "Editor") return UseIdeString(s::setting_cat_editor, cat);
   if (cat == "Diff Viewer") return UseIdeString(s::setting_cat_diff_viewer, cat);
   if (cat == "Source Control") return UseIdeString(s::setting_cat_source_control, cat);
@@ -282,6 +285,7 @@ inline std::string UseIdeSettingTitle(std::string_view id, std::string_view fall
   namespace s = ::huxerui_ide::strings;
   if (id == "appearance.language") return UseIdeString(s::setting_appearance_language_title, fallback);
   if (id == "appearance.theme") return UseIdeString(s::setting_appearance_theme_title, fallback);
+  if (id == "keymap.preset") return UseIdeString(s::setting_keymap_preset_title, fallback);
   if (id == "editor.syntaxTheme") return UseIdeString(s::setting_appearance_syntax_palette_title, fallback);
   if (id == "editor.fontSize") return UseIdeString(s::setting_editor_font_size_title, fallback);
   if (id == "editor.lineHeight") return UseIdeString(s::setting_editor_line_height_title, fallback);
@@ -315,6 +319,7 @@ inline std::string UseIdeSettingDescription(std::string_view id, std::string_vie
   namespace s = ::huxerui_ide::strings;
   if (id == "appearance.language") return UseIdeString(s::setting_appearance_language_desc, fallback);
   if (id == "appearance.theme") return UseIdeString(s::setting_appearance_theme_desc, fallback);
+  if (id == "keymap.preset") return UseIdeString(s::setting_keymap_preset_desc, fallback);
   if (id == "editor.syntaxTheme") return UseIdeString(s::setting_appearance_syntax_palette_desc, fallback);
   if (id == "editor.fontSize") return UseIdeString(s::setting_editor_font_size_desc, fallback);
   if (id == "editor.lineHeight") return UseIdeString(s::setting_editor_line_height_desc, fallback);

@@ -193,6 +193,8 @@ struct IdeRuntime::Impl final {
   std::vector<std::string> registered_project_task_commands;
   std::vector<std::string> registered_project_task_menu_items;
   std::atomic<bool> syncing_theme{false};
+  std::atomic<bool> syncing_keymap{false};
+  std::atomic<bool> restoring_keymap_overrides{false};
 
   mutable std::mutex runtime_mutex;
   detail::ReactiveCell<detail::SettingsCategoryRequest> settings_category_request{};
@@ -447,11 +449,6 @@ void RuntimeInternal::FinishLargeFileLoad(IdeRuntime& runtime, std::string_view 
     it->second->loaded_from_disk = true;
   }
 }
-
-std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> RuntimeInternal::SharedKeyMap() {
-  static const auto kVsCodeKeyMap = std::make_shared<const ce::EditorKeyMap>(ce::EditorKeyMap::VSCode());
-  return kVsCodeKeyMap;
-}
 #endif
 
 } // namespace detail
@@ -605,6 +602,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   impl_->commands->SetContext("hasProjects", false);
   impl_->commands->SetContext("hasActiveDocument", !impl_->documents->ActiveUri().empty());
 
+  // Register built-in JetBrains (default), VS Code, Xcode, and Sublime Text keymap presets.
+  detail::CommandInternal::RegisterBuiltinKeymapPresets(*impl_->commands);
+
   // Apply preferred default theme ID before host modules register their themes.
   if (!impl_->options.default_theme_id.empty()) {
     impl_->themes->SetPreferredThemeId(impl_->options.default_theme_id);
@@ -629,6 +629,28 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         },
         .order = 5,
     });
+    {
+      std::vector<SettingEnumOption> km_opts;
+      for (const auto& preset : impl_->commands->KeymapPresets()) {
+        km_opts.push_back(SettingEnumOption{
+            .value = preset.id,
+            .label = preset.display_name,
+            .description = preset.description,
+        });
+      }
+      s.Register(SettingDescriptor{
+          .id = "keymap.preset",
+          .category = "Keymap",
+          .subcategory = "General",
+          .title = "Keymap Preset",
+          .description = "Select the active keyboard shortcut scheme for workbench commands and editor line operations.",
+          .keywords = {"keymap", "shortcut", "hotkey", "jetbrains", "vscode", "xcode", "sublime", "快捷键"},
+          .kind = SettingKind::Enum,
+          .default_value = std::string("jetbrains"),
+          .enum_options = std::move(km_opts),
+          .order = 1,
+      });
+    }
     s.Register(SettingDescriptor{
         .id = "editor.syntaxTheme",
         .category = "Editor",
@@ -1068,6 +1090,12 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           if (const auto* b = std::get_if<bool>(&value)) {
             impl->debug->SetBuildBeforeLaunch(*b);
           }
+        } else if (id == "keymap.preset") {
+          if (const auto* preset_id = std::get_if<std::string>(&value)) {
+            if (!impl->syncing_keymap.load()) {
+              (void)impl->commands->SetActiveKeymap(*preset_id);
+            }
+          }
         }
       });
 
@@ -1489,8 +1517,74 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
         }
     );
 
-    scope.Launch([weak_impl, settings, debug, workspace, plugins, workbench, languages, state_store]() -> Task<void> {
+    auto commands = impl_->commands;
+    detail::CommandInternal::SetKeymapChangeCallback(
+        *commands,
+        [weak_impl, commands, settings, state_store, scope]() {
+          auto self = weak_impl.lock();
+          if (!self || self->restoring_keymap_overrides.load()) {
+            return;
+          }
+          const std::string active_km = commands->ActiveKeymapId();
+          if (!active_km.empty() && settings->GetString("keymap.preset") != active_km) {
+            self->syncing_keymap.store(true);
+            (void)settings->Set("keymap.preset", active_km);
+            self->syncing_keymap.store(false);
+          }
+          nlohmann::json obj = nlohmann::json::object();
+          for (const auto& [cmd_id, list] : commands->UserBindings()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& binding : list) {
+              const std::string serialized = CommandRegistry::SerializeBinding(binding);
+              if (!serialized.empty()) {
+                arr.push_back(serialized);
+              }
+            }
+            obj[cmd_id] = std::move(arr);
+          }
+          try {
+            scope.Launch([state_store, payload = obj.dump()]() -> Task<void> {
+              (void)co_await state_store->SetPreferenceAsync("keymap.user_overrides", payload);
+            });
+          } catch (const std::logic_error&) {
+          }
+        }
+    );
+
+    scope.Launch([weak_impl, settings, commands, debug, workspace, plugins, workbench, languages, state_store]() -> Task<void> {
       co_await settings->LoadFromStoreAsync();
+      if (const std::string saved_km = settings->GetString("keymap.preset", "jetbrains"); !saved_km.empty()) {
+        (void)commands->SetActiveKeymap(saved_km);
+      }
+      if (auto km_pref = co_await state_store->GetPreferenceAsync("keymap.user_overrides");
+          km_pref.Succeeded() && km_pref.Value().has_value() && !km_pref.Value()->empty()) {
+        const auto parsed = nlohmann::json::parse(*km_pref.Value(), nullptr, false);
+        if (parsed.is_object()) {
+          if (auto self = weak_impl.lock()) {
+            self->restoring_keymap_overrides.store(true);
+            struct Guard {
+              std::atomic<bool>& flag;
+              ~Guard() { flag.store(false); }
+            } guard{self->restoring_keymap_overrides};
+            std::map<std::string, std::vector<KeyBinding>, std::less<>> restored;
+            for (const auto& [cmd_id, val] : parsed.items()) {
+              if (!val.is_array()) {
+                continue;
+              }
+              std::vector<KeyBinding> list;
+              for (const auto& elem : val) {
+                if (elem.is_string()) {
+                  if (auto b = CommandRegistry::ParseBinding(elem.get_ref<const std::string&>())) {
+                    list.push_back(*b);
+                  }
+                }
+              }
+              restored[cmd_id] = std::move(list);
+            }
+            detail::CommandInternal::LoadUserBindings(*commands, std::move(restored));
+          }
+        }
+      }
       if (auto pref = co_await state_store->GetPreferenceAsync("language.primaryOverrides");
           pref.Succeeded() && pref.Value().has_value() && !pref.Value()->empty()) {
         const auto parsed = nlohmann::json::parse(*pref.Value(), nullptr, false);
@@ -2265,6 +2359,20 @@ void IdeRuntime::RegisterCoreCommands() {
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
+          .id = "ide.view.keymaps",
+          .title = "Keyboard Shortcuts",
+          .category = "View",
+          .default_shortcut = KeyChord{Key::Comma, CommandRegistry::PrimaryModifier(false, true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->OpenSettingsTab("Keymap");
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
           .id = "ide.view.zoomIn",
           .title = "Zoom In Editor Font",
           .category = "View",
@@ -2970,6 +3078,7 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("file", {.label = "Quick Open...", .command_id = "ide.quickOpen", .group = "3_prefs", .order = 10});
   impl_->menus->RegisterItem("file", {.label = "Open Recent...", .command_id = "ide.file.openRecent", .group = "3_prefs", .order = 15});
   impl_->menus->RegisterItem("file", {.label = "Settings...", .command_id = "ide.view.settings", .group = "3_prefs", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = "Keyboard Shortcuts...", .command_id = "ide.view.keymaps", .group = "3_prefs", .order = 25});
 
   impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = "Undo", .action = [weak_self] {
                                         if (auto self = weak_self.lock()) (void)self->UndoActiveEditor();

@@ -378,6 +378,18 @@ struct WorkbenchInternal final {
   static void SetNavigationSuppress(WorkbenchController& controller, bool suppress);
 };
 
+/// Friend bridge exposing internal keymap persistence, preset registration, and recorder suppression on CommandRegistry.
+struct CommandInternal final {
+  static void SetKeymapChangeCallback(CommandRegistry& registry, std::function<void()> callback);
+  static void LoadUserBindings(CommandRegistry& registry,
+      std::map<std::string, std::vector<KeyBinding>, std::less<>> overrides);
+  static void SetShortcutDispatchSuppressed(CommandRegistry& registry, bool suppressed);
+  static bool IsShortcutDispatchSuppressed(const CommandRegistry& registry);
+  static void RegisterBuiltinKeymapPresets(CommandRegistry& registry);
+  /// Collects the single-chord shortcuts currently claimed by DesktopMenuBar for the active command context.
+  static std::vector<KeyChord> CollectMenuBarBoundChords(const CommandRegistry& commands, const MenuRegistry& menus);
+};
+
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {
   static std::optional<DiffSessionRequest> FindDiffSession(const IdeRuntime& runtime, std::string_view uri);
@@ -403,7 +415,8 @@ struct RuntimeInternal final {
   static void UpdatePaneEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id,
       huxerui::codeeditor::Document reloaded_doc);
   static void FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri, huxerui::codeeditor::Document loaded_doc);
-  static std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> SharedKeyMap();
+  static std::shared_ptr<const huxerui::codeeditor::EditorKeyMap> SharedKeyMap(
+      EditorKeymapStyle style = EditorKeymapStyle::JetBrains);
 #endif
 };
 
