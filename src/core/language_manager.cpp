@@ -1949,6 +1949,68 @@ Task<std::vector<sdk::DocumentSymbolEntry>> LanguageManager::DocumentSymbolsAsyn
   }
 }
 
+Task<std::vector<sdk::WorkspaceSymbolEntry>> LanguageManager::WorkspaceSymbolsAsync(std::string query) {
+  std::vector<std::shared_ptr<sdk::LanguageProvider>> active_providers;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [pid, entry] : impl_->providers) {
+      (void)pid;
+      if (entry && entry->active && entry->provider) {
+        active_providers.push_back(entry->provider);
+      }
+    }
+  }
+
+  std::vector<sdk::WorkspaceSymbolEntry> results;
+  for (const auto& provider : active_providers) {
+    if (auto* lsp = dynamic_cast<LspLanguageAdapter*>(provider.get())) {
+      try {
+        auto batch = co_await detail::LanguageInternal::TryAdapterWorkspaceSymbolsAsync(*lsp, query);
+        results.insert(results.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
+      } catch (...) {
+      }
+    }
+  }
+
+  // Fallback: when no active LSP returned workspace symbols, search open documents' outlines.
+  if (results.empty() && impl_->documents) {
+    auto lower_ascii = [](std::string_view s) {
+      std::string out(s);
+      for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      }
+      return out;
+    };
+    const std::string needle = lower_ascii(query);
+    const auto open_docs = impl_->documents->OpenDocuments();
+    for (const auto& doc : open_docs) {
+      if (!doc || !impl_->IsSemanticDocumentUri(doc->uri)) {
+        continue;
+      }
+      auto syms = co_await DocumentSymbolsAsync(doc->uri);
+      for (const auto& sym : syms) {
+        if (!needle.empty() && lower_ascii(sym.name).find(needle) == std::string::npos) {
+          continue;
+        }
+        std::string container;
+        if (sym.parent_index >= 0 && static_cast<std::size_t>(sym.parent_index) < syms.size()) {
+          container = syms[static_cast<std::size_t>(sym.parent_index)].name;
+        }
+        results.push_back(sdk::WorkspaceSymbolEntry{
+            .name = sym.name,
+            .container_name = std::move(container),
+            .kind = sym.kind,
+            .location = sdk::Location{.uri = doc->uri, .range = sym.selection_range},
+        });
+        if (results.size() >= 120U) {
+          co_return results;
+        }
+      }
+    }
+  }
+  co_return results;
+}
+
 Task<std::vector<sdk::CodeAction>> LanguageManager::CodeActionsAsync(std::string uri, TextRange range,
     std::vector<sdk::Diagnostic> context_diagnostics) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);

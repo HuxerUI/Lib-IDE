@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -57,8 +58,18 @@ struct EditorPaneBinding final {
   TaskHandle hover_dwell_task;
   TaskHandle hover_dismiss_task;
   TaskHandle sig_help_task;
+  TaskHandle git_diff_task;
   std::uint64_t hover_generation = 0;
   std::uint64_t sig_generation = 0;
+  std::uint64_t git_diff_generation = 0;
+  std::optional<std::string> git_head_text;
+  std::vector<std::string> git_head_lines;
+  ce::DiffResult git_diff_result;
+  bool inline_git_diff_active = false;
+  bool git_gutter_enabled = true;
+  Color git_added_color{};
+  Color git_modified_color{};
+  Color git_deleted_color{};
   std::optional<TextPosition> last_hover_pos;
   bool pointer_over_editor = false;
   bool pointer_over_hover_card = false;
@@ -2264,6 +2275,174 @@ ce::Document LoadLargeDocumentOnWorker(const std::shared_ptr<DocumentModel>& doc
   return ce::Document(doc->text);
 }
 
+std::vector<std::string> SplitLinesNormalized(std::string_view text) {
+  std::vector<std::string> lines;
+  if (text.empty()) {
+    return lines;
+  }
+  std::size_t pos = 0;
+  while (pos <= text.size()) {
+    const std::size_t nl = text.find('\n', pos);
+    std::string_view segment =
+        (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+    if (!segment.empty() && segment.back() == '\r') {
+      segment.remove_suffix(1);
+    }
+    lines.emplace_back(segment);
+    if (nl == std::string_view::npos) {
+      break;
+    }
+    pos = nl + 1;
+  }
+  return lines;
+}
+
+std::optional<std::string> ResolveGitRepoRelativePath(const IdeGitService& git, std::string_view uri) {
+  if (!IdeGitService::IsSupported()) {
+    return std::nullopt;
+  }
+  const GitRepositorySummary summary = git.Snapshot();
+  if (!summary.is_repository || summary.work_directory_uri.empty()) {
+    return std::nullopt;
+  }
+  std::string root = VfsRegistry::NormalizeUri(summary.work_directory_uri);
+  const std::string target = VfsRegistry::NormalizeUri(uri);
+  if (!root.empty() && root.back() != '/') {
+    root.push_back('/');
+  }
+  if (target.size() > root.size() && target.starts_with(root)) {
+    return target.substr(root.size());
+  }
+  // Handle symlinked local roots (for example macOS /var -> /private/var) via weakly_canonical paths.
+  const auto root_local = VfsRegistry::UriToLocalPath(summary.work_directory_uri);
+  const auto target_local = VfsRegistry::UriToLocalPath(uri);
+  if (root_local && target_local) {
+    std::error_code ec1;
+    std::error_code ec2;
+    const auto canon_root = std::filesystem::weakly_canonical(std::filesystem::path(*root_local), ec1);
+    const auto canon_target = std::filesystem::weakly_canonical(std::filesystem::path(*target_local), ec2);
+    if (!ec1 && !ec2) {
+      const auto rel = canon_target.lexically_relative(canon_root);
+      const std::string rel_str = rel.generic_string();
+      if (!rel_str.empty() && rel_str != "." && !rel_str.starts_with("..")) {
+        return rel_str;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+ce::DecorationResult BuildGitGutterDecorationResult(const ce::DiffResult& diff, bool dark, Color added, Color modified,
+    Color deleted, bool suppress_gutter) {
+  ce::DecorationResult result;
+  result.line_backgrounds.mode = ce::ApplyMode::ReplaceAll;
+  if (suppress_gutter || diff.IsEmpty()) {
+    return result;
+  }
+  const Color add_col = WithAlpha(added, dark ? 0.24F : 0.16F);
+  const Color mod_col = WithAlpha(modified, dark ? 0.24F : 0.17F);
+  const Color del_col = WithAlpha(deleted, dark ? 0.28F : 0.20F);
+
+  for (const auto& hunk : diff.hunks) {
+    if (hunk.type == ce::DiffChangeType::Insert) {
+      for (std::size_t ln = hunk.modified_range.start_line; ln < hunk.modified_range.EndLine(); ++ln) {
+        result.line_backgrounds.values[ln] = ce::LineBackground{
+            .line_color = Color::Transparent(),
+            .gutter_color = add_col,
+        };
+      }
+    } else if (hunk.type == ce::DiffChangeType::Modify) {
+      for (std::size_t ln = hunk.modified_range.start_line; ln < hunk.modified_range.EndLine(); ++ln) {
+        result.line_backgrounds.values[ln] = ce::LineBackground{
+            .line_color = Color::Transparent(),
+            .gutter_color = mod_col,
+        };
+      }
+    } else if (hunk.type == ce::DiffChangeType::Delete) {
+      const std::size_t anchor = hunk.modified_range.start_line > 0 ? (hunk.modified_range.start_line - 1U) : 0U;
+      result.line_backgrounds.values.try_emplace(anchor, ce::LineBackground{
+          .line_color = Color::Transparent(),
+          .gutter_color = del_col,
+      });
+    }
+  }
+  return result;
+}
+
+std::optional<ce::TextEdit> BuildRevertHunkEdit(const ce::DiffHunk& hunk, const std::vector<std::string>& head_lines,
+    const ce::Document& doc) {
+  const std::size_t total_lines = doc.GetLineCount();
+  if (total_lines == 0) {
+    return std::nullopt;
+  }
+
+  std::string orig_block;
+  if (hunk.original_range.line_count > 0) {
+    const std::size_t orig_end = std::min(head_lines.size(), hunk.original_range.EndLine());
+    for (std::size_t ln = hunk.original_range.start_line; ln < orig_end; ++ln) {
+      if (ln > hunk.original_range.start_line) {
+        orig_block.push_back('\n');
+      }
+      orig_block.append(head_lines[ln]);
+    }
+  }
+
+  if (hunk.modified_range.line_count > 0 && hunk.original_range.line_count > 0) {
+    const std::size_t start_ln = std::min(hunk.modified_range.start_line, total_lines - 1U);
+    const std::size_t end_ln = std::min(hunk.modified_range.EndLine() - 1U, total_lines - 1U);
+    return ce::TextEdit{
+        ce::TextRange{
+            ce::TextPosition{start_ln, 0U},
+            ce::TextPosition{end_ln, doc.GetLineColumns(end_ln)},
+        },
+        std::move(orig_block),
+    };
+  }
+  if (hunk.modified_range.line_count > 0) {
+    const std::size_t start_ln = std::min(hunk.modified_range.start_line, total_lines - 1U);
+    const std::size_t end_excl = hunk.modified_range.EndLine();
+    if (end_excl < total_lines) {
+      return ce::TextEdit{
+          ce::TextRange{ce::TextPosition{start_ln, 0U}, ce::TextPosition{end_excl, 0U}},
+          {},
+      };
+    }
+    if (start_ln > 0) {
+      const std::size_t prev_ln = start_ln - 1U;
+      const std::size_t last_ln = total_lines - 1U;
+      return ce::TextEdit{
+          ce::TextRange{
+              ce::TextPosition{prev_ln, doc.GetLineColumns(prev_ln)},
+              ce::TextPosition{last_ln, doc.GetLineColumns(last_ln)},
+          },
+          {},
+      };
+    }
+    const std::size_t last_ln = total_lines - 1U;
+    return ce::TextEdit{
+        ce::TextRange{ce::TextPosition{0U, 0U}, ce::TextPosition{last_ln, doc.GetLineColumns(last_ln)}},
+        {},
+    };
+  }
+  if (hunk.original_range.line_count > 0) {
+    const std::size_t ins_ln = hunk.modified_range.start_line;
+    if (ins_ln < total_lines) {
+      orig_block.push_back('\n');
+      return ce::TextEdit{
+          ce::TextRange{ce::TextPosition{ins_ln, 0U}, ce::TextPosition{ins_ln, 0U}},
+          std::move(orig_block),
+      };
+    }
+    const std::size_t last_ln = total_lines - 1U;
+    const std::size_t last_col = doc.GetLineColumns(last_ln);
+    return ce::TextEdit{
+        ce::TextRange{ce::TextPosition{last_ln, last_col}, ce::TextPosition{last_ln, last_col}},
+        "\n" + orig_block,
+    };
+  }
+  return std::nullopt;
+}
+
 std::vector<DocumentChange> ConvertChanges(const ce::TextChangedEvent& event) {
   std::vector<DocumentChange> out;
   out.reserve(event.changes.size());
@@ -2612,6 +2791,17 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
       highlight_deco_state = std::make_shared<IdeDocumentHighlightDecorationProvider>(runtime, uri);
     }
   }
+  const bool git_gutter_enabled = runtime->Settings()->GetBool("editor.gitGutter", true);
+  const GitRepositorySummary git_summary = runtime->Git()->ObservableStatus();
+  const std::string git_refresh_key =
+      (git_summary.is_repository ? "1|" : "0|") + git_summary.work_directory_uri + "|" +
+      git_summary.branch_name + "|" + std::to_string(git_summary.changes.size());
+
+  auto git_gutter_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
+  if (!git_gutter_deco_state.Get() && !doc->is_synthetic && !doc->is_large_file) {
+    git_gutter_deco_state = std::make_shared<ce::PushDecorationProvider>(
+        std::set<ce::DecorationType>{ce::DecorationType::LineBackground});
+  }
   auto debug_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
   if (!debug_deco_state.Get() && !doc->is_synthetic) {
     debug_deco_state = std::make_shared<ce::PushDecorationProvider>(
@@ -2650,8 +2840,76 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto diag_deco = diag_deco_state.Get();
   const auto semantic_deco = semantic_deco_state.Get();
   const auto inlay_deco = inlay_deco_state.Get();
+  const auto git_gutter_deco = git_gutter_deco_state.Get();
   const auto debug_deco = debug_deco_state.Get();
   const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+
+  state->git_gutter_enabled = git_gutter_enabled;
+  state->git_added_color = pal.git_added;
+  state->git_modified_color = pal.git_modified;
+  state->git_deleted_color = pal.git_deleted;
+
+  auto publish_git_gutter = [runtime, norm_uri, git_gutter_deco, state]() {
+    if (git_gutter_deco) {
+      git_gutter_deco->Publish(BuildGitGutterDecorationResult(
+          state->git_diff_result, state->dark_theme, state->git_added_color,
+          state->git_modified_color, state->git_deleted_color,
+          !state->git_gutter_enabled || state->inline_git_diff_active));
+    }
+    if (state->is_primary_buffer) {
+      detail::WorkbenchInternal::SetEditorGitDiffStats(
+          *runtime->Workbench(),
+          norm_uri,
+          detail::EditorGitDiffStats{
+              .added_lines = static_cast<std::uint32_t>(state->git_diff_result.stats.added_lines),
+              .deleted_lines = static_cast<std::uint32_t>(state->git_diff_result.stats.deleted_lines),
+              .hunk_count = static_cast<std::uint32_t>(state->git_diff_result.stats.hunk_count),
+              .inline_diff_active = state->inline_git_diff_active,
+          }
+      );
+    }
+  };
+
+  auto schedule_git_diff_recompute = [controller, tasks, state, publish_git_gutter](bool immediate) {
+    state->git_diff_task.Cancel();
+    const std::uint64_t gen = ++state->git_diff_generation;
+    if (!state->git_head_text.has_value()) {
+      state->git_diff_result = {};
+      publish_git_gutter();
+      return;
+    }
+    const std::string head_copy = *state->git_head_text;
+    state->git_diff_task = tasks.Launch([controller, state, gen, head_copy, immediate,
+                                         publish_git_gutter]() -> Task<void> {
+      if (!immediate) {
+        co_await Delay(std::chrono::milliseconds{220});
+      }
+      if (state->git_diff_generation != gen) {
+        co_return;
+      }
+      std::string live_text;
+      if (const auto active_doc = controller.GetDocument()) {
+        live_text = active_doc->GetText();
+      } else if (state->bound_document) {
+        live_text = state->bound_document->GetText();
+      } else {
+        co_return;
+      }
+      ce::DiffResult computed;
+      try {
+        computed = co_await RunWorker([head_copy, live_text]() {
+          return ce::ComputeDiff(head_copy, live_text);
+        });
+      } catch (...) {
+        computed = ce::ComputeDiff(head_copy, live_text);
+      }
+      if (state->git_diff_generation != gen) {
+        co_return;
+      }
+      state->git_diff_result = std::move(computed);
+      publish_git_gutter();
+    });
+  };
 
   auto publish_diagnostics = [runtime, uri, controller, diag_deco]() {
     if (diag_deco) {
@@ -2663,6 +2921,53 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
       debug_deco->Publish(BuildDebugDecorationResult(*runtime, norm_uri, state->dark_theme));
     }
   };
+
+  Lifecycle([runtime, norm_uri, doc, controller, tasks, state, publish_git_gutter, schedule_git_diff_recompute] {
+    if (doc->is_synthetic || doc->is_large_file) {
+      return std::function<void()>([] {});
+    }
+    const auto rel_path = ResolveGitRepoRelativePath(*runtime->Git(), norm_uri);
+    if (!rel_path) {
+      state->git_head_text.reset();
+      state->git_head_lines.clear();
+      state->git_diff_result = {};
+      if (state->inline_git_diff_active) {
+        state->inline_git_diff_active = false;
+        (void)controller.SetDiffOriginal(std::nullopt);
+      }
+      publish_git_gutter();
+      return std::function<void()>([] {});
+    }
+    const std::uint64_t gen = ++state->git_diff_generation;
+    auto req = tasks.Launch([runtime, rel = *rel_path, controller, state, gen,
+                             publish_git_gutter, schedule_git_diff_recompute]() -> Task<void> {
+      auto head_res = co_await runtime->Git()->ReadHeadFileTextAsync(rel);
+      if (state->git_diff_generation != gen) {
+        co_return;
+      }
+      if (!head_res.Succeeded()) {
+        state->git_head_text.reset();
+        state->git_head_lines.clear();
+        state->git_diff_result = {};
+        publish_git_gutter();
+        co_return;
+      }
+      state->git_head_text = std::move(head_res).Value();
+      state->git_head_lines = SplitLinesNormalized(*state->git_head_text);
+      if (state->inline_git_diff_active && state->ready) {
+        ce::InlineDiffOptions opts;
+        opts.show_dual_line_numbers = false;
+        (void)controller.SetDiffOriginal(state->git_head_text, opts);
+      }
+      schedule_git_diff_recompute(true);
+    });
+    return std::function<void()>([req] { req.Cancel(); });
+  }, norm_uri, git_refresh_key);
+
+  Lifecycle([state, git_gutter_enabled, publish_git_gutter] {
+    state->git_gutter_enabled = git_gutter_enabled;
+    publish_git_gutter();
+  }, git_gutter_enabled);
 
   Lifecycle([controller, state, inlay_deco] {
     if (inlay_deco) {
@@ -2682,9 +2987,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     }
   }, semantic_enabled);
 
-  Lifecycle([state, is_dark_theme, publish_debug] {
+  Lifecycle([state, is_dark_theme, publish_debug, publish_git_gutter] {
     state->dark_theme = is_dark_theme;
     publish_debug();
+    publish_git_gutter();
   }, is_dark_theme);
 
   auto current_cursor_pos = [controller]() -> TextPosition {
@@ -2948,8 +3254,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   };
 
   Lifecycle([runtime, uri, norm_uri, doc, cached, controller, state, tasks, loading_large, semantic_deco, inlay_deco,
-             publish_diagnostics, publish_debug, invoke_show_hover, invoke_goto_def, invoke_find_refs, invoke_rename,
-             invoke_quick_fix, invoke_signature_help, invoke_format_document, dismiss_editor_overlays] {
+             publish_diagnostics, publish_debug, publish_git_gutter, schedule_git_diff_recompute, invoke_show_hover,
+             invoke_goto_def, invoke_find_refs, invoke_rename, invoke_quick_fix, invoke_signature_help,
+             invoke_format_document, dismiss_editor_overlays] {
     // Asynchronous zero-copy mmap open for large files (> policy threshold) once per URI lifetime.
     if (doc->is_large_file && !cached->loaded_from_disk) {
       tasks.Launch([runtime, uri, doc, controller, loading_large]() -> Task<void> {
@@ -3050,6 +3357,90 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           : doc->cursor.line;
                   (void)runtime->Debug()->ToggleBreakpoint(uri, line);
                 },
+            .next_git_hunk =
+                [controller, state]() -> bool {
+                  if (state->inline_git_diff_active) {
+                    return controller.GoToNextDiffHunk(true);
+                  }
+                  if (state->git_diff_result.IsEmpty()) {
+                    return false;
+                  }
+                  const std::size_t line = controller.GetCursorPosition() ? controller.GetCursorPosition()->line : 0U;
+                  auto next = state->git_diff_result.NextHunkIndex(line, true);
+                  if (!next || *next >= state->git_diff_result.hunks.size()) {
+                    return false;
+                  }
+                  const std::size_t target_line = state->git_diff_result.hunks[*next].modified_range.start_line;
+                  return controller.GotoPosition(ce::TextPosition{target_line, 0U});
+                },
+            .prev_git_hunk =
+                [controller, state]() -> bool {
+                  if (state->inline_git_diff_active) {
+                    return controller.GoToPreviousDiffHunk(true);
+                  }
+                  if (state->git_diff_result.IsEmpty()) {
+                    return false;
+                  }
+                  const std::size_t line = controller.GetCursorPosition() ? controller.GetCursorPosition()->line : 0U;
+                  auto prev = state->git_diff_result.PreviousHunkIndex(line, true);
+                  if (!prev || *prev >= state->git_diff_result.hunks.size()) {
+                    return false;
+                  }
+                  const std::size_t target_line = state->git_diff_result.hunks[*prev].modified_range.start_line;
+                  return controller.GotoPosition(ce::TextPosition{target_line, 0U});
+                },
+            .revert_git_hunk =
+                [controller, doc, state, schedule_git_diff_recompute]() -> bool {
+                  if (doc->is_read_only || !state->git_head_text.has_value()) {
+                    return false;
+                  }
+                  const std::size_t line = controller.GetCursorPosition() ? controller.GetCursorPosition()->line : 0U;
+                  if (state->inline_git_diff_active) {
+                    const auto diff = controller.GetDiffResult();
+                    if (!diff) {
+                      return false;
+                    }
+                    auto idx = diff->FindHunkAtModifiedLine(line);
+                    if (!idx) {
+                      return false;
+                    }
+                    return controller.RevertDiffHunk(*idx);
+                  }
+                  auto idx = state->git_diff_result.FindHunkAtModifiedLine(line);
+                  if (!idx || *idx >= state->git_diff_result.hunks.size()) {
+                    return false;
+                  }
+                  const auto active_doc = controller.GetDocument();
+                  if (!active_doc) {
+                    return false;
+                  }
+                  const auto edit = BuildRevertHunkEdit(
+                      state->git_diff_result.hunks[*idx], state->git_head_lines, *active_doc);
+                  if (!edit) {
+                    return false;
+                  }
+                  const bool ok = controller.ReplaceText(edit->range, edit->new_text);
+                  if (ok) {
+                    schedule_git_diff_recompute(true);
+                  }
+                  return ok;
+                },
+            .toggle_inline_git_diff =
+                [controller, state, publish_git_gutter]() -> bool {
+                  if (!state->git_head_text.has_value()) {
+                    return false;
+                  }
+                  state->inline_git_diff_active = !state->inline_git_diff_active;
+                  if (state->inline_git_diff_active) {
+                    ce::InlineDiffOptions opts;
+                    opts.show_dual_line_numbers = false;
+                    (void)controller.SetDiffOriginal(state->git_head_text, opts);
+                  } else {
+                    (void)controller.SetDiffOriginal(std::nullopt);
+                  }
+                  publish_git_gutter();
+                  return true;
+                },
             .dismiss_overlays = dismiss_editor_overlays,
         }
     );
@@ -3110,11 +3501,15 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
       state->hover_dwell_task.Cancel();
       state->hover_dismiss_task.Cancel();
       state->sig_help_task.Cancel();
+      state->git_diff_task.Cancel();
       state->bus_subscription.Reset();
       state->diag_subscription.Reset();
       state->deco_refresh_subscription.Reset();
       state->debug_bp_subscription.Reset();
       state->debug_frame_subscription.Reset();
+      if (state->is_primary_buffer) {
+        detail::WorkbenchInternal::ClearEditorGitDiffStats(*runtime->Workbench(), uri);
+      }
       detail::RuntimeInternal::ReleaseEditorDocument(*runtime, uri, state->pane_id);
       detail::RuntimeInternal::ClearActiveEditorHooks(*runtime, state->pane_id);
     };
@@ -3152,6 +3547,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   if (highlight_deco_state.Get()) {
     options.decoration_providers.push_back(highlight_deco_state.Get());
   }
+  if (git_gutter_deco_state.Get()) {
+    options.decoration_providers.push_back(git_gutter_deco_state.Get());
+  }
   if (debug_deco_state.Get()) {
     options.decoration_providers.push_back(debug_deco_state.Get());
   }
@@ -3165,7 +3563,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   View editor = ce::CodeEditor(controller, std::move(options))
                     .With(Grow())
                     .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only,
-                                                           is_synthetic, publish_diagnostics, publish_debug] {
+                                                           is_synthetic, publish_diagnostics, publish_debug,
+                                                           publish_git_gutter] {
                       state->ready = true;
                       (void)controller.SetEditorIconProvider([](std::string_view icon_id) {
                         return ResolveDebugGutterImageAsset(icon_id);
@@ -3181,10 +3580,16 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                             return IdeCompletionDocView(runtime, uri, lang_id, item);
                           });
                       publish_diagnostics();
+                      if (state->inline_git_diff_active && state->git_head_text.has_value()) {
+                        ce::InlineDiffOptions opts;
+                        opts.show_dual_line_numbers = false;
+                        (void)controller.SetDiffOriginal(state->git_head_text, opts);
+                      }
+                      publish_git_gutter();
                       publish_debug();
                       // Install streamlined high-frequency IDE right-click context menu on the mounted editor session.
                       (void)controller.SetContextMenuItemProvider(
-                          [runtime, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
+                          [runtime, state, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
                             namespace s = ::huxerui_ide::strings;
                             std::vector<ce::ContextMenuSection> sections;
                             if (!req.link_target.empty()) {
@@ -3227,6 +3632,22 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                                                      .label = GetIdeString(runtime.get(), s::debug_add_watch, "Add to Watch")});
                               }
                               sections.push_back(ce::ContextMenuSection{.items = std::move(dbg_items)});
+                            }
+                            if (!is_synthetic && state->git_head_text.has_value()) {
+                              std::vector<ce::ContextMenuItem> git_items;
+                              if (!state->git_diff_result.IsEmpty()) {
+                                git_items.push_back({.id = "ide.git.next_change",
+                                                     .label = GetIdeString(runtime.get(), s::cmd_git_next_change, "Go to Next Git Change"),
+                                                     .secondary_label = ShortcutText("⌥F5", "Alt+F5")});
+                                if (!is_read_only &&
+                                    state->git_diff_result.FindHunkAtModifiedLine(req.cursor_position.line).has_value()) {
+                                  git_items.push_back({.id = "ide.git.revert_hunk",
+                                                       .label = GetIdeString(runtime.get(), s::cmd_git_revert_hunk, "Revert Git Change at Cursor")});
+                                }
+                              }
+                              git_items.push_back({.id = "ide.git.toggle_inline_diff",
+                                                   .label = GetIdeString(runtime.get(), s::cmd_git_toggle_inline_diff, "Toggle Inline Git Diff")});
+                              sections.push_back(ce::ContextMenuSection{.items = std::move(git_items)});
                             }
                             sections.push_back(ce::ContextMenuSection{
                                 .items = {
@@ -3290,6 +3711,12 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                               runtime->Workbench()->ShowPanel("ide.debug", false);
                               runtime->Workbench()->SetStatusMessage("Added to Watch", false);
                             }
+                          } else if (id == "ide.git.next_change") {
+                            (void)runtime->Commands()->Execute("ide.git.nextChange");
+                          } else if (id == "ide.git.revert_hunk") {
+                            (void)runtime->Commands()->Execute("ide.git.revertHunk");
+                          } else if (id == "ide.git.toggle_inline_diff") {
+                            (void)runtime->Commands()->Execute("ide.git.toggleInlineDiff");
                           } else if (id == "ide.copy_path") {
                             CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
                           } else if (id == "ide.reveal") {
@@ -3309,6 +3736,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           if (state->is_active_group ||
                               (!state->tab_id.empty() && runtime->Workbench()->ActiveEditorTabId() == state->tab_id)) {
                             runtime->Workbench()->SetActiveCursor(pos);
+                            runtime->Workbench()->RecordNavigationLocation(
+                                NavigationLocation{.uri = uri, .position = pos}, false);
                           }
                           if (const auto sig = signature_overlay.Get(); sig && sig->trigger_line != pos.line) {
                             signature_overlay = std::nullopt;
@@ -3317,7 +3746,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                     )
                     .On<ce::EditorEvents::TextChanged>(
                         [runtime, uri, lang_id = doc->language_id, state, hover_overlay, signature_overlay,
-                         invoke_signature_help](const ce::TextChangedEvent& evt) {
+                         invoke_signature_help, schedule_git_diff_recompute](const ce::TextChangedEvent& evt) {
                           if (state->applying_external_sync) {
                             return;
                           }
@@ -3326,6 +3755,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           }
                           const auto changes = ConvertChanges(evt);
                           (void)runtime->Documents()->UpdateDocumentText(uri, std::nullopt, changes, state->pane_id);
+                          schedule_git_diff_recompute(false);
 
                           if (changes.size() == 1U && changes.front().text.size() == 1U) {
                             const std::string& ch = changes.front().text;

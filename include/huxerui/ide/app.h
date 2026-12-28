@@ -345,6 +345,22 @@ public:
   /// @return Lazy `Task` resolving to `true` when the document opened successfully.
   Task<bool> OpenFileAtPositionAsync(std::string uri, TextPosition position);
 
+  /// @brief Steps one entry backward in cross-tab navigation history and opens/positions the target file.
+  ///
+  /// Automatically suppresses duplicate history recording while replaying the jump so the forward
+  /// stack remains intact. Re-opens the target document via VFS if its tab was previously closed.
+  ///
+  /// @return Lazy `Task` resolving to `true` when a back entry existed and opened successfully.
+  Task<bool> NavigateBackAsync();
+
+  /// @brief Steps one entry forward in cross-tab navigation history and opens/positions the target file.
+  ///
+  /// Automatically suppresses duplicate history recording while replaying the jump so the back
+  /// stack remains intact. Re-opens the target document via VFS if its tab was previously closed.
+  ///
+  /// @return Lazy `Task` resolving to `true` when a forward entry existed and opened successfully.
+  Task<bool> NavigateForwardAsync();
+
   /// @brief Opens (or updates and activates) a synthetic `diff://` tab comparing two text snapshots.
   /// @param request Diff payload specifying original text, modified text, title, and language.
   /// @return Canonical `diff://` URI opened in `DocumentManager`.

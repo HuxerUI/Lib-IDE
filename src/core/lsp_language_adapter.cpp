@@ -671,6 +671,7 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
   bool supports_formatting = false;
   bool supports_range_formatting = false;
   bool supports_completion_resolve = false;
+  bool supports_workspace_symbols = false;
   std::vector<sdk::SemanticTokenKind> semantic_legend_types;
   std::vector<std::uint32_t> semantic_legend_modifiers;
   std::vector<std::string> trigger_characters;
@@ -1184,6 +1185,7 @@ Json BuildLspInitializeParams() {
   workspace["workspaceEdit"] = Json{{"documentChanges", true}};
   workspace["semanticTokens"] = Json{{"refreshSupport", true}};
   workspace["inlayHint"] = Json{{"refreshSupport", true}};
+  workspace["symbol"] = Json{{"dynamicRegistration", false}};
 
   Json text_document = Json::object();
   text_document["synchronization"] =
@@ -1517,6 +1519,10 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(sdk::Language
     if (caps.contains("documentRangeFormattingProvider")) {
       const auto& drfp = caps["documentRangeFormattingProvider"];
       session->supports_range_formatting = !(drfp.is_null() || (drfp.is_boolean() && !drfp.get<bool>()));
+    }
+    if (caps.contains("workspaceSymbolProvider")) {
+      const auto& wsp = caps["workspaceSymbolProvider"];
+      session->supports_workspace_symbols = !(wsp.is_null() || (wsp.is_boolean() && !wsp.get<bool>()));
     }
     if (caps.contains("signatureHelpProvider") && !caps["signatureHelpProvider"].is_null()) {
       const auto& shp = caps["signatureHelpProvider"];
@@ -2104,6 +2110,62 @@ Task<std::vector<sdk::DocumentSymbolEntry>> LspLanguageAdapter::DocumentSymbolsA
   }
 #else
   (void)uri;
+#endif
+  co_return out;
+}
+
+Task<std::vector<sdk::WorkspaceSymbolEntry>> detail::LanguageInternal::TryAdapterWorkspaceSymbolsAsync(
+    LspLanguageAdapter& adapter, std::string query) {
+  std::vector<sdk::WorkspaceSymbolEntry> out;
+#if !defined(__EMSCRIPTEN__)
+  auto session = adapter.impl_->CurrentSession();
+  if (!session) {
+    co_return out;
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_workspace_symbols;
+  }
+  if (!supported) {
+    co_return out;
+  }
+  auto res = co_await session->SendRequestAsync("workspace/symbol", Json{{"query", std::move(query)}});
+  if (!res || !res->is_array()) {
+    co_return out;
+  }
+  out.reserve(std::min<std::size_t>(res->size(), 200U));
+  for (const auto& item : *res) {
+    if (!item.is_object() || !item.contains("name") || !item["name"].is_string()) {
+      continue;
+    }
+    if (!item.contains("location") || !item["location"].is_object()) {
+      continue;
+    }
+    const auto& loc = item["location"];
+    if (!loc.contains("uri") || !loc["uri"].is_string()) {
+      continue;
+    }
+    sdk::WorkspaceSymbolEntry entry;
+    entry.name = item["name"].get<std::string>();
+    if (item.contains("containerName") && item["containerName"].is_string()) {
+      entry.container_name = item["containerName"].get<std::string>();
+    }
+    if (item.contains("kind") && item["kind"].is_number_unsigned()) {
+      entry.kind = item["kind"].get<std::uint32_t>();
+    }
+    entry.location.uri = NormalizeLspUri(loc["uri"].get<std::string>());
+    if (loc.contains("range") && loc["range"].is_object()) {
+      entry.location.range = ParseRange(loc["range"]);
+    }
+    out.push_back(std::move(entry));
+    if (out.size() >= 200U) {
+      break;
+    }
+  }
+#else
+  (void)adapter;
+  (void)query;
 #endif
   co_return out;
 }

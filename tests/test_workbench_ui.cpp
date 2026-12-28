@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 using namespace huxerui;
@@ -693,6 +694,115 @@ int main() try {
     }
     EXPECT(done && ok);
     std::filesystem::remove_all(tmp_dir, ec);
+  }
+
+  // Navigation history Back/Forward end-to-end replay and modal overlay mutual exclusion.
+  {
+    const auto nav_tmp = std::filesystem::temp_directory_path() / "huxerui_ide_nav_history_test";
+    std::error_code ec;
+    std::filesystem::remove_all(nav_tmp, ec);
+    std::filesystem::create_directories(nav_tmp, ec);
+    const auto file_a = nav_tmp / "a.cpp";
+    const auto file_b = nav_tmp / "b.cpp";
+    const auto file_c = nav_tmp / "c.cpp";
+    {
+      std::ofstream out(file_a);
+      for (int i = 0; i < 40; ++i) out << "int a_" << i << " = " << i << ";\n";
+    }
+    {
+      std::ofstream out(file_b);
+      for (int i = 0; i < 20; ++i) out << "int b_" << i << " = " << i << ";\n";
+    }
+    {
+      std::ofstream out(file_c);
+      out << "int c_0 = 0;\n";
+    }
+    const std::string uri_a = VfsRegistry::LocalPathToUri(file_a.string());
+    const std::string uri_b = VfsRegistry::LocalPathToUri(file_b.string());
+    const std::string uri_c = VfsRegistry::LocalPathToUri(file_c.string());
+
+    auto runtime = std::make_shared<IdeRuntime>(IdeOptions{
+        .app_name = "NavTest",
+        .storage_directory_override = File((nav_tmp / "store").string()),
+    });
+    runtime->Initialize();
+    auto wb = runtime->Workbench();
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    const Application nav_app{
+        []() -> View {
+          return Text("NavTest");
+        },
+        AppOptions{
+            .application_hooks = {[&](ApplicationContext&) {
+              auto scope = UseApplicationTaskScope();
+              runtime->BindApplicationTaskScope(scope);
+              scope.Launch([&]() -> Task<void> {
+                EXPECT(!wb->CanNavigateBack());
+                EXPECT(!wb->CanNavigateForward());
+                EXPECT(co_await runtime->OpenFileAtPositionAsync(uri_a, huxerui::ide::TextPosition{2, 0}));
+                EXPECT(!wb->CanNavigateBack());
+                // Nearby same-file movement (<10 lines) coalesces into current position.
+                wb->SetActiveCursor(huxerui::ide::TextPosition{7, 4});
+                wb->RecordNavigationLocation({uri_a, huxerui::ide::TextPosition{7, 4}}, false);
+                EXPECT(!wb->CanNavigateBack());
+                // Large same-file jump (>=10 lines) checkpoints prior position.
+                wb->SetActiveCursor(huxerui::ide::TextPosition{30, 0});
+                wb->RecordNavigationLocation({uri_a, huxerui::ide::TextPosition{30, 0}}, false);
+                EXPECT(wb->CanNavigateBack());
+                // Synthetic URIs are ignored by navigation history.
+                wb->RecordNavigationLocation({"settings://preferences", huxerui::ide::TextPosition{0, 0}}, true);
+                EXPECT(co_await runtime->OpenFileAtPositionAsync(uri_b, huxerui::ide::TextPosition{12, 2}));
+                EXPECT(wb->CanNavigateBack());
+                EXPECT(!wb->CanNavigateForward());
+
+                // Close file A before stepping back so NavigateBackAsync verifies VFS re-open + suppress.
+                EXPECT(runtime->Documents()->Close(uri_a));
+                EXPECT(co_await runtime->NavigateBackAsync());
+                EXPECT(runtime->Documents()->ActiveUri() == uri_a);
+                EXPECT(wb->ActiveCursor().line == 30U);
+                EXPECT(wb->CanNavigateForward());
+
+                EXPECT(co_await runtime->NavigateBackAsync());
+                EXPECT(runtime->Documents()->ActiveUri() == uri_a);
+                EXPECT(wb->ActiveCursor().line == 7U);
+                EXPECT(!wb->CanNavigateBack());
+
+                EXPECT(co_await runtime->NavigateForwardAsync());
+                EXPECT(runtime->Documents()->ActiveUri() == uri_a);
+                EXPECT(wb->ActiveCursor().line == 30U);
+
+                // Navigating to a new destination clears forward history.
+                EXPECT(co_await runtime->OpenFileAtPositionAsync(uri_c, huxerui::ide::TextPosition{0, 0}));
+                EXPECT(!wb->CanNavigateForward());
+                wb->ClearNavigationHistory();
+                EXPECT(!wb->CanNavigateBack() && !wb->CanNavigateForward());
+
+                // Modal overlay mutual exclusion across Quick Open, Symbol Picker, and Open Recent.
+                wb->SetQuickOpenVisible(true);
+                EXPECT(wb->IsQuickOpenVisible());
+                wb->SetSymbolPickerMode(SymbolPickerMode::Document);
+                EXPECT(!wb->IsQuickOpenVisible() && wb->GetSymbolPickerMode() == SymbolPickerMode::Document);
+                wb->SetRecentPickerVisible(true);
+                EXPECT(wb->IsRecentPickerVisible() && wb->GetSymbolPickerMode() == SymbolPickerMode::Hidden);
+                wb->SetRecentPickerVisible(false);
+                EXPECT(!wb->IsRecentPickerVisible());
+
+                ok = true;
+                done = true;
+              });
+            }},
+        },
+    };
+    testing::UiTest nav_flow(nav_app, {.viewport = {400.0F, 300.0F}});
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!done && std::chrono::steady_clock::now() < deadline) {
+      nav_flow.Pump(std::chrono::milliseconds{16});
+    }
+    EXPECT(done && ok);
+    std::filesystem::remove_all(nav_tmp, ec);
   }
 
   if (g_failures > 0) {

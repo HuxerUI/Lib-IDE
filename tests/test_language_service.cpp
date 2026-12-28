@@ -680,6 +680,7 @@ int main() {
         "inlay_calls = 0\n"
         "sem_calls = 0\n"
         "did_change_seen = False\n"
+        "last_opened_uri = ''\n"
         "while True:\n"
         "    msg = recv()\n"
         "    if msg is None:\n"
@@ -706,6 +707,7 @@ int main() {
         "            'documentRangeFormattingProvider':True,\n"
         "            'definitionProvider':True,\n"
         "            'documentSymbolProvider':True,\n"
+        "            'workspaceSymbolProvider':True,\n"
         "            'inlayHintProvider':True,\n"
         "            'semanticTokensProvider':{\n"
         "                'legend':{'tokenTypes':['function','type','variable'],'tokenModifiers':['declaration','deprecated']},\n"
@@ -714,6 +716,7 @@ int main() {
         "        }}})\n"
         "    elif method == 'textDocument/didOpen':\n"
         "        uri = msg['params']['textDocument']['uri']\n"
+        "        last_opened_uri = uri\n"
         "        send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{\n"
         "            'uri':uri,'diagnostics':[{\n"
         "                'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':3}},\n"
@@ -753,6 +756,15 @@ int main() {
         "            'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},\n"
         "            'children':[{'name':'innerFn','kind':12,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}},'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]\n"
         "        }]})\n"
+        "    elif method == 'workspace/symbol':\n"
+        "        q = (msg.get('params') or {}).get('query', '')\n"
+        "        items = []\n"
+        "        if (not q) or ('calc' in q.lower()):\n"
+        "            items.append({\n"
+        "                'name':'GlobalCalc','kind':5,'containerName':'math',\n"
+        "                'location':{'uri':last_opened_uri,'range':{'start':{'line':0,'character':3},'end':{'line':0,'character':7}}}\n"
+        "            })\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':items})\n"
         "    elif method == 'textDocument/inlayHint':\n"
         "        inlay_calls += 1\n"
         "        if inlay_calls == 1:\n"
@@ -853,6 +865,11 @@ int main() {
 
       auto syms = co_await runtime->Languages()->DocumentSymbolsAsync(rust_uri);
       EXPECT(syms.size() == 2U && syms[0].name == "StdioRoot" && syms[1].name == "innerFn" && syms[1].parent_index == 0);
+
+      auto ws_syms = co_await runtime->Languages()->WorkspaceSymbolsAsync("Calc");
+      EXPECT(ws_syms.size() == 1U && ws_syms[0].name == "GlobalCalc" &&
+             ws_syms[0].container_name == "math" && ws_syms[0].location.uri == rust_uri &&
+             ws_syms[0].location.range.start.column == 3U);
 
       auto hints = co_await runtime->Languages()->InlayHintsAsync(
           rust_uri, sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{1, 0}});

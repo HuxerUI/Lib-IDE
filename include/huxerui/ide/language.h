@@ -396,6 +396,11 @@ public:
   /// @brief Computes the flat parent-indexed outline symbol tree for `uri`.
   Task<std::vector<sdk::DocumentSymbolEntry>> DocumentSymbolsAsync(std::string uri);
 
+  /// @brief Searches symbols across the active workspace via LSP `workspace/symbol` (with open-document fallback).
+  /// @param query Case-insensitive substring or fuzzy filter passed to active language servers.
+  /// @return Matching cross-file `sdk::WorkspaceSymbolEntry` results.
+  Task<std::vector<sdk::WorkspaceSymbolEntry>> WorkspaceSymbolsAsync(std::string query = {});
+
   /// @brief Computes quick fixes and refactoring code actions intersecting `range` in `uri`.
   Task<std::vector<sdk::CodeAction>> CodeActionsAsync(std::string uri, TextRange range,
       std::vector<sdk::Diagnostic> context_diagnostics = {});

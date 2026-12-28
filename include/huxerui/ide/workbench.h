@@ -305,6 +305,26 @@ enum class EditorSplitMode : std::uint8_t {
   Move = 1,
 };
 
+/// @brief One recorded document coordinate entry in the workbench Back / Forward navigation stack.
+struct NavigationLocation {
+  /// Canonical `VirtualFile` URI of the visited document.
+  std::string uri;
+  /// Zero-based logical line and UTF-16 column coordinate.
+  TextPosition position{};
+
+  bool operator==(const NavigationLocation&) const = default;
+};
+
+/// @brief Active mode of the interactive symbol jump overlay.
+enum class SymbolPickerMode : std::uint8_t {
+  /// Symbol picker overlay is closed.
+  Hidden = 0,
+  /// Lists and filters symbols in the active document (`Cmd+Shift+O` / `Ctrl+Shift+O`).
+  Document = 1,
+  /// Searches symbols across the entire workspace via LSP `workspace/symbol` (`Cmd+T` / `Ctrl+T`).
+  Workspace = 2,
+};
+
 /// @brief Single open tab instance inside an `EditorGroupSnapshot`.
 struct EditorTab {
   /// Stable unique tab instance identifier within the workbench editor layout.
@@ -474,7 +494,7 @@ public:
   /// @return `true` when Quick Open is visible.
   bool IsQuickOpenVisible() const;
 
-  /// @brief Shows or hides the Quick Open overlay (automatically hides Command Palette when shown).
+  /// @brief Shows or hides the Quick Open overlay (dismisses other modal overlays when shown).
   /// @param visible `true` to open, `false` to dismiss.
   void SetQuickOpenVisible(bool visible);
 
@@ -482,7 +502,7 @@ public:
   /// @return `true` when Command Palette is visible.
   bool IsCommandPaletteVisible() const;
 
-  /// @brief Shows or hides the Command Palette overlay (automatically hides Quick Open when shown).
+  /// @brief Shows or hides the Command Palette overlay (dismisses other modal overlays when shown).
   /// @param visible `true` to open, `false` to dismiss.
   void SetCommandPaletteVisible(bool visible);
 
@@ -534,9 +554,48 @@ public:
   /// @return `true` when visible.
   bool IsGotoLineVisible() const;
 
-  /// @brief Shows or hides the Go-to-Line overlay (dismisses Quick Open / Command Palette when shown).
+  /// @brief Shows or hides the Go-to-Line overlay (dismisses other modal overlays when shown).
   /// @param visible `true` to display Go-to-Line, `false` to dismiss it.
   void SetGotoLineVisible(bool visible);
+
+  /// @brief Returns the active mode of the Go-to-Symbol / Workspace-Symbol picker overlay.
+  /// @return Current `SymbolPickerMode` (`Hidden` when closed).
+  SymbolPickerMode GetSymbolPickerMode() const;
+
+  /// @brief Opens or closes the Go-to-Symbol / Workspace-Symbol picker overlay (dismisses other modal overlays when opened).
+  /// @param mode Desired `SymbolPickerMode`.
+  void SetSymbolPickerMode(SymbolPickerMode mode);
+
+  /// @brief Reports whether the Open Recent workspace/file picker overlay (`Ctrl+R`) is visible.
+  /// @return `true` when visible.
+  bool IsRecentPickerVisible() const;
+
+  /// @brief Shows or hides the Open Recent picker overlay (dismisses other modal overlays when shown).
+  /// @param visible `true` to display, `false` to dismiss.
+  void SetRecentPickerVisible(bool visible);
+
+  // Navigation History (Back / Forward)
+
+  /// @brief Records a visited editor location in the cross-tab navigation history stack.
+  ///
+  /// Consecutive non-forced updates within the same file and fewer than 10 lines apart coalesce
+  /// into the current entry so arrow-key browsing does not flood history. Synthetic URIs
+  /// (`diff://`, `settings://`, `extension://`, `untitled://`) are ignored automatically.
+  ///
+  /// @param location Document URI and cursor coordinate.
+  /// @param force When `true`, always checkpoints the previous location before moving (used by Go to Definition, etc.).
+  void RecordNavigationLocation(NavigationLocation location, bool force = false);
+
+  /// @brief Reports whether at least one previous location is available for Navigate Back.
+  /// @return `true` when `IdeRuntime::NavigateBackAsync()` can step backward.
+  bool CanNavigateBack() const;
+
+  /// @brief Reports whether at least one forward location is available for Navigate Forward.
+  /// @return `true` when `IdeRuntime::NavigateForwardAsync()` can step forward.
+  bool CanNavigateForward() const;
+
+  /// @brief Clears both back and forward navigation history stacks (called on workspace switch).
+  void ClearNavigationHistory();
 
   /// @brief Focuses the Explorer panel and requests that `uri` be expanded and selected in the tree.
   /// @param uri Canonical `VirtualFile` URI to reveal.
@@ -600,6 +659,12 @@ public:
   State<bool> ObservableFindBarReplaceMode() const;
   /// @brief Observable visibility of the Go-to-Line overlay (`Ctrl+G`).
   State<bool> ObservableGotoLineVisible() const;
+  /// @brief Observable mode of the Go-to-Symbol / Workspace-Symbol picker overlay.
+  State<SymbolPickerMode> ObservableSymbolPickerMode() const;
+  /// @brief Observable visibility of the Open Recent picker overlay (`Ctrl+R`).
+  State<bool> ObservableRecentPickerVisible() const;
+  /// @brief Observable revision counter incremented whenever the Back/Forward navigation stacks change.
+  State<std::uint64_t> ObservableNavigationRevision() const;
   /// @brief Observable URI requested for expansion and selection in the Explorer tree.
   State<std::string> ObservableRevealExplorerUri() const;
   /// @brief Observable log entries displayed in the Output bottom panel.

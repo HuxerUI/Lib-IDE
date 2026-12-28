@@ -758,6 +758,17 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .order = 50,
     });
     s.Register(SettingDescriptor{
+        .id = "editor.gitGutter",
+        .category = "Editor",
+        .subcategory = "Display",
+        .title = "Git Gutter Indicators",
+        .description = "Highlight added, modified, and deleted Git working-tree lines in the editor gutter.",
+        .keywords = {"git", "gutter", "diff", "changes", "hunk"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 60,
+    });
+    s.Register(SettingDescriptor{
         .id = "diff.defaultViewMode",
         .category = "Diff Viewer",
         .subcategory = "Layout",
@@ -1757,6 +1768,187 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Workbench()->SetGotoLineVisible(!self->Workbench()->IsGotoLineVisible());
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.nav.back",
+          .title = "Navigate Back",
+          .category = "Navigation",
+#if defined(__APPLE__)
+          .default_shortcut = KeyChord{Key::Minus, KeyModifiers{.control = true}},
+#else
+          .default_shortcut = KeyChord{Key::ArrowLeft, KeyModifiers{.alt = true}},
+#endif
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto scope = detail::RuntimeInternal::AppTaskScope(*self)) {
+            scope->Launch([self]() -> Task<void> { (void)co_await self->NavigateBackAsync(); });
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.nav.forward",
+          .title = "Navigate Forward",
+          .category = "Navigation",
+#if defined(__APPLE__)
+          .default_shortcut = KeyChord{Key::Minus, KeyModifiers{.shift = true, .control = true}},
+#else
+          .default_shortcut = KeyChord{Key::ArrowRight, KeyModifiers{.alt = true}},
+#endif
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto scope = detail::RuntimeInternal::AppTaskScope(*self)) {
+            scope->Launch([self]() -> Task<void> { (void)co_await self->NavigateForwardAsync(); });
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.nav.gotoSymbol",
+          .title = "Go to Symbol in Editor...",
+          .category = "Navigation",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::O, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          const auto cur = self->Workbench()->GetSymbolPickerMode();
+          self->Workbench()->SetSymbolPickerMode(
+              cur == SymbolPickerMode::Document ? SymbolPickerMode::Hidden : SymbolPickerMode::Document);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.nav.workspaceSymbols",
+          .title = "Go to Symbol in Workspace...",
+          .category = "Navigation",
+          .default_shortcut = KeyChord{Key::T, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          const auto cur = self->Workbench()->GetSymbolPickerMode();
+          self->Workbench()->SetSymbolPickerMode(
+              cur == SymbolPickerMode::Workspace ? SymbolPickerMode::Hidden : SymbolPickerMode::Workspace);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.file.openRecent",
+          .title = "Open Recent...",
+          .category = "File",
+#if defined(__APPLE__)
+          .default_shortcut = KeyChord{Key::R, KeyModifiers{.control = true}},
+#else
+          .default_shortcut = KeyChord{Key::R, KeyModifiers{.control = true, .alt = true}},
+#endif
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Workbench()->SetRecentPickerVisible(!self->Workbench()->IsRecentPickerVisible());
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.nextChange",
+          .title = "Go to Next Git Change",
+          .category = "Git",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F5, KeyModifiers{.alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->next_git_hunk && hooks->next_git_hunk()) {
+            return;
+          }
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_changes,
+                  "No Git changes in active file"),
+              false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.prevChange",
+          .title = "Go to Previous Git Change",
+          .category = "Git",
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F5, KeyModifiers{.shift = true, .alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->prev_git_hunk && hooks->prev_git_hunk()) {
+            return;
+          }
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_changes,
+                  "No Git changes in active file"),
+              false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.revertHunk",
+          .title = "Revert Git Change at Cursor",
+          .category = "Git",
+          .when = "hasActiveDocument",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->revert_git_hunk && hooks->revert_git_hunk()) {
+            self->Workbench()->SetStatusMessage(
+                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_hunk_reverted,
+                    "Reverted Git change"),
+                false);
+            return;
+          }
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_hunk_at_cursor,
+                  "No Git change at cursor"),
+              false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.toggleInlineDiff",
+          .title = "Toggle Inline Git Diff",
+          .category = "Git",
+          .when = "hasActiveDocument",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
+              hooks && hooks->toggle_inline_git_diff && hooks->toggle_inline_git_diff()) {
+            return;
+          }
+          self->Workbench()->SetStatusMessage(
+              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_inline_unavailable,
+                  "Inline Git diff unavailable for this file"),
+              false);
         }
       }
   );
@@ -2776,6 +2968,7 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("file", {.label = "Close Saved Tabs", .command_id = "ide.file.closeSaved", .group = "2_tabs", .order = 40});
   impl_->menus->RegisterItem("file", {.label = "Close All Tabs", .command_id = "ide.file.closeAll", .group = "2_tabs", .order = 50});
   impl_->menus->RegisterItem("file", {.label = "Quick Open...", .command_id = "ide.quickOpen", .group = "3_prefs", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = "Open Recent...", .command_id = "ide.file.openRecent", .group = "3_prefs", .order = 15});
   impl_->menus->RegisterItem("file", {.label = "Settings...", .command_id = "ide.view.settings", .group = "3_prefs", .order = 20});
 
   impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = "Undo", .action = [weak_self] {
@@ -2786,7 +2979,12 @@ void IdeRuntime::RegisterCoreCommands() {
                                       }, .group = "1_history", .order = 20});
   impl_->menus->RegisterItem("edit", {.label = "Find in File...", .command_id = "ide.edit.find", .group = "2_find", .order = 10});
   impl_->menus->RegisterItem("edit", {.label = "Find and Replace...", .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = "Navigate Back", .command_id = "ide.nav.back", .group = "3_nav", .order = 5});
+  impl_->menus->RegisterItem("edit", {.label = "Navigate Forward", .command_id = "ide.nav.forward", .group = "3_nav", .order = 7});
   impl_->menus->RegisterItem("edit", {.label = "Go to Line...", .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});
+  impl_->menus->RegisterItem("edit", {.label = "Go to Symbol in Editor...", .command_id = "ide.nav.gotoSymbol", .group = "3_nav", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = "Go to Symbol in Workspace...", .command_id = "ide.nav.workspaceSymbols", .group = "3_nav", .order = 30});
+  impl_->menus->RegisterItem("edit", {.label = "Toggle Inline Git Diff", .command_id = "ide.git.toggleInlineDiff", .group = "4_git", .order = 10, .when = "hasActiveDocument"});
 
   impl_->menus->RegisterItem("view", {.label = "Command Palette...", .command_id = "ide.commandPalette", .group = "1_palette", .order = 10});
   impl_->menus->RegisterItem("view", {.label = "Zoom In", .command_id = "ide.view.zoomIn", .group = "3_zoom", .order = 10});
@@ -2819,6 +3017,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   }
   impl_->projects->ResetForWorkspaceChange();
   impl_->languages->ResetForWorkspaceChange();
+  impl_->workbench->ClearNavigationHistory();
   co_await impl_->debug->ResetAndRestoreForWorkspaceAsync();
   impl_->commands->SetContext("hasProjects", false);
 
@@ -2850,12 +3049,17 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenLocalDirectoryAsync(std::strin
 
 Task<bool> IdeRuntime::OpenFileAtPositionAsync(std::string uri, TextPosition position) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  if (const std::string prev_uri = impl_->documents->ActiveUri(); !prev_uri.empty()) {
+    impl_->workbench->RecordNavigationLocation(
+        NavigationLocation{.uri = prev_uri, .position = impl_->workbench->ActiveCursor()}, true);
+  }
   auto opened = co_await impl_->documents->OpenUriAsync(canonical);
   if (!opened.Succeeded()) {
     co_return false;
   }
   impl_->documents->UpdateCursor(canonical, position);
   impl_->workbench->SetActiveCursor(position);
+  impl_->workbench->RecordNavigationLocation(NavigationLocation{.uri = canonical, .position = position}, true);
 
   std::function<bool(TextPosition)> goto_fn;
   if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this); hooks && hooks->uri == canonical) {
@@ -2868,6 +3072,42 @@ Task<bool> IdeRuntime::OpenFileAtPositionAsync(std::string uri, TextPosition pos
     (void)goto_fn(position);
   }
   co_return true;
+}
+
+Task<bool> IdeRuntime::NavigateBackAsync() {
+  std::optional<NavigationLocation> current;
+  if (const std::string active = impl_->documents->ActiveUri(); !active.empty()) {
+    current = NavigationLocation{.uri = active, .position = impl_->workbench->ActiveCursor()};
+  }
+  auto target = detail::WorkbenchInternal::StepNavigateBack(*impl_->workbench, std::move(current));
+  if (!target) {
+    co_return false;
+  }
+  struct NavGuard {
+    std::shared_ptr<WorkbenchController> wb;
+    ~NavGuard() { detail::WorkbenchInternal::SetNavigationSuppress(*wb, false); }
+  };
+  detail::WorkbenchInternal::SetNavigationSuppress(*impl_->workbench, true);
+  NavGuard guard{impl_->workbench};
+  co_return co_await OpenFileAtPositionAsync(target->uri, target->position);
+}
+
+Task<bool> IdeRuntime::NavigateForwardAsync() {
+  std::optional<NavigationLocation> current;
+  if (const std::string active = impl_->documents->ActiveUri(); !active.empty()) {
+    current = NavigationLocation{.uri = active, .position = impl_->workbench->ActiveCursor()};
+  }
+  auto target = detail::WorkbenchInternal::StepNavigateForward(*impl_->workbench, std::move(current));
+  if (!target) {
+    co_return false;
+  }
+  struct NavGuard {
+    std::shared_ptr<WorkbenchController> wb;
+    ~NavGuard() { detail::WorkbenchInternal::SetNavigationSuppress(*wb, false); }
+  };
+  detail::WorkbenchInternal::SetNavigationSuppress(*impl_->workbench, true);
+  NavGuard guard{impl_->workbench};
+  co_return co_await OpenFileAtPositionAsync(target->uri, target->position);
 }
 
 std::string IdeRuntime::OpenDiffView(DiffSessionRequest request) {

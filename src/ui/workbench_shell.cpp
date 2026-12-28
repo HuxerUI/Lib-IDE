@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1873,10 +1874,204 @@ View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime, std::string ac
       });
 }
 
+struct BreadcrumbSymbolBadge final {
+  const char* glyph;
+  Color tint;
+};
+
+BreadcrumbSymbolBadge SymbolBadgeForKind(std::uint32_t kind, const ui::IdePalette& pal, const ThemeSpec& theme) {
+  switch (kind) {
+    case 2: // Module
+    case 3: // Namespace
+    case 4: // Package
+      return {"N", pal.muted_text};
+    case 5: // Class
+      return {"C", theme.colors.primary};
+    case 6: // Method
+    case 9: // Constructor
+      return {"m", pal.git_added};
+    case 7: // Property
+    case 8: // Field
+      return {"f", pal.git_warning};
+    case 10: // Enum
+    case 22: // EnumMember
+      return {"E", pal.git_warning};
+    case 11: // Interface
+      return {"I", theme.colors.primary};
+    case 12: // Function
+      return {"\xC6\x92", pal.git_added};
+    case 13: // Variable
+    case 14: // Constant
+      return {"v", theme.colors.on_surface_variant};
+    case 23: // Struct
+      return {"S", theme.colors.primary};
+    default:
+      return {"\xE2\x80\xA2", pal.muted_text};
+  }
+}
+
+bool RangeContainsPosition(const TextRange& r, const TextPosition& p) noexcept {
+  if (p.line < r.start.line || p.line > r.end.line) {
+    return false;
+  }
+  if (p.line == r.start.line && p.column < r.start.column) {
+    return false;
+  }
+  if (p.line == r.end.line && p.column > r.end.column) {
+    return false;
+  }
+  return true;
+}
+
+std::vector<std::size_t> BuildActiveSymbolChain(
+    const std::vector<sdk::DocumentSymbolEntry>& symbols,
+    TextPosition cursor
+) {
+  std::optional<std::size_t> best_idx;
+  std::uint64_t best_span = std::numeric_limits<std::uint64_t>::max();
+  for (std::size_t i = 0; i < symbols.size(); ++i) {
+    const auto& s = symbols[i];
+    if (!RangeContainsPosition(s.range, cursor)) {
+      continue;
+    }
+    const std::uint64_t line_span =
+        s.range.end.line >= s.range.start.line ? (s.range.end.line - s.range.start.line) : 0ULL;
+    const std::uint64_t col_span =
+        (line_span == 0 && s.range.end.column >= s.range.start.column)
+            ? (s.range.end.column - s.range.start.column)
+            : 0ULL;
+    const std::uint64_t span = (line_span << 20U) + col_span;
+    if (!best_idx || span <= best_span) {
+      best_idx = i;
+      best_span = span;
+    }
+  }
+  std::vector<std::size_t> chain;
+  if (!best_idx) {
+    return chain;
+  }
+  std::size_t cur = *best_idx;
+  for (std::size_t guard = 0; guard < 16U && cur < symbols.size(); ++guard) {
+    chain.push_back(cur);
+    const std::int32_t parent = symbols[cur].parent_index;
+    if (parent < 0 || static_cast<std::size_t>(parent) >= symbols.size() ||
+        static_cast<std::size_t>(parent) == cur) {
+      break;
+    }
+    cur = static_cast<std::size_t>(parent);
+  }
+  std::reverse(chain.begin(), chain.end());
+  return chain;
+}
+
+[[huxerui::composable]]
+View BreadcrumbNavButton(std::shared_ptr<IdeRuntime> runtime, std::string icon_id, std::string command_id,
+    std::string tooltip, bool enabled) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const auto icon = ui::ResolveIdeIcon(icon_id, 12.5F);
+  const Color fg = !enabled
+                       ? ui::WithAlpha(theme.colors.on_surface_variant, 0.30F)
+                       : (static_cast<bool>(hovered) ? theme.colors.on_surface : theme.colors.on_surface_variant);
+
+  View btn = Row {
+    icon ? View(Image(*icon).Tint(fg).With(Frame{.width = 12.5F, .height = 12.5F})) : View{},
+  }.With(
+      Frame{.width = 20.0F, .height = 20.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{enabled && static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
+      CornerRadius(4.0F),
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default),
+      Tooltip(std::move(tooltip))
+  );
+
+  if (!enabled) {
+    return btn;
+  }
+  return std::move(btn)
+      .OnClick([runtime, command_id] { (void)runtime->Commands()->Execute(command_id); })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View BreadcrumbSymbolButton(std::shared_ptr<IdeRuntime> runtime, std::string active_uri,
+    std::shared_ptr<const std::vector<sdk::DocumentSymbolEntry>> all_symbols, std::size_t sym_index) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto anchor = UseViewHandle();
+  auto tasks = UseTaskScope();
+
+  if (!all_symbols || sym_index >= all_symbols->size()) {
+    return View{};
+  }
+  const auto& sym = (*all_symbols)[sym_index];
+  const auto badge = SymbolBadgeForKind(sym.kind, pal, theme);
+
+  return Row {
+    Text(badge.glyph)
+        .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::Bold), .foreground = badge.tint})
+        .LineLimit(1),
+    Text(sym.name)
+        .Style(TextStyle{.font = Font::System(11.5F),
+                         .foreground = static_cast<bool>(hovered) ? theme.colors.on_surface
+                                                                  : theme.colors.on_surface_variant})
+        .LineLimit(1),
+  }.With(
+      anchor,
+      Padding(EdgeInsets::Symmetric(5.0F, 1.5F)),
+      Spacing(4.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent()},
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .OnClick([runtime, active_uri, all_symbols, sym_index, menu, anchor, tasks] {
+        const std::int32_t target_parent = (*all_symbols)[sym_index].parent_index;
+        std::vector<MenuEntry> entries;
+        std::size_t shown = 0;
+        for (std::size_t i = 0; i < all_symbols->size(); ++i) {
+          const auto& candidate = (*all_symbols)[i];
+          if (candidate.parent_index != target_parent) {
+            continue;
+          }
+          const TextPosition target_pos = candidate.selection_range.start;
+          entries.push_back(MenuItem(candidate.name, [runtime, tasks, active_uri, target_pos] {
+                              tasks.Launch([runtime, active_uri, target_pos]() -> Task<void> {
+                                (void)co_await runtime->OpenFileAtPositionAsync(active_uri, target_pos);
+                              });
+                            }).Checked(i == sym_index));
+          if (++shown >= 40U) {
+            break;
+          }
+        }
+        if (!entries.empty()) {
+          menu.Show(anchor, std::move(entries));
+        }
+      })
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
 [[huxerui::composable]]
 View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active_uri) {
   const std::uint64_t settings_rev = runtime->Settings()->ObservableRevision();
   (void)settings_rev;
+  const auto wb = runtime->Workbench();
   const auto doc = runtime->Documents()->Find(active_uri);
   const bool show_breadcrumbs = runtime->Settings()->GetBool("workbench.showBreadcrumbs", true);
   if (!doc || !show_breadcrumbs || doc->is_synthetic) {
@@ -1884,12 +2079,56 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
   }
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto tasks = UseTaskScope();
+
+  const std::uint64_t nav_rev = wb->ObservableNavigationRevision();
+  (void)nav_rev;
+  const bool can_back = wb->CanNavigateBack();
+  const bool can_forward = wb->CanNavigateForward();
+
+  const std::uint64_t git_diff_rev = detail::WorkbenchInternal::ObservableGitDiffRevision(*wb);
+  (void)git_diff_rev;
+  const auto git_stats = detail::WorkbenchInternal::GetEditorGitDiffStats(*wb, active_uri);
+
+  auto cached_symbols = UseState<std::shared_ptr<const std::vector<sdk::DocumentSymbolEntry>>>(nullptr);
+  const std::uint64_t doc_ver = doc->version;
+  const std::string sym_key = active_uri + "#" + std::to_string(doc_ver);
+  Lifecycle([runtime, tasks, active_uri, cached_symbols]() -> std::function<void()> {
+    if (active_uri.empty()) {
+      cached_symbols = nullptr;
+      return [] {};
+    }
+    auto req = tasks.Launch([runtime, active_uri, cached_symbols]() -> Task<void> {
+      auto syms = co_await runtime->Languages()->DocumentSymbolsAsync(active_uri);
+      if (syms.empty()) {
+        cached_symbols = nullptr;
+      } else {
+        cached_symbols = std::make_shared<const std::vector<sdk::DocumentSymbolEntry>>(std::move(syms));
+      }
+    });
+    return [req] { req.Cancel(); };
+  }, sym_key);
+
+  const TextPosition active_cursor = wb->ObservableActiveCursor();
+  const auto sym_ptr = cached_symbols.Get();
+  const std::vector<std::size_t> sym_chain =
+      (sym_ptr && runtime->Documents()->ActiveUri() == active_uri)
+          ? BuildActiveSymbolChain(*sym_ptr, active_cursor)
+          : std::vector<std::size_t>{};
+
   const auto segments = BuildBreadcrumbSegments(runtime, doc);
   const auto chev = ui::ResolveIdeIcon("chevron_right", 11.0F);
   const auto file_icon = ui::ResolveFileIcon(doc->display_name, false, false, 12.5F);
   const Color file_tint = ui::ResolveFileIconTint(doc->display_name, false, pal, theme.colors);
 
   std::vector<View> crumbs;
+  crumbs.push_back(BreadcrumbNavButton(runtime, "arrow_left", "ide.nav.back",
+      ui::UseIdeString(::huxerui_ide::strings::breadcrumb_nav_back_tooltip, "Navigate Back"), can_back));
+  crumbs.push_back(BreadcrumbNavButton(runtime, "arrow_right", "ide.nav.forward",
+      ui::UseIdeString(::huxerui_ide::strings::breadcrumb_nav_forward_tooltip, "Navigate Forward"), can_forward));
+  crumbs.push_back(Column {}.With(Frame{.width = 1.0F, .height = 12.0F}, Background{pal.hairline}));
+
   for (std::size_t i = 0; i < segments.size(); ++i) {
     if (i > 0) {
       crumbs.push_back(chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
@@ -1899,9 +2138,57 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
                          .Key("crumb-" + std::to_string(i) + "-" + segments[i].label));
   }
 
+  for (std::size_t ci = 0; ci < sym_chain.size(); ++ci) {
+    crumbs.push_back(chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
+                          : View(Text(">").Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})));
+    crumbs.push_back(BreadcrumbSymbolButton(runtime, active_uri, sym_ptr, sym_chain[ci])
+                         .Key("symcrumb-" + std::to_string(ci) + "-" + std::to_string(sym_chain[ci])));
+  }
+
+  View git_diff_pill;
+  if (git_stats.hunk_count > 0U || git_stats.inline_diff_active) {
+    const auto diff_icon = ui::ResolveIdeIcon("diff", 11.5F);
+    const Color pill_bg = git_stats.inline_diff_active
+                              ? ui::WithAlpha(theme.colors.primary, dark ? 0.22F : 0.13F)
+                              : pal.hover_bg;
+    const Color icon_tint = git_stats.inline_diff_active ? theme.colors.primary : pal.muted_text;
+    git_diff_pill = Row {
+      diff_icon ? View(Image(*diff_icon).Tint(icon_tint).With(Frame{.width = 11.5F, .height = 11.5F})) : View{},
+      git_stats.added_lines > 0U
+          ? View(Text("+" + std::to_string(git_stats.added_lines))
+                     .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::Medium),
+                                      .foreground = pal.git_added})
+                     .LineLimit(1))
+          : View{},
+      git_stats.deleted_lines > 0U
+          ? View(Text("-" + std::to_string(git_stats.deleted_lines))
+                     .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::Medium),
+                                      .foreground = pal.git_deleted})
+                     .LineLimit(1))
+          : View{},
+      git_stats.inline_diff_active && git_stats.added_lines == 0U && git_stats.deleted_lines == 0U
+          ? View(Text(ui::UseIdeString(::huxerui_ide::strings::breadcrumb_inline_diff_active, "Inline Diff"))
+                     .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::Medium),
+                                      .foreground = theme.colors.primary})
+                     .LineLimit(1))
+          : View{},
+    }.With(
+        Padding(EdgeInsets::Symmetric(6.0F, 1.5F)),
+        Spacing(4.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pill_bg},
+        Border(git_stats.inline_diff_active ? ui::WithAlpha(theme.colors.primary, 0.35F) : Color::Transparent(), 1.0F),
+        CornerRadius(4.0F),
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(ui::UseIdeString(::huxerui_ide::strings::breadcrumb_inline_diff_tooltip, "Toggle Inline Git Diff"))
+    ).OnClick([runtime] { (void)runtime->Commands()->Execute("ide.git.toggleInlineDiff"); })
+     .Key("breadcrumb-git-diff-pill");
+  }
+
   return Column {
     Row {
       Row(std::move(crumbs)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center), Grow()),
+      std::move(git_diff_pill),
       doc->is_read_only
           ? View(Text("Read-Only")
                      .Style(TextStyle{.font = Font::System(10.5F), .foreground = theme.colors.on_surface_variant})
@@ -1911,7 +2198,7 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
           : View{},
     }.With(
         Frame{.height = 24.0F},
-        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
         Spacing(6.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.editor_bg}
@@ -2391,19 +2678,42 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
   auto tasks = UseTaskScope();
   Lifecycle([focus] { focus.RequestFocus(); });
 
-  const std::string query_text = query->text;
+  const std::string raw_query = query->text;
+  std::string query_text = raw_query;
+  std::optional<std::uint32_t> target_line_zero_based;
+  if (const std::size_t colon = raw_query.rfind(':'); colon != std::string::npos && colon > 0 &&
+      colon + 1 < raw_query.size()) {
+    bool all_digits = true;
+    for (std::size_t k = colon + 1; k < raw_query.size(); ++k) {
+      if (raw_query[k] < '0' || raw_query[k] > '9') {
+        all_digits = false;
+        break;
+      }
+    }
+    if (all_digits) {
+      const long parsed = std::strtol(raw_query.c_str() + colon + 1, nullptr, 10);
+      if (parsed > 0) {
+        target_line_zero_based = static_cast<std::uint32_t>(parsed - 1);
+      }
+      query_text = raw_query.substr(0, colon);
+    }
+  }
   const auto matches = runtime->Paths()->Search(query_text, 25);
   const std::size_t count = matches.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
 
-  auto open_selected = [runtime, wb, tasks, matches, active_idx] {
+  auto open_selected = [runtime, wb, tasks, matches, active_idx, target_line_zero_based] {
     if (matches.empty() || active_idx >= matches.size()) {
       return;
     }
     const std::string uri = matches[active_idx].entry.uri;
     wb->SetQuickOpenVisible(false);
-    tasks.Launch([runtime, uri]() -> Task<void> {
-      (void)co_await runtime->Documents()->OpenUriAsync(uri);
+    tasks.Launch([runtime, uri, target_line_zero_based]() -> Task<void> {
+      if (target_line_zero_based) {
+        (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{*target_line_zero_based, 0U});
+      } else {
+        (void)co_await runtime->Documents()->OpenUriAsync(uri);
+      }
     });
   };
 
@@ -2452,7 +2762,25 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   : View{},
               TextField(query)
                   .Placeholder(ui::UseIdeString(::huxerui_ide::strings::quick_open_placeholder, "Go to file by name..."))
-                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                  .OnChanged([wb, query, selected_idx](const TextEditingValue& next) {
+                    if (next.text == "@") {
+                      query = TextEditingValue{};
+                      selected_idx = 0U;
+                      wb->SetSymbolPickerMode(SymbolPickerMode::Document);
+                      return;
+                    }
+                    if (next.text == "#") {
+                      query = TextEditingValue{};
+                      selected_idx = 0U;
+                      wb->SetSymbolPickerMode(SymbolPickerMode::Workspace);
+                      return;
+                    }
+                    if (next.text == ":") {
+                      query = TextEditingValue{};
+                      selected_idx = 0U;
+                      wb->SetGotoLineVisible(true);
+                      return;
+                    }
                     query = next;
                     selected_idx = 0U;
                   })
@@ -2484,7 +2812,8 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                                       std::to_string(count) + " files"))
               .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
               .With(Grow()),
-          Text(ui::UseIdeString(::huxerui_ide::strings::quick_open_hints, "↑↓ navigate · ↵ open · esc close"))
+          Text(ui::UseIdeString(::huxerui_ide::strings::quick_open_prefix_hints,
+                                "@ symbols · # workspace · :line · ↵ open"))
               .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 5.0F)), Background{pal.chrome_bg}),
       }.With(
@@ -2780,6 +3109,547 @@ View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
       .On<ViewEvents::KeyIntercept>([wb](const KeyEvent& ev) {
         if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
           wb->SetGotoLineVisible(false);
+          return true;
+        }
+        return false;
+      });
+}
+
+[[huxerui::composable]]
+View SymbolPickerRow(std::string name, std::string secondary, std::string location_hint, std::uint32_t kind,
+    bool selected, std::function<void()> on_click, std::function<void()> on_hover) {
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = ui::UseIdePalette(theme);
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto badge = SymbolBadgeForKind(kind, pal, theme);
+
+  return Row {
+    Row {
+      Text(badge.glyph)
+          .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::Bold), .foreground = badge.tint})
+          .LineLimit(1),
+    }.With(
+        Frame{.width = 18.0F, .height = 18.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{ui::WithAlpha(badge.tint, dark ? 0.20F : 0.13F)},
+        CornerRadius(4.0F)
+    ),
+    Text(std::move(name))
+        .Style(TextStyle{.font = Font::Monospace(12.5F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
+                         .foreground = theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis),
+    secondary.empty()
+        ? View{}
+        : View(Text(std::move(secondary))
+                   .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::Ellipsis)
+                   .With(Grow())),
+    secondary.empty() ? View(Spacer()) : View{},
+    location_hint.empty()
+        ? View{}
+        : View(Text(std::move(location_hint))
+                   .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
+                   .LineLimit(1)),
+  }.With(
+      Frame{.height = 30.0F},
+      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+      Spacing(8.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{selected ? pal.active_bg : Color::Transparent()},
+      CornerRadius(6.0F),
+      PointerCursor(PointerCursorKind::Hand)
+  )
+      .OnClick(std::move(on_click))
+      .On<ViewEvents::Hover>([on_hover = std::move(on_hover)](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter && on_hover) {
+          on_hover();
+        }
+      });
+}
+
+[[huxerui::composable]]
+View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb = runtime->Workbench();
+  const SymbolPickerMode mode = wb->ObservableSymbolPickerMode();
+  if (mode == SymbolPickerMode::Hidden) {
+    return View{};
+  }
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+
+  auto query = UseState(TextEditingValue{});
+  auto selected_idx = UseState<std::size_t>(0);
+  auto doc_symbols = UseState<std::vector<sdk::DocumentSymbolEntry>>({});
+  auto ws_symbols = UseState<std::vector<sdk::WorkspaceSymbolEntry>>({});
+  auto focus = UseViewHandle();
+  auto tasks = UseTaskScope();
+  const std::string active_uri = runtime->Documents()->ActiveUri();
+  const std::string query_text = query->text;
+
+  Lifecycle([focus] { focus.RequestFocus(); }, mode);
+
+  Lifecycle([runtime, tasks, mode, active_uri, doc_symbols]() -> std::function<void()> {
+    if (mode != SymbolPickerMode::Document || active_uri.empty()) {
+      doc_symbols = {};
+      return [] {};
+    }
+    auto req = tasks.Launch([runtime, active_uri, doc_symbols]() -> Task<void> {
+      auto syms = co_await runtime->Languages()->DocumentSymbolsAsync(active_uri);
+      doc_symbols = std::move(syms);
+    });
+    return [req] { req.Cancel(); };
+  }, mode, active_uri);
+
+  Lifecycle([runtime, tasks, mode, query_text, ws_symbols]() -> std::function<void()> {
+    if (mode != SymbolPickerMode::Workspace) {
+      ws_symbols = {};
+      return [] {};
+    }
+    auto req = tasks.Launch([runtime, query_text, ws_symbols]() -> Task<void> {
+      auto syms = co_await runtime->Languages()->WorkspaceSymbolsAsync(query_text);
+      ws_symbols = std::move(syms);
+    });
+    return [req] { req.Cancel(); };
+  }, mode, query_text);
+
+  auto lower_ascii = [](std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+  };
+  auto matches_subsequence = [&](std::string_view needle_lower, std::string_view hay) -> bool {
+    if (needle_lower.empty()) {
+      return true;
+    }
+    const std::string h = lower_ascii(hay);
+    if (h.find(needle_lower) != std::string::npos) {
+      return true;
+    }
+    std::size_t qi = 0;
+    for (char ch : h) {
+      if (ch == needle_lower[qi]) {
+        ++qi;
+        if (qi == needle_lower.size()) return true;
+      }
+    }
+    return false;
+  };
+
+  struct SymbolMatchItem final {
+    std::string name;
+    std::string secondary;
+    std::string loc_hint;
+    std::uint32_t kind = 0;
+    std::string uri;
+    TextPosition pos{};
+  };
+
+  std::vector<SymbolMatchItem> items;
+  const std::string needle = lower_ascii(query_text);
+  if (mode == SymbolPickerMode::Document) {
+    const auto syms = doc_symbols.Get();
+    for (std::size_t i = 0; i < syms.size(); ++i) {
+      const auto& s = syms[i];
+      if (!matches_subsequence(needle, s.name)) {
+        continue;
+      }
+      std::string container;
+      if (s.parent_index >= 0 && static_cast<std::size_t>(s.parent_index) < syms.size()) {
+        container = syms[static_cast<std::size_t>(s.parent_index)].name;
+      }
+      if (!s.detail.empty()) {
+        container = container.empty() ? s.detail : (container + " · " + s.detail);
+      }
+      items.push_back(SymbolMatchItem{
+          .name = s.name,
+          .secondary = std::move(container),
+          .loc_hint = ":" + std::to_string(s.selection_range.start.line + 1U),
+          .kind = s.kind,
+          .uri = active_uri,
+          .pos = s.selection_range.start,
+      });
+      if (items.size() >= 80U) break;
+    }
+  } else {
+    const auto syms = ws_symbols.Get();
+    for (const auto& s : syms) {
+      if (!needle.empty() && !matches_subsequence(needle, s.name) &&
+          !matches_subsequence(needle, s.container_name)) {
+        continue;
+      }
+      const std::string rel = ui::RelativePathForUri(runtime, s.location.uri);
+      std::string secondary = s.container_name;
+      std::string loc_hint = rel + ":" + std::to_string(s.location.range.start.line + 1U);
+      items.push_back(SymbolMatchItem{
+          .name = s.name,
+          .secondary = std::move(secondary),
+          .loc_hint = std::move(loc_hint),
+          .kind = s.kind,
+          .uri = s.location.uri,
+          .pos = s.location.range.start,
+      });
+      if (items.size() >= 80U) break;
+    }
+  }
+
+  const std::size_t count = items.size();
+  const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  auto jump_selected = [runtime, wb, tasks, items, active_idx] {
+    if (items.empty() || active_idx >= items.size()) {
+      return;
+    }
+    const std::string target_uri = items[active_idx].uri;
+    const TextPosition target_pos = items[active_idx].pos;
+    wb->SetSymbolPickerMode(SymbolPickerMode::Hidden);
+    tasks.Launch([runtime, target_uri, target_pos]() -> Task<void> {
+      (void)co_await runtime->OpenFileAtPositionAsync(target_uri, target_pos);
+    });
+  };
+
+  std::vector<View> rows;
+  rows.reserve(items.size());
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const auto& it = items[i];
+    const std::string target_uri = it.uri;
+    const TextPosition target_pos = it.pos;
+    rows.push_back(SymbolPickerRow(
+                       it.name,
+                       it.secondary,
+                       it.loc_hint,
+                       it.kind,
+                       i == active_idx,
+                       [runtime, wb, tasks, target_uri, target_pos] {
+                         wb->SetSymbolPickerMode(SymbolPickerMode::Hidden);
+                         tasks.Launch([runtime, target_uri, target_pos]() -> Task<void> {
+                           (void)co_await runtime->OpenFileAtPositionAsync(target_uri, target_pos);
+                         });
+                       },
+                       [selected_idx, i] { selected_idx = i; }
+                   ).Key("symrow-" + std::to_string(i) + "-" + it.name));
+  }
+
+  const bool is_doc_mode = mode == SymbolPickerMode::Document;
+  const std::string placeholder =
+      is_doc_mode
+          ? ui::UseIdeString(::huxerui_ide::strings::symbol_doc_placeholder, "Go to symbol in editor...")
+          : ui::UseIdeString(::huxerui_ide::strings::symbol_ws_placeholder, "Search symbols across workspace...");
+  const std::string empty_text =
+      is_doc_mode
+          ? ui::UseIdeString(::huxerui_ide::strings::symbol_doc_empty, "No symbols found in active editor")
+          : (query_text.empty()
+                 ? ui::UseIdeString(::huxerui_ide::strings::symbol_ws_empty, "Type to search workspace symbols")
+                 : ui::UseIdeString(::huxerui_ide::strings::symbol_ws_no_matches, "No matching symbols found"));
+
+  auto mode_chip = [&](std::string label, SymbolPickerMode target_mode) -> View {
+    const bool active = mode == target_mode;
+    return Text(std::move(label))
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+                         .foreground = active ? theme.colors.primary : pal.muted_text})
+        .With(
+            Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
+            Background{active ? ui::WithAlpha(theme.colors.primary, dark ? 0.18F : 0.11F) : Color::Transparent()},
+            CornerRadius(4.0F),
+            PointerCursor(PointerCursorKind::Hand)
+        )
+        .OnClick([wb, query, selected_idx, target_mode] {
+          query = TextEditingValue{};
+          selected_idx = 0U;
+          wb->SetSymbolPickerMode(target_mode);
+        });
+  };
+
+  return Stack {
+    Column {}
+        .With(Background{Color::Rgb(0, 0, 0, dark ? 0.50F : 0.24F)})
+        .OnClick([wb] { wb->SetSymbolPickerMode(SymbolPickerMode::Hidden); }),
+    Stack {
+      Column {
+        Theme(
+            BuildChromelessOverlayFieldTheme(theme, UseEnvironment<TextFieldStyle>()),
+            Row {
+              mode_chip("@", SymbolPickerMode::Document),
+              mode_chip("#", SymbolPickerMode::Workspace),
+              TextField(query)
+                  .Placeholder(placeholder)
+                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                    query = next;
+                    selected_idx = 0U;
+                  })
+                  .OnSubmitted(jump_selected)
+                  .With(focus, Grow()),
+              ShortcutKeycap("Esc"),
+            }.With(
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(6.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
+        ),
+        Divider(),
+        rows.empty()
+            ? View(Text(empty_text)
+                       .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant})
+                       .With(Padding(EdgeInsets::Symmetric(14.0F, 16.0F))))
+            : View(ScrollView(Column(std::move(rows))
+                                  .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
+                                        Spacing(1.0F),
+                                        CrossAlign(CrossAxisAlignment::Stretch)))
+                       .With(Frame{.max_height = 340.0F}, ScrollBar())),
+        Divider(),
+        Row {
+          Text(count == 1
+                   ? ui::UseIdeString(::huxerui_ide::strings::symbol_count_one, "1 symbol")
+                   : ui::UseIdeFormat(StringVariant::Format(::huxerui_ide::strings::symbol_count_fmt, count),
+                                      std::to_string(count) + " symbols"))
+              .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+              .With(Grow()),
+          Text(ui::UseIdeString(::huxerui_ide::strings::symbol_hints, "↑↓ navigate · ↵ jump · esc close"))
+              .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 5.0F)), Background{pal.chrome_bg}),
+      }.With(
+          Frame{.width = 580.0F, .max_width = 620.0F},
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Background{pal.elevated_bg},
+          CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
+          ClipChildren(),
+          ui::IdeCardOutline{
+              .color = is_m3 ? pal.hairline : pal.strong_border,
+              .width = 1.0F,
+              .radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F),
+          },
+          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
+      ).Key("symbol-picker-card"),
+    }.With(
+        Padding(EdgeInsets{.top = 48.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
+        Align(HorizontalAlignment::Center, VerticalAlignment::Start)
+    ),
+  }.With(Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
+      .On<ViewEvents::KeyIntercept>([wb, selected_idx, count, jump_selected](const KeyEvent& ev) {
+        if (ev.type != KeyEventType::Down) {
+          return false;
+        }
+        if (ev.key == Key::Escape) {
+          wb->SetSymbolPickerMode(SymbolPickerMode::Hidden);
+          return true;
+        }
+        if (ev.key == Key::ArrowDown && count > 0) {
+          selected_idx = (static_cast<std::size_t>(selected_idx) + 1) % count;
+          return true;
+        }
+        if (ev.key == Key::ArrowUp && count > 0) {
+          const std::size_t cur = selected_idx;
+          selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
+          return true;
+        }
+        if (ev.key == Key::Enter && count > 0) {
+          jump_selected();
+          return true;
+        }
+        return false;
+      });
+}
+
+[[huxerui::composable]]
+View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
+  const auto wb = runtime->Workbench();
+  const bool visible = wb->ObservableRecentPickerVisible();
+  if (!visible) {
+    return View{};
+  }
+  const auto wb_style = ui::UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ui::ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+
+  auto query = UseState(TextEditingValue{});
+  auto selected_idx = UseState<std::size_t>(0);
+  auto recents = UseState<std::vector<RecentEntry>>({});
+  auto focus = UseViewHandle();
+  auto tasks = UseTaskScope();
+
+  Lifecycle([runtime, tasks, recents, focus]() -> std::function<void()> {
+    focus.RequestFocus();
+    if (auto store = runtime->StateStore()) {
+      auto req = tasks.Launch([store, recents]() -> Task<void> {
+        auto loaded = co_await store->LoadRecentsAsync(25);
+        if (loaded.Succeeded()) {
+          recents = std::move(loaded).Value();
+        }
+      });
+      return [req] { req.Cancel(); };
+    }
+    return [] {};
+  });
+
+  auto lower_ascii = [](std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+  };
+  const std::string needle = lower_ascii(query->text);
+  const auto all_recents = recents.Get();
+  std::vector<RecentEntry> filtered;
+  for (const auto& entry : all_recents) {
+    const std::string disp_path = ui::DisplayPathForUri(entry.uri);
+    if (!needle.empty() && lower_ascii(entry.display_name).find(needle) == std::string::npos &&
+        lower_ascii(disp_path).find(needle) == std::string::npos) {
+      continue;
+    }
+    filtered.push_back(entry);
+  }
+
+  const std::size_t count = filtered.size();
+  const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  auto open_entry = [runtime, wb, tasks](RecentEntry entry) {
+    wb->SetRecentPickerVisible(false);
+    tasks.Launch([runtime, entry = std::move(entry)]() -> Task<void> {
+      if (entry.is_directory) {
+        if (auto local = VfsRegistry::UriToLocalPath(entry.uri)) {
+          (void)co_await runtime->OpenLocalDirectoryAsync(*local);
+          co_return;
+        }
+        auto resolved = co_await runtime->Vfs()->ResolveAsync(entry.uri);
+        if (resolved.Succeeded()) {
+          (void)co_await runtime->OpenWorkspaceFolderAsync(std::move(resolved).Value(), entry.remember_key);
+        }
+      } else {
+        (void)co_await runtime->Documents()->OpenUriAsync(entry.uri);
+      }
+    });
+  };
+
+  auto open_selected = [filtered, active_idx, open_entry] {
+    if (!filtered.empty() && active_idx < filtered.size()) {
+      open_entry(filtered[active_idx]);
+    }
+  };
+
+  const std::string folder_badge = ui::UseIdeString(::huxerui_ide::strings::recent_badge_folder, "Folder");
+  const std::string file_badge = ui::UseIdeString(::huxerui_ide::strings::recent_badge_file, "File");
+  const auto folder_icon = ui::ResolveIdeIcon("folder", 14.0F);
+  const auto clock_icon = ui::ResolveIdeIcon("clock", 15.0F);
+
+  std::vector<View> rows;
+  rows.reserve(filtered.size());
+  for (std::size_t i = 0; i < filtered.size(); ++i) {
+    const auto& entry = filtered[i];
+    const auto icon = entry.is_directory ? folder_icon : ui::ResolveFileIcon(entry.display_name, false, false, 14.0F);
+    const Color tint = entry.is_directory
+                           ? theme.colors.primary
+                           : ui::ResolveFileIconTint(entry.display_name, false, pal, theme.colors);
+    rows.push_back(PaletteRowItem(
+                       entry.display_name,
+                       ui::DisplayPathForUri(entry.uri),
+                       icon,
+                       tint,
+                       entry.is_directory ? folder_badge : file_badge,
+                       i == active_idx,
+                       [open_entry, entry] { open_entry(entry); },
+                       [selected_idx, i] { selected_idx = i; }
+                   ).Key("recent-pick-" + entry.uri));
+  }
+
+  return Stack {
+    Column {}
+        .With(Background{Color::Rgb(0, 0, 0, dark ? 0.50F : 0.24F)})
+        .OnClick([wb] { wb->SetRecentPickerVisible(false); }),
+    Stack {
+      Column {
+        Theme(
+            BuildChromelessOverlayFieldTheme(theme, UseEnvironment<TextFieldStyle>()),
+            Row {
+              clock_icon
+                  ? View(Image(*clock_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
+                  : View{},
+              TextField(query)
+                  .Placeholder(ui::UseIdeString(::huxerui_ide::strings::recent_placeholder,
+                                                "Filter recent workspaces and files..."))
+                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                    query = next;
+                    selected_idx = 0U;
+                  })
+                  .OnSubmitted(open_selected)
+                  .With(focus, Grow()),
+              ShortcutKeycap("Esc"),
+            }.With(
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
+        ),
+        Divider(),
+        rows.empty()
+            ? View(Text(ui::UseIdeString(::huxerui_ide::strings::recent_empty,
+                                         "No recent workspaces or files yet"))
+                       .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant})
+                       .With(Padding(EdgeInsets::Symmetric(14.0F, 16.0F))))
+            : View(ScrollView(Column(std::move(rows))
+                                  .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
+                                        Spacing(1.0F),
+                                        CrossAlign(CrossAxisAlignment::Stretch)))
+                       .With(Frame{.max_height = 340.0F}, ScrollBar())),
+        Divider(),
+        Row {
+          Text(count == 1
+                   ? ui::UseIdeString(::huxerui_ide::strings::recent_count_one, "1 item")
+                   : ui::UseIdeFormat(StringVariant::Format(::huxerui_ide::strings::recent_count_fmt, count),
+                                      std::to_string(count) + " items"))
+              .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+              .With(Grow()),
+          Text(ui::UseIdeString(::huxerui_ide::strings::quick_open_hints, "↑↓ navigate · ↵ open · esc close"))
+              .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 5.0F)), Background{pal.chrome_bg}),
+      }.With(
+          Frame{.width = 560.0F, .max_width = 600.0F},
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Background{pal.elevated_bg},
+          CornerRadius(is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F)),
+          ClipChildren(),
+          ui::IdeCardOutline{
+              .color = is_m3 ? pal.hairline : pal.strong_border,
+              .width = 1.0F,
+              .radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 10.0F),
+          },
+          Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
+      ).Key("open-recent-card"),
+    }.With(
+        Padding(EdgeInsets{.top = 48.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
+        Align(HorizontalAlignment::Center, VerticalAlignment::Start)
+    ),
+  }.With(Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
+      .On<ViewEvents::KeyIntercept>([wb, selected_idx, count, open_selected](const KeyEvent& ev) {
+        if (ev.type != KeyEventType::Down) {
+          return false;
+        }
+        if (ev.key == Key::Escape) {
+          wb->SetRecentPickerVisible(false);
+          return true;
+        }
+        if (ev.key == Key::ArrowDown && count > 0) {
+          selected_idx = (static_cast<std::size_t>(selected_idx) + 1) % count;
+          return true;
+        }
+        if (ev.key == Key::ArrowUp && count > 0) {
+          const std::size_t cur = selected_idx;
+          selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
+          return true;
+        }
+        if (ev.key == Key::Enter && count > 0) {
+          open_selected();
           return true;
         }
         return false;
@@ -3642,6 +4512,10 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
       runtime);
   window.OnShortcut(Key::PageUp, primary, [runtime] { return runtime->Commands()->Execute("ide.editor.previousTab"); },
       runtime);
+  window.OnShortcut(Key::F5, KeyModifiers{.alt = true},
+      [runtime] { return runtime->Commands()->Execute("ide.git.nextChange"); }, runtime);
+  window.OnShortcut(Key::F5, KeyModifiers{.shift = true, .alt = true},
+      [runtime] { return runtime->Commands()->Execute("ide.git.prevChange"); }, runtime);
 
   const ViewportClass vp = UseViewportClass();
   View shell = vp == ViewportClass::Expanded
@@ -3652,6 +4526,8 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
     QuickOpenOverlay(runtime),
     CommandPaletteOverlay(runtime),
     GotoLineOverlay(runtime),
+    SymbolPickerOverlay(runtime),
+    OpenRecentOverlay(runtime),
   }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
       .On<ViewEvents::KeyIntercept>([runtime](const KeyEvent& ev) {
         if (ev.type != KeyEventType::Down || ev.repeat) {

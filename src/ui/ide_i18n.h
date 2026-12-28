@@ -171,6 +171,15 @@ inline std::string UseIdeCommandTitle(std::string_view cmd_id, std::string_view 
   if (cmd_id == "ide.edit.find") return UseIdeString(s::cmd_find_in_file, fallback);
   if (cmd_id == "ide.edit.replace") return UseIdeString(s::cmd_replace_in_file, fallback);
   if (cmd_id == "ide.edit.gotoLine") return UseIdeString(s::cmd_goto_line, fallback);
+  if (cmd_id == "ide.nav.back") return UseIdeString(s::cmd_nav_back, fallback);
+  if (cmd_id == "ide.nav.forward") return UseIdeString(s::cmd_nav_forward, fallback);
+  if (cmd_id == "ide.nav.gotoSymbol") return UseIdeString(s::cmd_goto_symbol, fallback);
+  if (cmd_id == "ide.nav.workspaceSymbols") return UseIdeString(s::cmd_workspace_symbols, fallback);
+  if (cmd_id == "ide.file.openRecent") return UseIdeString(s::cmd_open_recent, fallback);
+  if (cmd_id == "ide.git.nextChange") return UseIdeString(s::cmd_git_next_change, fallback);
+  if (cmd_id == "ide.git.prevChange") return UseIdeString(s::cmd_git_prev_change, fallback);
+  if (cmd_id == "ide.git.revertHunk") return UseIdeString(s::cmd_git_revert_hunk, fallback);
+  if (cmd_id == "ide.git.toggleInlineDiff") return UseIdeString(s::cmd_git_toggle_inline_diff, fallback);
   if (cmd_id == "ide.explorer.focus") return UseIdeString(s::cmd_focus_explorer, fallback);
   if (cmd_id == "ide.search.findInFiles") return UseIdeString(s::cmd_find_in_files, fallback);
   if (cmd_id == "ide.git.focus") return UseIdeString(s::cmd_focus_git, fallback);
@@ -283,6 +292,7 @@ inline std::string UseIdeSettingTitle(std::string_view id, std::string_view fall
   if (id == "editor.renderWhitespace") return UseIdeString(s::setting_editor_render_whitespace_title, fallback);
   if (id == "editor.stickyGutter") return UseIdeString(s::setting_editor_sticky_gutter_title, fallback);
   if (id == "editor.rainbowBrackets") return UseIdeString(s::setting_editor_rainbow_brackets_title, fallback);
+  if (id == "editor.gitGutter") return UseIdeString(s::setting_editor_git_gutter_title, fallback);
   if (id == "diff.defaultViewMode") return UseIdeString(s::setting_diff_default_view_mode_title, fallback);
   if (id == "diff.alignmentMode") return UseIdeString(s::setting_diff_alignment_mode_title, fallback);
   if (id == "diff.collapseUnchanged") return UseIdeString(s::setting_diff_collapse_unchanged_title, fallback);
@@ -315,6 +325,7 @@ inline std::string UseIdeSettingDescription(std::string_view id, std::string_vie
   if (id == "editor.renderWhitespace") return UseIdeString(s::setting_editor_render_whitespace_desc, fallback);
   if (id == "editor.stickyGutter") return UseIdeString(s::setting_editor_sticky_gutter_desc, fallback);
   if (id == "editor.rainbowBrackets") return UseIdeString(s::setting_editor_rainbow_brackets_desc, fallback);
+  if (id == "editor.gitGutter") return UseIdeString(s::setting_editor_git_gutter_desc, fallback);
   if (id == "diff.defaultViewMode") return UseIdeString(s::setting_diff_default_view_mode_desc, fallback);
   if (id == "diff.alignmentMode") return UseIdeString(s::setting_diff_alignment_mode_desc, fallback);
   if (id == "diff.collapseUnchanged") return UseIdeString(s::setting_diff_collapse_unchanged_desc, fallback);

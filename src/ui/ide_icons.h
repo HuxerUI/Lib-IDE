@@ -108,6 +108,8 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "chevron_left") return ic::ToVectorAsset(ic::chevron_left, opts);
   if (icon_id == "arrow_up") return ic::ToVectorAsset(ic::arrow_up, opts);
   if (icon_id == "arrow_down") return ic::ToVectorAsset(ic::arrow_down, opts);
+  if (icon_id == "arrow_left") return ic::ToVectorAsset(ic::arrow_left, opts);
+  if (icon_id == "arrow_right") return ic::ToVectorAsset(ic::arrow_right, opts);
   if (icon_id == "collapse_all") return ic::ToVectorAsset(ic::chevrons_down_up, opts);
   if (icon_id == "expand_all") return ic::ToVectorAsset(ic::chevrons_up_down, opts);
   if (icon_id == "settings") return ic::ToVectorAsset(ic::settings, opts);

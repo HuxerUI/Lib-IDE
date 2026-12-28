@@ -714,6 +714,56 @@ int main() {
     ui.Pump();
   }
 
+  // Symbol Picker, Open Recent overlay, and Breadcrumb Git diff pill / inline diff toggle.
+  {
+    EXPECT(runtime->Commands()->Execute("ide.nav.workspaceSymbols"));
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Key("symbol-picker-card")).Exists());
+    runtime->Workbench()->SetSymbolPickerMode(SymbolPickerMode::Hidden);
+    ui.Pump();
+    EXPECT(!ui.Find(testing::UiSelector::Key("symbol-picker-card")).Exists());
+
+    EXPECT(runtime->Commands()->Execute("ide.file.openRecent"));
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Key("open-recent-card")).Exists());
+    runtime->Workbench()->SetRecentPickerVisible(false);
+    ui.Pump();
+    EXPECT(!ui.Find(testing::UiSelector::Key("open-recent-card")).Exists());
+
+    if (IdeGitService::IsSupported()) {
+      const auto git_ws = temp_dir / "inline_git_repo";
+      std::filesystem::create_directories(git_ws);
+      const auto tracked = git_ws / "hello.cpp";
+      WriteTextFile(tracked, "int alpha() {\n  return 1;\n}\n");
+      std::atomic<bool> git_ready{false};
+      app_scope->Launch([&]() -> Task<void> {
+        auto init_res = co_await runtime->Git()->InitRepositoryAsync(File(git_ws.string()));
+        EXPECT(init_res.Succeeded());
+        auto open_res = co_await runtime->OpenLocalDirectoryAsync(git_ws.string());
+        EXPECT(open_res.Succeeded());
+        EXPECT((co_await runtime->Git()->StageAllAsync()).Succeeded());
+        EXPECT((co_await runtime->Git()->CommitAsync("initial commit")).Succeeded());
+        WriteTextFile(tracked, "int alpha() {\n  return 42;\n}\n");
+        (void)co_await runtime->Git()->RefreshStatusAsync();
+        EXPECT((co_await runtime->Documents()->OpenUriAsync(VfsRegistry::LocalPathToUri(tracked.string()))).Succeeded());
+        git_ready = true;
+      });
+      EXPECT(WaitForCondition(ui, [&] { return git_ready.load(); }));
+      EXPECT(WaitForCondition(ui, [&] {
+        return ui.Find(testing::UiSelector::Key("breadcrumb-git-diff-pill")).Exists();
+      }));
+      EXPECT(runtime->Commands()->Execute("ide.git.toggleInlineDiff"));
+      ui.Pump();
+      ui.Pump();
+      EXPECT(runtime->Commands()->Execute("ide.git.nextChange"));
+      ui.Pump();
+      EXPECT(runtime->Commands()->Execute("ide.git.toggleInlineDiff"));
+      ui.Pump();
+    }
+  }
+
   std::error_code ec;
   std::filesystem::remove_all(temp_dir, ec);
 

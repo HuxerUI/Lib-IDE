@@ -121,6 +121,14 @@ struct ActiveEditorHooks final {
   std::function<void()> format_document;
   /// Toggles a debug breakpoint at the active editor caret line.
   std::function<void()> toggle_breakpoint;
+  /// Jumps to the next Git working-tree diff hunk in the active editor.
+  std::function<bool()> next_git_hunk;
+  /// Jumps to the previous Git working-tree diff hunk in the active editor.
+  std::function<bool()> prev_git_hunk;
+  /// Reverts the Git diff hunk covering the active caret in one undoable edit.
+  std::function<bool()> revert_git_hunk;
+  /// Toggles live CodeEditor inline unified Git diff presentation for the active editor.
+  std::function<bool()> toggle_inline_git_diff;
   /// Dismisses any visible editor language overlays (hover, signature help, references, code actions, rename).
   std::function<bool()> dismiss_overlays;
 };
@@ -302,8 +310,20 @@ struct LanguageInternal final {
       std::string uri, sdk::TextRange range);
   static Task<std::optional<std::vector<sdk::SemanticToken>>> TryAdapterSemanticTokensAsync(LspLanguageAdapter& adapter,
       std::string uri, std::optional<sdk::TextRange> range);
+  static Task<std::vector<sdk::WorkspaceSymbolEntry>> TryAdapterWorkspaceSymbolsAsync(LspLanguageAdapter& adapter,
+      std::string query);
   static void SetAdapterDecorationsRefreshCallback(LspLanguageAdapter& adapter,
       std::function<void(LanguageDecorationRefreshKind kind)> callback);
+};
+
+/// Per-URI live Git working-tree diff summary published by mounted code editors for breadcrumb badges.
+struct EditorGitDiffStats final {
+  std::uint32_t added_lines = 0;
+  std::uint32_t deleted_lines = 0;
+  std::uint32_t hunk_count = 0;
+  bool inline_diff_active = false;
+
+  bool operator==(const EditorGitDiffStats&) const = default;
 };
 
 /// Versioned category focus request emitted by `IdeRuntime::OpenSettingsTab(initial_category)`.
@@ -347,6 +367,15 @@ struct WorkbenchInternal final {
       const DocumentManager& documents);
   static void RestoreEditorLayoutSession(WorkbenchController& controller, const DocumentManager& documents,
       const EditorLayoutNode& root);
+  static void SetEditorGitDiffStats(WorkbenchController& controller, std::string_view uri, EditorGitDiffStats stats);
+  static void ClearEditorGitDiffStats(WorkbenchController& controller, std::string_view uri);
+  static EditorGitDiffStats GetEditorGitDiffStats(const WorkbenchController& controller, std::string_view uri);
+  static State<std::uint64_t> ObservableGitDiffRevision(const WorkbenchController& controller);
+  static std::optional<NavigationLocation> StepNavigateBack(WorkbenchController& controller,
+      std::optional<NavigationLocation> current = std::nullopt);
+  static std::optional<NavigationLocation> StepNavigateForward(WorkbenchController& controller,
+      std::optional<NavigationLocation> current = std::nullopt);
+  static void SetNavigationSuppress(WorkbenchController& controller, bool suppress);
 };
 
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.

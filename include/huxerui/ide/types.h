@@ -387,6 +387,20 @@ struct DocumentSymbolEntry {
   bool operator==(const DocumentSymbolEntry&) const = default;
 };
 
+/// @brief Cross-file symbol match returned by workspace symbol search (`workspace/symbol`).
+struct WorkspaceSymbolEntry {
+  /// Symbol display name.
+  std::string name;
+  /// Optional enclosing namespace, class, or module name.
+  std::string container_name;
+  /// Numeric LSP `SymbolKind` code.
+  std::uint32_t kind = 0;
+  /// Target file URI and source range for jumping to the symbol.
+  Location location;
+
+  bool operator==(const WorkspaceSymbolEntry&) const = default;
+};
+
 /// @brief Executable quick-fix or refactoring action returned by `LanguageProvider::CodeActionsAsync`.
 struct CodeAction {
   /// User-facing action title shown in the light-bulb menu.

@@ -797,9 +797,39 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<bool> find_bar_visible{false};
   detail::ReactiveCell<bool> find_bar_replace_mode{false};
   detail::ReactiveCell<bool> goto_line_visible{false};
+  detail::ReactiveCell<SymbolPickerMode> symbol_picker_mode{SymbolPickerMode::Hidden};
+  detail::ReactiveCell<bool> recent_picker_visible{false};
+  detail::ReactiveCell<std::uint64_t> nav_revision{1};
+  detail::ReactiveCell<std::uint64_t> git_diff_revision{1};
   detail::ReactiveCell<std::string> reveal_explorer_uri{};
   detail::ReactiveCell<std::vector<OutputLogEntry>> output_logs{};
   std::atomic<std::uint64_t> next_log_id{1};
+
+  // Cross-tab Back/Forward cursor navigation stacks (protected by mutex).
+  static constexpr std::size_t kMaxNavigationHistory = 64;
+  static constexpr std::uint32_t kNavigationCoalesceLineDistance = 10;
+  std::vector<NavigationLocation> nav_back;
+  std::vector<NavigationLocation> nav_forward;
+  std::optional<NavigationLocation> nav_current;
+  std::atomic<int> nav_suppress{0};
+
+  // Per-URI Git working-tree diff summary published by active CodeEditor surfaces (protected by mutex).
+  std::map<std::string, detail::EditorGitDiffStats, std::less<>> git_diff_stats;
+
+  static bool IsNavigableUri(std::string_view uri) noexcept {
+    if (uri.empty()) {
+      return false;
+    }
+    return !uri.starts_with("settings://") && !uri.starts_with("extension://") && !uri.starts_with("diff://");
+  }
+
+  void DismissAllModalOverlaysExcept(int keep) {
+    if (keep != 1) quick_open_visible.Set(false);
+    if (keep != 2) command_palette_visible.Set(false);
+    if (keep != 3) goto_line_visible.Set(false);
+    if (keep != 4) symbol_picker_mode.Set(SymbolPickerMode::Hidden);
+    if (keep != 5) recent_picker_visible.Set(false);
+  }
 
   std::string FirstPanelInZone(PanelZone zone) const {
     std::map<std::string, PanelZone, std::less<>> overrides_copy;
@@ -1376,8 +1406,7 @@ bool WorkbenchController::JoinAllEditorGroups() {
 bool WorkbenchController::IsQuickOpenVisible() const { return impl_->quick_open_visible.Get(); }
 void WorkbenchController::SetQuickOpenVisible(bool visible) {
   if (visible) {
-    impl_->command_palette_visible.Set(false);
-    impl_->goto_line_visible.Set(false);
+    impl_->DismissAllModalOverlaysExcept(1);
   }
   impl_->quick_open_visible.Set(visible);
 }
@@ -1385,8 +1414,7 @@ void WorkbenchController::SetQuickOpenVisible(bool visible) {
 bool WorkbenchController::IsCommandPaletteVisible() const { return impl_->command_palette_visible.Get(); }
 void WorkbenchController::SetCommandPaletteVisible(bool visible) {
   if (visible) {
-    impl_->quick_open_visible.Set(false);
-    impl_->goto_line_visible.Set(false);
+    impl_->DismissAllModalOverlaysExcept(2);
   }
   impl_->command_palette_visible.Set(visible);
 }
@@ -1418,10 +1446,87 @@ void WorkbenchController::SetFindBarVisible(bool visible, bool replace_mode) {
 bool WorkbenchController::IsGotoLineVisible() const { return impl_->goto_line_visible.Get(); }
 void WorkbenchController::SetGotoLineVisible(bool visible) {
   if (visible) {
-    impl_->quick_open_visible.Set(false);
-    impl_->command_palette_visible.Set(false);
+    impl_->DismissAllModalOverlaysExcept(3);
   }
   impl_->goto_line_visible.Set(visible);
+}
+
+SymbolPickerMode WorkbenchController::GetSymbolPickerMode() const { return impl_->symbol_picker_mode.Get(); }
+void WorkbenchController::SetSymbolPickerMode(SymbolPickerMode mode) {
+  if (mode != SymbolPickerMode::Hidden) {
+    impl_->DismissAllModalOverlaysExcept(4);
+  }
+  impl_->symbol_picker_mode.Set(mode);
+}
+
+bool WorkbenchController::IsRecentPickerVisible() const { return impl_->recent_picker_visible.Get(); }
+void WorkbenchController::SetRecentPickerVisible(bool visible) {
+  if (visible) {
+    impl_->DismissAllModalOverlaysExcept(5);
+  }
+  impl_->recent_picker_visible.Set(visible);
+}
+
+void WorkbenchController::RecordNavigationLocation(NavigationLocation location, bool force) {
+  if (impl_->nav_suppress.load(std::memory_order_acquire) > 0) {
+    return;
+  }
+  location.uri = VfsRegistry::NormalizeUri(location.uri);
+  if (!Impl::IsNavigableUri(location.uri)) {
+    return;
+  }
+  bool changed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->nav_current) {
+      impl_->nav_current = std::move(location);
+      changed = true;
+    } else if (*impl_->nav_current == location) {
+      return;
+    } else {
+      const bool same_file = impl_->nav_current->uri == location.uri;
+      const std::uint32_t line_diff =
+          impl_->nav_current->position.line > location.position.line
+              ? (impl_->nav_current->position.line - location.position.line)
+              : (location.position.line - impl_->nav_current->position.line);
+      if (same_file && !force && line_diff < Impl::kNavigationCoalesceLineDistance) {
+        impl_->nav_current = std::move(location);
+        return;
+      }
+      if (impl_->nav_back.empty() || impl_->nav_back.back() != *impl_->nav_current) {
+        impl_->nav_back.push_back(*impl_->nav_current);
+        if (impl_->nav_back.size() > Impl::kMaxNavigationHistory) {
+          impl_->nav_back.erase(impl_->nav_back.begin());
+        }
+      }
+      impl_->nav_current = std::move(location);
+      impl_->nav_forward.clear();
+      changed = true;
+    }
+  }
+  if (changed) {
+    impl_->nav_revision.Set(impl_->nav_revision.Get() + 1U);
+  }
+}
+
+bool WorkbenchController::CanNavigateBack() const {
+  std::lock_guard lock(impl_->mutex);
+  return !impl_->nav_back.empty();
+}
+
+bool WorkbenchController::CanNavigateForward() const {
+  std::lock_guard lock(impl_->mutex);
+  return !impl_->nav_forward.empty();
+}
+
+void WorkbenchController::ClearNavigationHistory() {
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->nav_back.clear();
+    impl_->nav_forward.clear();
+    impl_->nav_current.reset();
+  }
+  impl_->nav_revision.Set(impl_->nav_revision.Get() + 1U);
 }
 
 void WorkbenchController::RevealInExplorer(std::string uri) {
@@ -1504,6 +1609,15 @@ State<bool> WorkbenchController::ObservableFindBarReplaceMode() const {
   return impl_->find_bar_replace_mode.Observable();
 }
 State<bool> WorkbenchController::ObservableGotoLineVisible() const { return impl_->goto_line_visible.Observable(); }
+State<SymbolPickerMode> WorkbenchController::ObservableSymbolPickerMode() const {
+  return impl_->symbol_picker_mode.Observable();
+}
+State<bool> WorkbenchController::ObservableRecentPickerVisible() const {
+  return impl_->recent_picker_visible.Observable();
+}
+State<std::uint64_t> WorkbenchController::ObservableNavigationRevision() const {
+  return impl_->nav_revision.Observable();
+}
 State<std::string> WorkbenchController::ObservableRevealExplorerUri() const {
   return impl_->reveal_explorer_uri.Observable();
 }
@@ -2082,6 +2196,119 @@ void WorkbenchInternal::RestoreEditorLayoutSession(WorkbenchController& controll
   }
 
   controller.impl_->NotifyLayoutAndSyncDocs(docs, group_count, sync_uri, {});
+}
+
+void WorkbenchInternal::SetEditorGitDiffStats(WorkbenchController& controller, std::string_view uri,
+    EditorGitDiffStats stats) {
+  const std::string key = VfsRegistry::NormalizeUri(uri);
+  bool changed = false;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    const auto it = controller.impl_->git_diff_stats.find(key);
+    if (it == controller.impl_->git_diff_stats.end() || it->second != stats) {
+      controller.impl_->git_diff_stats[key] = stats;
+      changed = true;
+    }
+  }
+  if (changed) {
+    controller.impl_->git_diff_revision.Set(controller.impl_->git_diff_revision.Get() + 1U);
+  }
+}
+
+void WorkbenchInternal::ClearEditorGitDiffStats(WorkbenchController& controller, std::string_view uri) {
+  const std::string key = VfsRegistry::NormalizeUri(uri);
+  bool changed = false;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    changed = controller.impl_->git_diff_stats.erase(key) > 0;
+  }
+  if (changed) {
+    controller.impl_->git_diff_revision.Set(controller.impl_->git_diff_revision.Get() + 1U);
+  }
+}
+
+EditorGitDiffStats WorkbenchInternal::GetEditorGitDiffStats(const WorkbenchController& controller,
+    std::string_view uri) {
+  const std::string key = VfsRegistry::NormalizeUri(uri);
+  std::lock_guard lock(controller.impl_->mutex);
+  if (const auto it = controller.impl_->git_diff_stats.find(key); it != controller.impl_->git_diff_stats.end()) {
+    return it->second;
+  }
+  return {};
+}
+
+State<std::uint64_t> WorkbenchInternal::ObservableGitDiffRevision(const WorkbenchController& controller) {
+  return controller.impl_->git_diff_revision.Observable();
+}
+
+std::optional<NavigationLocation> WorkbenchInternal::StepNavigateBack(WorkbenchController& controller,
+    std::optional<NavigationLocation> current) {
+  std::optional<NavigationLocation> target;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    if (controller.impl_->nav_back.empty()) {
+      return std::nullopt;
+    }
+    std::optional<NavigationLocation> departure = controller.impl_->nav_current;
+    if (current) {
+      current->uri = VfsRegistry::NormalizeUri(current->uri);
+      if (WorkbenchController::Impl::IsNavigableUri(current->uri)) {
+        departure = std::move(current);
+      }
+    }
+    target = std::move(controller.impl_->nav_back.back());
+    controller.impl_->nav_back.pop_back();
+    if (departure && *departure != *target) {
+      if (controller.impl_->nav_forward.empty() || controller.impl_->nav_forward.back() != *departure) {
+        controller.impl_->nav_forward.push_back(std::move(*departure));
+        if (controller.impl_->nav_forward.size() > WorkbenchController::Impl::kMaxNavigationHistory) {
+          controller.impl_->nav_forward.erase(controller.impl_->nav_forward.begin());
+        }
+      }
+    }
+    controller.impl_->nav_current = *target;
+  }
+  controller.impl_->nav_revision.Set(controller.impl_->nav_revision.Get() + 1U);
+  return target;
+}
+
+std::optional<NavigationLocation> WorkbenchInternal::StepNavigateForward(WorkbenchController& controller,
+    std::optional<NavigationLocation> current) {
+  std::optional<NavigationLocation> target;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    if (controller.impl_->nav_forward.empty()) {
+      return std::nullopt;
+    }
+    std::optional<NavigationLocation> departure = controller.impl_->nav_current;
+    if (current) {
+      current->uri = VfsRegistry::NormalizeUri(current->uri);
+      if (WorkbenchController::Impl::IsNavigableUri(current->uri)) {
+        departure = std::move(current);
+      }
+    }
+    target = std::move(controller.impl_->nav_forward.back());
+    controller.impl_->nav_forward.pop_back();
+    if (departure && *departure != *target) {
+      if (controller.impl_->nav_back.empty() || controller.impl_->nav_back.back() != *departure) {
+        controller.impl_->nav_back.push_back(std::move(*departure));
+        if (controller.impl_->nav_back.size() > WorkbenchController::Impl::kMaxNavigationHistory) {
+          controller.impl_->nav_back.erase(controller.impl_->nav_back.begin());
+        }
+      }
+    }
+    controller.impl_->nav_current = *target;
+  }
+  controller.impl_->nav_revision.Set(controller.impl_->nav_revision.Get() + 1U);
+  return target;
+}
+
+void WorkbenchInternal::SetNavigationSuppress(WorkbenchController& controller, bool suppress) {
+  if (suppress) {
+    controller.impl_->nav_suppress.fetch_add(1, std::memory_order_acq_rel);
+  } else {
+    controller.impl_->nav_suppress.fetch_sub(1, std::memory_order_acq_rel);
+  }
 }
 
 } // namespace detail
