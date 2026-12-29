@@ -20,10 +20,15 @@
 
 #include <huxerui/ide/storage.h>
 #include <huxerui/ide/subscription.h>
+#include <huxerui/resource.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
 
 namespace huxerui::ide {
+
+namespace detail {
+struct SettingsInternal;
+} // namespace detail
 
 /// @brief Value widget kind determining validation and editor control rendered in the Settings UI.
 enum class SettingKind : std::uint8_t {
@@ -46,19 +51,38 @@ using SettingValue = std::variant<bool, std::int64_t, double, std::string>;
 struct SettingEnumOption {
   /// Canonical serialized string value stored when selected.
   std::string value;
-  /// Concise user-facing label shown in the Settings control.
-  std::string label;
-  /// Optional short helper caption explaining the option.
-  std::string description;
+  /// Concise user-facing label shown in the Settings control (literal string or `StringResource`).
+  StringVariant label;
+  /// Optional short helper caption explaining the option (literal string or `StringResource`).
+  StringVariant description;
 
   bool operator==(const SettingEnumOption&) const = default;
 };
 
+/// @brief Metadata for a top-level Settings category (ordering, icon, and localized display title).
+///
+/// Built-in categories (`"Appearance"`, `"Keymap"`, `"Editor"`, etc.) are registered automatically.
+/// Host applications may register custom categories via `SettingsRegistry::RegisterCategory()`.
+/// Unregistered category identifiers referenced by `SettingDescriptor::category` still appear
+/// automatically using their identifier as the fallback title and a default `"sliders"` icon.
+struct SettingCategoryDescriptor {
+  /// Stable canonical category identifier referenced by `SettingDescriptor::category` and `OpenSettingsTab()`.
+  std::string id;
+  /// User-facing category title shown in the Settings navigation rail (literal string or `StringResource`).
+  StringVariant title;
+  /// Optional logical icon identifier resolved by `IdeRuntime::ResolveIcon()` (defaults to `"sliders"` when empty).
+  std::string icon_id;
+  /// Relative ordering weight in the Settings navigation rail (lower appears first; default `200`).
+  std::int32_t order = 200;
+
+  bool operator==(const SettingCategoryDescriptor&) const = default;
+};
+
 /// @brief Schema descriptor for one built-in or plugin-contributed IDE setting.
 ///
-/// Settings are organized hierarchically into `category` (top-level navigation node,
+/// Settings are organized hierarchically into `category` (top-level canonical navigation key,
 /// such as `"Editor"` or `"Extensions"`) and `subcategory` (second-level section header,
-/// such as `"Typography"` or `"Clice C++"`).
+/// literal string or `StringResource`, empty for the category's default general section).
 ///
 /// @code{.cpp}
 /// runtime->Settings()->Register(SettingDescriptor{
@@ -75,14 +99,14 @@ struct SettingEnumOption {
 struct SettingDescriptor {
   /// Globally unique dot-separated identifier (for example `"editor.fontSize"`).
   std::string id;
-  /// Top-level category displayed in the Settings navigation tree (for example `"Editor"`).
+  /// Top-level canonical category identifier (for example `"Editor"`, `"Keymap"`, `"Extensions"`).
   std::string category;
-  /// Second-level grouping inside `category` (for example `"Typography"` or plugin display name).
-  std::string subcategory;
-  /// Human-readable setting label.
-  std::string title;
-  /// Multi-word explanation displayed beneath `title`.
-  std::string description;
+  /// Second-level grouping header inside `category` (literal string or `StringResource`; empty = default section).
+  StringVariant subcategory;
+  /// Human-readable setting label (literal string or localized `StringResource`).
+  StringVariant title;
+  /// Multi-word explanation displayed beneath `title` (literal string or localized `StringResource`).
+  StringVariant description;
   /// Additional search keywords improving Settings search recall.
   std::vector<std::string> keywords;
   /// Value kind and corresponding Settings UI control.
@@ -109,10 +133,14 @@ struct SettingDescriptor {
 
 /// @brief Hierarchical summary of a top-level Settings category for left-rail navigation rendering.
 struct SettingCategoryInfo {
-  /// Category title (for example `"Editor"`, `"Diff Viewer"`, `"Extensions"`).
-  std::string name;
-  /// Ordered distinct subcategory titles inside this category.
-  std::vector<std::string> subcategories;
+  /// Canonical category identifier (for example `"Editor"`, `"Diff Viewer"`, `"Extensions"`).
+  std::string id;
+  /// User-facing category title (from `SettingCategoryDescriptor::title`, falling back to `id`).
+  StringVariant title;
+  /// Logical icon identifier for the navigation rail (defaults to `"sliders"`).
+  std::string icon_id;
+  /// Ordered distinct subcategory titles inside this category (`StringVariant{}` represents the default section).
+  std::vector<StringVariant> subcategories;
   /// Total number of settings registered under this category.
   std::size_t total_count = 0;
   /// Number of settings in this category currently modified away from their defaults.
@@ -140,6 +168,15 @@ public:
   ~SettingsRegistry();
 
   // Schema Registration (Core & Plugin Extensibility)
+
+  /// @brief Registers or replaces metadata (localized title, icon, sort order) for a top-level Settings category.
+  /// @param descriptor Category metadata keyed by `descriptor.id` (must be non-empty).
+  void RegisterCategory(SettingCategoryDescriptor descriptor);
+
+  /// @brief Removes explicit metadata for `category_id` (existing settings keep appearing under fallback defaults).
+  /// @param category_id Canonical category identifier.
+  /// @return `true` if explicit metadata for `category_id` existed and was removed.
+  bool UnregisterCategory(std::string_view category_id);
 
   /// @brief Registers or replaces a setting schema descriptor.
   /// @param descriptor Complete schema definition (`id` must be non-empty).
@@ -241,6 +278,7 @@ public:
   State<std::uint64_t> ObservableRevision() const;
 
 private:
+  friend struct detail::SettingsInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

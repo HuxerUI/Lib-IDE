@@ -8,7 +8,9 @@
 #include <cctype>
 #include <cmath>
 #include <iomanip>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -19,20 +21,6 @@
 
 namespace huxerui::ide::ui {
 namespace {
-
-std::string CategoryIconId(std::string_view cat) noexcept {
-  if (cat == "Appearance") return "sun";
-  if (cat == "Keymap") return "keyboard";
-  if (cat == "Editor") return "code";
-  if (cat == "Diff Viewer") return "diff";
-  if (cat == "Source Control") return "git_branch";
-  if (cat == "Terminal") return "terminal";
-  if (cat == "Workbench") return "panel_left";
-  if (cat == "Language") return "sparkles";
-  if (cat == "Debug") return "bug";
-  if (cat == "Extensions") return "extensions";
-  return "sliders";
-}
 
 std::string FormatNumericValue(const SettingDescriptor& desc, const SettingValue& val) {
   std::ostringstream oss;
@@ -138,7 +126,7 @@ struct SettingsNavNode final {
   std::string key;
   std::string label;
   std::string category;
-  std::string subcategory;
+  std::optional<StringVariant> subcategory;
   std::string icon_id;
   std::size_t count = 0;
   std::size_t modified_count = 0;
@@ -250,12 +238,16 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
     }
     case SettingKind::Enum: {
       const std::string cur_val = std::holds_alternative<std::string>(current) ? std::get<std::string>(current) : std::string{};
-      std::vector<SettingEnumOption> localized_opts;
+      struct ResolvedEnumOption {
+        std::string value;
+        std::string label;
+      };
+      std::vector<ResolvedEnumOption> localized_opts;
       localized_opts.reserve(desc.enum_options.size());
       for (const auto& opt : desc.enum_options) {
-        localized_opts.push_back(SettingEnumOption{
+        localized_opts.push_back(ResolvedEnumOption{
             .value = opt.value,
-            .label = UseIdeSettingEnumLabel(id, opt.value, opt.label),
+            .label = UseIdeText(opt.label, opt.value),
         });
       }
       if (localized_opts.size() <= 3 && !localized_opts.empty()) {
@@ -326,8 +318,8 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
 
   const auto reset_icon = ResolveIdeIcon("rotate_ccw", 12.5F);
   const std::string reset_tip = UseIdeString(::huxerui_ide::strings::settings_reset_to_default, "Reset to Default");
-  const std::string loc_title = UseIdeSettingTitle(desc.id, desc.title);
-  const std::string loc_desc = UseIdeSettingDescription(desc.id, desc.description);
+  const std::string loc_title = UseIdeText(desc.title, desc.id);
+  const std::string loc_desc = UseIdeText(desc.description);
   View reset_btn;
   if (modified && reset_icon) {
     reset_btn = IconButton(*reset_icon, reset_tip)
@@ -413,7 +405,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   auto query = UseState(TextEditingValue{});
   auto modified_only = UseState(false);
   auto selected_cat = UseState<std::string>(std::string(cat_req.category)); // empty = All Settings
-  auto selected_sub = UseState<std::string>(std::string{});
+  auto selected_sub = UseState<std::optional<StringVariant>>(std::nullopt);
   auto collapsed_cats = UseState<std::set<std::string, std::less<>>>({});
   auto applied_cat_seq = UseState<std::uint64_t>(std::uint64_t{cat_req.seq});
 
@@ -423,7 +415,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
           applied_cat_seq = cat_req.seq;
           if (!cat_req.category.empty()) {
             selected_cat = cat_req.category;
-            selected_sub = std::string{};
+            selected_sub = std::nullopt;
             query = TextEditingValue{};
           }
         }
@@ -431,15 +423,45 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       cat_req.seq
   );
 
+  namespace s = ::huxerui_ide::strings;
   const auto categories = registry->Categories();
+  std::map<std::string, StringVariant, std::less<>> cat_title_by_id;
+  for (const auto& cat : categories) {
+    cat_title_by_id[cat.id] = cat.title;
+  }
+  auto resolve_cat_label = [&](const std::string& cat_id) -> std::string {
+    if (const auto it = cat_title_by_id.find(cat_id); it != cat_title_by_id.end()) {
+      return UseIdeText(it->second, cat_id);
+    }
+    return cat_id;
+  };
+  auto resolve_cat_default = [&](const std::string& cat_id) -> std::string {
+    if (const auto it = cat_title_by_id.find(cat_id); it != cat_title_by_id.end()) {
+      return GetIdeDefaultText(it->second);
+    }
+    return {};
+  };
+  auto resolve_sub_label = [&](const StringVariant& sub) -> std::string {
+    if (sub == StringVariant{}) {
+      return UseIdeString(s::setting_sub_general, "General");
+    }
+    return UseIdeText(sub);
+  };
+  auto resolve_sub_default = [&](const StringVariant& sub) -> std::string {
+    if (sub == StringVariant{}) {
+      return "General";
+    }
+    return GetIdeDefaultText(sub);
+  };
+
   const std::size_t total_modified = registry->ModifiedCount();
   const std::string q_text = query->text;
   const bool mod_filter = modified_only;
   const std::string cur_cat = selected_cat;
-  const std::string cur_sub = selected_sub;
+  const std::optional<StringVariant> cur_sub = selected_sub;
 
   // Compute filtered settings list (matches both canonical English and localized display text).
-  auto matched = q_text.empty() ? registry->Search("", mod_filter) : registry->Search("", mod_filter);
+  auto matched = registry->Search("", mod_filter);
   std::vector<SettingDescriptor> visible;
   visible.reserve(matched.size());
   std::string q_lower;
@@ -461,15 +483,19 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     if (q_text.empty()) {
       if (!cur_cat.empty()) {
         if (d.category != cur_cat) continue;
-        if (!cur_sub.empty() && d.subcategory != cur_sub) continue;
+        if (cur_sub.has_value() && d.subcategory != *cur_sub) continue;
       }
     } else {
-      bool hit = contains_ci(d.id) || contains_ci(d.title) || contains_ci(d.description) ||
-                 contains_ci(d.category) || contains_ci(d.subcategory) || contains_ci(d.plugin_id) ||
-                 contains_ci(UseIdeSettingTitle(d.id, d.title)) ||
-                 contains_ci(UseIdeSettingDescription(d.id, d.description)) ||
-                 contains_ci(UseIdeSettingCategory(d.category)) ||
-                 contains_ci(UseIdeSettingSubcategory(d.subcategory));
+      bool hit = contains_ci(d.id) ||
+                 contains_ci(UseIdeText(d.title, d.id)) ||
+                 contains_ci(GetIdeDefaultText(d.title)) ||
+                 contains_ci(UseIdeText(d.description)) ||
+                 contains_ci(GetIdeDefaultText(d.description)) ||
+                 contains_ci(d.category) || contains_ci(d.plugin_id) ||
+                 contains_ci(resolve_cat_label(d.category)) ||
+                 contains_ci(resolve_cat_default(d.category)) ||
+                 contains_ci(resolve_sub_label(d.subcategory)) ||
+                 contains_ci(resolve_sub_default(d.subcategory));
       if (!hit) {
         for (const auto& kw : d.keywords) {
           if (contains_ci(kw)) {
@@ -485,15 +511,19 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   // Group visible settings by (category, subcategory).
   std::vector<View> setting_sections;
+  bool has_last_section = false;
   std::string last_cat;
-  std::string last_sub;
+  StringVariant last_sub;
+  std::size_t section_idx = 0;
   for (const auto& desc : visible) {
-    if (desc.category != last_cat || desc.subcategory != last_sub) {
+    if (!has_last_section || desc.category != last_cat || desc.subcategory != last_sub) {
+      has_last_section = true;
       last_cat = desc.category;
       last_sub = desc.subcategory;
+      const std::string sub_key = resolve_sub_default(desc.subcategory);
       setting_sections.push_back(
           Row {
-            Text(UseIdeSettingCategory(desc.category) + "  ›  " + UseIdeSettingSubcategory(desc.subcategory))
+            Text(resolve_cat_label(desc.category) + "  ›  " + resolve_sub_label(desc.subcategory))
                 .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
                                  .foreground = pal.muted_text})
                 .With(Grow()),
@@ -502,8 +532,9 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                                  .right = 10.0F,
                                  .bottom = 4.0F,
                                  .left = 10.0F})
-          ).Key("sec-" + desc.category + "-" + desc.subcategory)
+          ).Key("sec-" + desc.category + "-" + (sub_key.empty() ? std::to_string(section_idx) : sub_key))
       );
+      ++section_idx;
       setting_sections.push_back(Divider());
     }
     setting_sections.push_back(SettingDescriptorRowView(registry, desc, true).Key("set-" + desc.id));
@@ -517,9 +548,8 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     setting_sections.push_back(
         Column {
           Text(mod_filter
-                   ? UseIdeString(::huxerui_ide::strings::settings_empty_modified,
-                                  "No modified settings match your filter.")
-                   : UseIdeString(::huxerui_ide::strings::settings_empty_search, "No settings match your search."))
+                   ? UseIdeString(s::settings_empty_modified, "No modified settings match your filter.")
+                   : UseIdeString(s::settings_empty_search, "No settings match your search."))
               .Style(TextStyle{.font = Font::System(12.5F), .foreground = theme.colors.on_surface_variant}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 28.0F)), CrossAlign(CrossAxisAlignment::Center))
     );
@@ -531,7 +561,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   {
     auto all_node = std::make_shared<SettingsNavNode>();
     all_node->key = "cat-all";
-    all_node->label = UseIdeString(::huxerui_ide::strings::settings_all, "All Settings");
+    all_node->label = UseIdeString(s::settings_all, "All Settings");
     all_node->icon_id = "settings";
     all_node->count = registry->AllDescriptors().size();
     all_node->modified_count = total_modified;
@@ -539,21 +569,22 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   }
   for (const auto& cat : categories) {
     auto cat_node = std::make_shared<SettingsNavNode>();
-    cat_node->key = "cat-" + cat.name;
-    cat_node->label = UseIdeSettingCategory(cat.name);
-    cat_node->category = cat.name;
-    cat_node->icon_id = CategoryIconId(cat.name);
+    cat_node->key = "cat-" + cat.id;
+    cat_node->label = UseIdeText(cat.title, cat.id);
+    cat_node->category = cat.id;
+    cat_node->icon_id = cat.icon_id.empty() ? std::string("sliders") : cat.icon_id;
     cat_node->count = cat.total_count;
     cat_node->modified_count = cat.modified_count;
 
     const bool has_subs = cat.subcategories.size() > 1 ||
-                          (cat.subcategories.size() == 1 && cat.subcategories.front() != "General");
+                          (cat.subcategories.size() == 1 && cat.subcategories.front() != StringVariant{});
     if (has_subs) {
-      for (const auto& sub : cat.subcategories) {
+      for (std::size_t sub_idx = 0; sub_idx < cat.subcategories.size(); ++sub_idx) {
+        const auto& sub = cat.subcategories[sub_idx];
         auto sub_node = std::make_shared<SettingsNavNode>();
-        sub_node->key = "sub-" + cat.name + "-" + sub;
-        sub_node->label = UseIdeSettingSubcategory(sub);
-        sub_node->category = cat.name;
+        sub_node->key = "sub-" + cat.id + "-" + std::to_string(sub_idx);
+        sub_node->label = resolve_sub_label(sub);
+        sub_node->category = cat.id;
         sub_node->subcategory = sub;
         sub_node->is_subcategory = true;
         cat_node->children.push_back(std::move(sub_node));
@@ -567,7 +598,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   std::size_t current_cat_modified = 0;
   if (!cur_cat.empty()) {
     for (const auto& cat : categories) {
-      if (cat.name == cur_cat) {
+      if (cat.id == cur_cat) {
         current_cat_modified = cat.modified_count;
         break;
       }
@@ -579,7 +610,6 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const float search_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
-  namespace s = ::huxerui_ide::strings;
   TextField search_field =
       TextField(query)
           .Placeholder(UseIdeString(s::settings_search_placeholder,
@@ -634,7 +664,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
         ? SettingsToolbarIconButton(
               *reset_icon,
               UseIdeFormat(StringVariant::Format(s::settings_reset_category_tooltip_fmt,
-                                                 UseIdeSettingCategory(cur_cat),
+                                                 resolve_cat_label(cur_cat),
                                                  current_cat_modified),
                            "Reset \"" + cur_cat + "\" (" + std::to_string(current_cat_modified) + ") to Defaults"),
               [registry, cur_cat] { (void)registry->ResetCategory(cur_cat); }
@@ -681,13 +711,13 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     std::vector<View> chips;
     chips.push_back(Chip(UseIdeString(s::common_all, "All"), cur_cat.empty()).OnChanged([selected_cat, selected_sub](bool) {
       selected_cat = std::string{};
-      selected_sub = std::string{};
+      selected_sub = std::nullopt;
     }));
     for (const auto& cat : categories) {
-      const std::string cname = cat.name;
-      chips.push_back(Chip(UseIdeSettingCategory(cname), cur_cat == cname).OnChanged([selected_cat, selected_sub, cname](bool) {
-        selected_cat = cname;
-        selected_sub = std::string{};
+      const std::string cid = cat.id;
+      chips.push_back(Chip(UseIdeText(cat.title, cid), cur_cat == cid).OnChanged([selected_cat, selected_sub, cid](bool) {
+        selected_cat = cid;
+        selected_sub = std::nullopt;
       }));
     }
     return Column {
@@ -732,8 +762,8 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
               } else {
                 next.insert(node->category);
                 if (static_cast<std::string>(selected_cat) == node->category &&
-                    !static_cast<std::string>(selected_sub).empty()) {
-                  selected_sub = std::string{};
+                    static_cast<std::optional<StringVariant>>(selected_sub).has_value()) {
+                  selected_sub = std::nullopt;
                 }
               }
               collapsed_cats = std::move(next);

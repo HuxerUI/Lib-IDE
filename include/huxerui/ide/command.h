@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <huxerui/event.h>
+#include <huxerui/resource.h>
 #include <huxerui/state.h>
 #include <huxerui/window.h>
 
@@ -119,10 +120,10 @@ enum class KeyBindingSource : std::uint8_t {
 struct KeymapPreset {
   /// Stable unique preset identifier (for example `"jetbrains"`, `"vscode"`, `"xcode"`, `"sublime"`).
   std::string id;
-  /// User-facing preset name shown in Settings.
-  std::string display_name;
-  /// Concise description explaining the preset's conventions.
-  std::string description;
+  /// User-facing preset name shown in Settings (literal string or localized `StringResource`).
+  StringVariant display_name;
+  /// Concise description explaining the preset's conventions (literal string or localized `StringResource`).
+  StringVariant description;
   /// CodeEditor line-editing shortcut style activated alongside this preset.
   EditorKeymapStyle editor_style = EditorKeymapStyle::JetBrains;
   /// Per-command binding overrides; an empty vector explicitly unbinds that command in this preset.
@@ -154,10 +155,10 @@ using ContextValue = std::variant<bool, std::int64_t, std::string>;
 struct CommandDescriptor {
   /// Stable unique command identifier (for example `"ide.file.save"`, `"ide.quickOpen"`).
   std::string id;
-  /// User-facing command title shown in the Command Palette, tooltips, and menus.
-  std::string title;
-  /// Optional grouping category (for example `"File"`, `"View"`, `"Edit"`, `"Workspace"`).
-  std::string category;
+  /// User-facing command title shown in the Command Palette, tooltips, and menus (literal string or `StringResource`).
+  StringVariant title;
+  /// Optional grouping category label (literal string or localized `StringResource`, for example `"File"`, `"View"`).
+  StringVariant category;
   /// Optional boolean guard expression evaluated against `CommandContext` (for example `"hasWorkspace && !isWeb"`).
   std::string when;
   /// Optional default keyboard shortcut chord registered on host windows.

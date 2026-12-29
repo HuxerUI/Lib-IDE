@@ -458,8 +458,9 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
-View StatusMessageLeaf(State<std::string> message_state, State<bool> is_error_state) {
-  const std::string msg = message_state;
+View StatusMessageLeaf(State<StringVariant> message_state, State<bool> is_error_state) {
+  const StringVariant raw_msg = message_state;
+  const std::string msg = ui::UseIdeText(raw_msg);
   if (msg.empty()) {
     return Spacer().With(Grow());
   }
@@ -968,16 +969,26 @@ View WelcomeRecentRow(RecentEntry entry, std::function<void()> on_open) {
       });
 }
 
-std::optional<VectorAsset> ResolveHostAppIcon(const std::shared_ptr<IdeRuntime>& runtime, float size_dp) {
+std::optional<ImageVariant> ResolveHostAppIcon(const std::shared_ptr<IdeRuntime>& runtime, float size_dp) {
   if (runtime && runtime->Options().app_icon) {
-    if (auto icon = ui::ResolvePackagedVectorIcon(*runtime->Options().app_icon)) {
+    const auto& icon = *runtime->Options().app_icon;
+    if (!std::holds_alternative<ImageResource>(icon)) {
       return icon;
+    }
+    try {
+      if (UseService<Resources>()) {
+        return icon;
+      }
+    } catch (...) {
     }
   }
   if (runtime && runtime->Options().app_icon_factory) {
-    return runtime->Options().app_icon_factory(size_dp);
+    return ImageVariant{runtime->Options().app_icon_factory(size_dp)};
   }
-  return ui::ResolveIdeIcon("ide_default", size_dp);
+  if (auto def = ui::ResolveIdeIcon("ide_default", size_dp)) {
+    return ImageVariant{std::move(*def)};
+  }
+  return std::nullopt;
 }
 
 [[huxerui::composable]]
@@ -1120,7 +1131,7 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
       Row {
         app_icon
             ? View(Row {
-                Image(*app_icon).With(Frame{.width = 46.0F, .height = 46.0F}),
+                Image(*app_icon).Fit(ImageFit::Contain).With(Frame{.width = 46.0F, .height = 46.0F}),
               }.With(
                   CornerRadius(11.0F),
                   Shadow{
@@ -1188,7 +1199,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   const auto custom_view =
       tab.is_synthetic ? runtime->DocumentViews()->MatchDocument(tab.uri, VfsRegistry::ExtractExtension(tab.uri))
                        : std::nullopt;
-  const bool has_custom_asset = custom_view && custom_view->icon.has_value();
+  const bool has_custom_asset = custom_view && custom_view->descriptor.icon.has_value();
   const bool use_custom_icon = !has_custom_asset && custom_view && !custom_view->descriptor.icon_id.empty();
   const auto file_icon = has_custom_asset
                              ? std::nullopt
@@ -1266,16 +1277,15 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     trailing = Column {}.With(Frame{.width = 16.0F, .height = 16.0F});
   }
 
-  namespace s = ::huxerui_ide::strings;
   const std::string tab_display_title =
-      (tab.uri == "settings://preferences")
-          ? ui::UseIdeString(s::common_settings, tab.display_name)
+      (tab.is_synthetic && tab.display_name.empty() && custom_view.has_value())
+          ? ui::UseIdeText(custom_view->descriptor.title, tab.uri)
           : tab.display_name;
   std::string tab_tooltip = tab.is_synthetic ? tab_display_title : ui::DisplayPathForUri(tab.uri);
 
   View tab_icon_view;
   if (has_custom_asset) {
-    tab_icon_view = Image(*custom_view->icon)
+    tab_icon_view = Image(*custom_view->descriptor.icon)
                         .Fit(ImageFit::Contain)
                         .With(Frame{.width = 13.5F, .height = 13.5F});
   } else if (file_icon) {
@@ -2529,7 +2539,16 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
         const bool is_pinned = (it != tab_by_uri.end() && it->second.is_pinned);
         std::string safe_title = (it != tab_by_uri.end() && !it->second.display_name.empty())
                                      ? it->second.display_name
-                                     : std::string("Untitled");
+                                     : std::string{};
+        if (safe_title.empty() && it != tab_by_uri.end() && it->second.is_synthetic) {
+          if (const auto custom_view = runtime->DocumentViews()->MatchDocument(
+                  it->second.uri, VfsRegistry::ExtractExtension(it->second.uri))) {
+            safe_title = ui::UseIdeText(custom_view->descriptor.title);
+          }
+        }
+        if (safe_title.empty()) {
+          safe_title = "Untitled";
+        }
         const bool is_selected_in_group = (t.id == grp.active_tab.id);
         View item_view = is_selected_in_group
                              ? EditorGroupPaneBody(runtime, t.id, t.uri, grp.is_active).Key("dock-pane-" + t.id)
@@ -2931,9 +2950,11 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   };
   std::vector<LocalizedCmd> filtered;
   for (const auto& cmd : runtime->Commands()->AvailableCommands()) {
-    const std::string loc_title = ui::UseIdeCommandTitle(cmd.id, cmd.title);
-    const std::string loc_cat = cmd.category.empty() ? std::string{} : ui::UseIdeCommandCategory(cmd.category, cmd.category);
-    const std::string full_en = cmd.category.empty() ? cmd.title : (cmd.category + ": " + cmd.title);
+    const std::string loc_title = ui::UseIdeText(cmd.title, cmd.id);
+    const std::string def_title = ui::GetIdeDefaultText(cmd.title);
+    const std::string loc_cat = ui::UseIdeText(cmd.category);
+    const std::string def_cat = ui::GetIdeDefaultText(cmd.category);
+    const std::string full_en = def_cat.empty() ? def_title : (def_cat + ": " + def_title);
     const std::string full_loc = loc_cat.empty() ? loc_title : (loc_cat + ": " + loc_title);
     if (!filter.empty() && LowerAscii(full_en).find(filter) == std::string::npos &&
         LowerAscii(full_loc).find(filter) == std::string::npos &&
@@ -4146,6 +4167,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
       leading_cluster = Row {
         Row {
           Image(*app_icon)
+              .Fit(ImageFit::Contain)
               .With(Frame{.width = 20.0F, .height = 20.0F}, Tooltip(runtime->Options().app_name)),
         }.With(
             Frame{.width = rail_w},
@@ -4158,6 +4180,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
       leading_cluster = Row {
         app_icon
             ? View(Image(*app_icon)
+                       .Fit(ImageFit::Contain)
                        .With(Frame{.width = 20.0F, .height = 20.0F}, Tooltip(runtime->Options().app_name)))
             : View{},
         ui::DesktopMenuBar(runtime),
@@ -4167,7 +4190,7 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
     leading_cluster = Row {
       show_menu_bar ? ui::DesktopMenuBar(runtime) : View{},
       app_icon
-          ? View(Image(*app_icon).With(Frame{.width = 21.0F, .height = 21.0F}))
+          ? View(Image(*app_icon).Fit(ImageFit::Contain).With(Frame{.width = 21.0F, .height = 21.0F}))
           : View{},
       Text(runtime->Options().app_name)
           .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
@@ -4495,7 +4518,7 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
       std::string sheet_title = "Panel";
       for (const auto& reg : bottom_panels) {
         if (reg.descriptor.id == active_bottom) {
-          sheet_title = ui::UseIdePanelTitle(reg.descriptor.id, reg.descriptor.title);
+          sheet_title = ui::UseIdePanelTitle(reg);
           break;
         }
       }

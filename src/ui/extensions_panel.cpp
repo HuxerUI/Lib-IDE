@@ -1210,7 +1210,7 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
   std::sort(plugin_settings.begin(), plugin_settings.end(),
             [](const SettingDescriptor& a, const SettingDescriptor& b) {
               if (a.order != b.order) return a.order < b.order;
-              return a.title < b.title;
+              return a.id < b.id;
             });
 
   std::vector<View> contrib_badges;

@@ -231,7 +231,7 @@ public:
   /// Used for virtual workbench tabs such as `diff://` sessions and custom preview documents.
   ///
   /// @param uri Canonical synthetic URI (for example `"diff://git/src/main.cpp"`).
-  /// @param display_name User-facing tab title.
+  /// @param display_name User-facing tab title (leave empty to inherit the matched `DocumentViewDescriptor::title`).
   /// @param language_id Canonical lowercase language identifier (default `"plaintext"`).
   /// @param read_only Whether editing is disabled on this synthetic document (default `true`).
   /// @return Opened or updated `DocumentModel`.

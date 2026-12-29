@@ -2,6 +2,8 @@
 
 #include "core/runtime_internal.h"
 
+#include <huxerui/app.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -21,17 +23,6 @@ std::string LowerAscii(std::string_view input) {
     out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   }
   return out;
-}
-
-int CategoryRank(std::string_view category) noexcept {
-  if (category == "Appearance") return 10;
-  if (category == "Editor") return 20;
-  if (category == "Diff Viewer") return 30;
-  if (category == "Source Control") return 40;
-  if (category == "Workbench") return 50;
-  if (category == "Terminal") return 60;
-  if (category == "Extensions") return 900;
-  return 200;
 }
 
 std::string SerializeSettingValue(const SettingValue& value) {
@@ -151,11 +142,15 @@ struct SettingsRegistry::Impl final {
   };
 
   mutable std::mutex mutex;
+  std::map<std::string, SettingCategoryDescriptor, std::less<>> categories;
   std::map<std::string, SettingDescriptor, std::less<>> descriptors;
+  std::map<std::string, std::uint64_t, std::less<>> reg_seq;
   std::map<std::string, SettingValue, std::less<>> overrides;
   std::vector<ListenerEntry> listeners;
   std::uint64_t next_token = 1;
+  std::uint64_t next_reg_seq = 1;
   std::shared_ptr<IdeStateStore> store;
+  std::shared_ptr<Resources> resources;
   std::optional<TaskScope> task_scope;
   detail::ReactiveCell<std::uint64_t> revision{1};
 
@@ -203,6 +198,32 @@ SettingsRegistry::SettingsRegistry() : impl_(std::make_shared<Impl>()) {}
 
 SettingsRegistry::~SettingsRegistry() = default;
 
+void SettingsRegistry::RegisterCategory(SettingCategoryDescriptor descriptor) {
+  if (descriptor.id.empty()) {
+    return;
+  }
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->categories[descriptor.id] = std::move(descriptor);
+  }
+  impl_->BumpRevision();
+}
+
+bool SettingsRegistry::UnregisterCategory(std::string_view category_id) {
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (const auto it = impl_->categories.find(category_id); it != impl_->categories.end()) {
+      impl_->categories.erase(it);
+      removed = true;
+    }
+  }
+  if (removed) {
+    impl_->BumpRevision();
+  }
+  return removed;
+}
+
 void SettingsRegistry::Register(SettingDescriptor descriptor) {
   if (descriptor.id.empty()) {
     return;
@@ -210,11 +231,14 @@ void SettingsRegistry::Register(SettingDescriptor descriptor) {
   if (descriptor.category.empty()) {
     descriptor.category = descriptor.plugin_id.empty() ? "Workbench" : "Extensions";
   }
-  if (descriptor.subcategory.empty()) {
-    descriptor.subcategory = descriptor.plugin_id.empty() ? "General" : descriptor.plugin_id;
+  if (descriptor.subcategory == StringVariant{} && !descriptor.plugin_id.empty()) {
+    descriptor.subcategory = descriptor.plugin_id;
   }
   {
     std::lock_guard lock(impl_->mutex);
+    if (!impl_->reg_seq.contains(descriptor.id)) {
+      impl_->reg_seq[descriptor.id] = impl_->next_reg_seq++;
+    }
     impl_->descriptors[descriptor.id] = std::move(descriptor);
   }
   impl_->BumpRevision();
@@ -226,6 +250,9 @@ bool SettingsRegistry::Unregister(std::string_view id) {
     std::lock_guard lock(impl_->mutex);
     if (const auto it = impl_->descriptors.find(id); it != impl_->descriptors.end()) {
       impl_->descriptors.erase(it);
+      if (const auto sit = impl_->reg_seq.find(id); sit != impl_->reg_seq.end()) {
+        impl_->reg_seq.erase(sit);
+      }
       removed = true;
     }
   }
@@ -244,6 +271,7 @@ std::size_t SettingsRegistry::UnregisterPlugin(std::string_view plugin_id) {
     std::lock_guard lock(impl_->mutex);
     for (auto it = impl_->descriptors.begin(); it != impl_->descriptors.end();) {
       if (it->second.plugin_id == plugin_id) {
+        impl_->reg_seq.erase(it->first);
         it = impl_->descriptors.erase(it);
         ++removed;
       } else {
@@ -266,27 +294,73 @@ std::optional<SettingDescriptor> SettingsRegistry::FindDescriptor(std::string_vi
 }
 
 std::vector<SettingDescriptor> SettingsRegistry::AllDescriptors() const {
-  std::vector<SettingDescriptor> out;
+  struct Entry {
+    SettingDescriptor desc;
+    std::uint64_t seq = 0;
+  };
+  std::vector<Entry> entries;
+  std::map<std::string, std::int32_t, std::less<>> cat_orders;
   {
     std::lock_guard lock(impl_->mutex);
-    out.reserve(impl_->descriptors.size());
-    for (const auto& [_, desc] : impl_->descriptors) {
-      out.push_back(desc);
+    entries.reserve(impl_->descriptors.size());
+    for (const auto& [id, desc] : impl_->descriptors) {
+      const auto seq_it = impl_->reg_seq.find(id);
+      entries.push_back(Entry{desc, seq_it != impl_->reg_seq.end() ? seq_it->second : 0U});
+    }
+    for (const auto& [cid, cdesc] : impl_->categories) {
+      cat_orders[cid] = cdesc.order;
     }
   }
-  std::sort(out.begin(), out.end(), [](const SettingDescriptor& a, const SettingDescriptor& b) {
-    const int ra = CategoryRank(a.category);
-    const int rb = CategoryRank(b.category);
-    if (ra != rb) return ra < rb;
-    if (a.category != b.category) return a.category < b.category;
-    if (a.subcategory != b.subcategory) {
-      if (a.subcategory == "General") return true;
-      if (b.subcategory == "General") return false;
-      return a.subcategory < b.subcategory;
+
+  // Assign deterministic per-category subcategory ranks by first registration order (empty section always first).
+  std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.seq < b.seq; });
+  std::map<std::string, std::vector<StringVariant>, std::less<>> sub_order_by_cat;
+  for (const auto& entry : entries) {
+    if (entry.desc.subcategory == StringVariant{}) {
+      continue;
     }
-    if (a.order != b.order) return a.order < b.order;
-    return a.id < b.id;
+    auto& subs = sub_order_by_cat[entry.desc.category];
+    if (std::find(subs.begin(), subs.end(), entry.desc.subcategory) == subs.end()) {
+      subs.push_back(entry.desc.subcategory);
+    }
+  }
+
+  auto cat_rank = [&](const std::string& category) -> std::int32_t {
+    if (const auto it = cat_orders.find(category); it != cat_orders.end()) {
+      return it->second;
+    }
+    return 200;
+  };
+  auto sub_rank = [&](const std::string& category, const StringVariant& sub) -> std::size_t {
+    if (sub == StringVariant{}) {
+      return 0U;
+    }
+    if (const auto it = sub_order_by_cat.find(category); it != sub_order_by_cat.end()) {
+      const auto pos = std::find(it->second.begin(), it->second.end(), sub);
+      if (pos != it->second.end()) {
+        return static_cast<std::size_t>(pos - it->second.begin()) + 1U;
+      }
+    }
+    return 1U;
+  };
+
+  std::sort(entries.begin(), entries.end(), [&](const Entry& a, const Entry& b) {
+    const std::int32_t ra = cat_rank(a.desc.category);
+    const std::int32_t rb = cat_rank(b.desc.category);
+    if (ra != rb) return ra < rb;
+    if (a.desc.category != b.desc.category) return a.desc.category < b.desc.category;
+    const std::size_t sa = sub_rank(a.desc.category, a.desc.subcategory);
+    const std::size_t sb = sub_rank(b.desc.category, b.desc.subcategory);
+    if (sa != sb) return sa < sb;
+    if (a.desc.order != b.desc.order) return a.desc.order < b.desc.order;
+    return a.desc.id < b.desc.id;
   });
+
+  std::vector<SettingDescriptor> out;
+  out.reserve(entries.size());
+  for (auto& entry : entries) {
+    out.push_back(std::move(entry.desc));
+  }
   return out;
 }
 
@@ -298,14 +372,26 @@ std::vector<SettingCategoryInfo> SettingsRegistry::Categories() const {
   for (const auto& desc : all) {
     SettingCategoryInfo* cat = nullptr;
     for (auto& existing : cats) {
-      if (existing.name == desc.category) {
+      if (existing.id == desc.category) {
         cat = &existing;
         break;
       }
     }
     if (!cat) {
+      StringVariant title = desc.category;
+      std::string icon_id = "sliders";
+      if (const auto cit = impl_->categories.find(desc.category); cit != impl_->categories.end()) {
+        if (cit->second.title != StringVariant{}) {
+          title = cit->second.title;
+        }
+        if (!cit->second.icon_id.empty()) {
+          icon_id = cit->second.icon_id;
+        }
+      }
       cats.push_back(SettingCategoryInfo{
-          .name = desc.category,
+          .id = desc.category,
+          .title = std::move(title),
+          .icon_id = std::move(icon_id),
           .is_plugin_category = !desc.plugin_id.empty(),
       });
       cat = &cats.back();
@@ -329,6 +415,52 @@ std::vector<SettingCategoryInfo> SettingsRegistry::Categories() const {
 std::vector<SettingDescriptor> SettingsRegistry::Search(std::string_view query, bool modified_only) const {
   const auto all = AllDescriptors();
   const std::string needle = LowerAscii(query);
+  std::shared_ptr<Resources> resources;
+  std::optional<Locale> configured_locale;
+  if (!needle.empty()) {
+    {
+      std::lock_guard lock(impl_->mutex);
+      resources = impl_->resources;
+      if (const auto it = impl_->overrides.find("appearance.language"); it != impl_->overrides.end()) {
+        if (const auto* lang = std::get_if<std::string>(&it->second);
+            lang && !lang->empty() && *lang != "auto") {
+          try {
+            configured_locale = Locale::FromLanguageTag(*lang);
+          } catch (...) {
+          }
+        }
+      }
+    }
+    if (!resources) {
+      try {
+        resources = UseService<Resources>();
+      } catch (...) {
+      }
+    }
+  }
+  auto matches_variant = [&](const StringVariant& value) -> bool {
+    if (!resources || value == StringVariant{}) {
+      return false;
+    }
+    try {
+      if (configured_locale.has_value()) {
+        ResourceConfiguration cfg = resources->Configuration();
+        cfg.locale = *configured_locale;
+        if (LowerAscii(resources->GetString(value, cfg)).find(needle) != std::string::npos) {
+          return true;
+        }
+      }
+      if (LowerAscii(resources->GetString(value)).find(needle) != std::string::npos) {
+        return true;
+      }
+      ResourceConfiguration def_cfg = resources->Configuration();
+      def_cfg.locale = Locale::Default();
+      return LowerAscii(resources->GetString(value, def_cfg)).find(needle) != std::string::npos;
+    } catch (...) {
+      return false;
+    }
+  };
+
   std::vector<SettingDescriptor> out;
   std::lock_guard lock(impl_->mutex);
 
@@ -340,12 +472,17 @@ std::vector<SettingDescriptor> SettingsRegistry::Search(std::string_view query, 
       }
     }
     if (!needle.empty()) {
-      bool matched = LowerAscii(desc.title).find(needle) != std::string::npos ||
-                     LowerAscii(desc.description).find(needle) != std::string::npos ||
+      bool matched = matches_variant(desc.title) ||
+                     matches_variant(desc.description) ||
+                     matches_variant(desc.subcategory) ||
                      LowerAscii(desc.id).find(needle) != std::string::npos ||
                      LowerAscii(desc.category).find(needle) != std::string::npos ||
-                     LowerAscii(desc.subcategory).find(needle) != std::string::npos ||
                      LowerAscii(desc.plugin_id).find(needle) != std::string::npos;
+      if (!matched) {
+        if (const auto cit = impl_->categories.find(desc.category); cit != impl_->categories.end()) {
+          matched = matches_variant(cit->second.title);
+        }
+      }
       if (!matched) {
         for (const auto& kw : desc.keywords) {
           if (LowerAscii(kw).find(needle) != std::string::npos) {
@@ -601,6 +738,11 @@ SettingsRegistry::Subscription SettingsRegistry::Subscribe(std::string id,
 
 State<std::uint64_t> SettingsRegistry::ObservableRevision() const {
   return impl_->revision.Observable();
+}
+
+void detail::SettingsInternal::AttachResources(SettingsRegistry& registry, std::shared_ptr<Resources> resources) {
+  std::lock_guard lock(registry.impl_->mutex);
+  registry.impl_->resources = std::move(resources);
 }
 
 } // namespace huxerui::ide

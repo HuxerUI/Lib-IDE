@@ -41,8 +41,7 @@ struct PanelRegistry::Impl final {
 PanelRegistry::PanelRegistry() : impl_(std::make_shared<Impl>()) {}
 PanelRegistry::~PanelRegistry() = default;
 
-void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory,
-    std::optional<ImageVariant> icon) {
+void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -53,7 +52,6 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
       if (existing.descriptor.id == descriptor.id) {
         existing.descriptor = std::move(descriptor);
         existing.factory = std::move(factory);
-        existing.icon = std::move(icon);
         updated = true;
         break;
       }
@@ -62,7 +60,6 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
       impl_->panels.push_back(PanelRegistration{
           .descriptor = std::move(descriptor),
           .factory = std::move(factory),
-          .icon = std::move(icon),
       });
     }
     std::sort(impl_->panels.begin(), impl_->panels.end(),
@@ -76,17 +73,17 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
   impl_->BumpRevision();
 }
 
-bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id, std::string title,
+bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id, StringVariant title,
     std::optional<ImageVariant> icon) {
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
     for (auto& existing : impl_->panels) {
       if (existing.descriptor.id == panel_id) {
-        if (!title.empty()) {
+        if (title != StringVariant{}) {
           existing.descriptor.title = std::move(title);
         }
-        existing.icon = std::move(icon);
+        existing.descriptor.icon = std::move(icon);
         found = true;
         break;
       }
@@ -155,8 +152,7 @@ struct DocumentViewRegistry::Impl final {
 DocumentViewRegistry::DocumentViewRegistry() : impl_(std::make_shared<Impl>()) {}
 DocumentViewRegistry::~DocumentViewRegistry() = default;
 
-void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory,
-    std::optional<ImageVariant> icon) {
+void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory) {
   if (descriptor.id.empty() || !factory) {
     return;
   }
@@ -173,7 +169,6 @@ void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, Docum
       if (existing.descriptor.id == descriptor.id) {
         existing.descriptor = std::move(descriptor);
         existing.factory = std::move(factory);
-        existing.icon = std::move(icon);
         updated = true;
         break;
       }
@@ -182,24 +177,23 @@ void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, Docum
       impl_->views.push_back(DocumentViewRegistration{
           .descriptor = std::move(descriptor),
           .factory = std::move(factory),
-          .icon = std::move(icon),
       });
     }
   }
   impl_->BumpRevision();
 }
 
-bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id, std::string title,
+bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id, StringVariant title,
     std::optional<ImageVariant> icon) {
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
     for (auto& existing : impl_->views) {
       if (existing.descriptor.id == view_id) {
-        if (!title.empty()) {
+        if (title != StringVariant{}) {
           existing.descriptor.title = std::move(title);
         }
-        existing.icon = std::move(icon);
+        existing.descriptor.icon = std::move(icon);
         found = true;
         break;
       }
@@ -279,7 +273,7 @@ MenuRegistry::MenuRegistry() : impl_(std::make_shared<Impl>()) {}
 MenuRegistry::~MenuRegistry() = default;
 
 void MenuRegistry::RegisterMenu(MenuDescriptor menu) {
-  if (menu.id.empty() || menu.title.empty()) {
+  if (menu.id.empty() || menu.title == StringVariant{}) {
     return;
   }
   {
@@ -324,7 +318,7 @@ bool MenuRegistry::UnregisterMenu(std::string_view menu_id) {
 }
 
 void MenuRegistry::RegisterItem(std::string menu_id, MenuItemContribution item) {
-  if (menu_id.empty() || item.label.empty() || (item.command_id.empty() && !item.action)) {
+  if (menu_id.empty() || item.label == StringVariant{} || (item.command_id.empty() && !item.action)) {
     return;
   }
   {
@@ -434,8 +428,9 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<bool> command_palette_visible{false};
 
   detail::ReactiveCell<TextPosition> active_cursor{};
-  detail::ReactiveCell<std::string> status_message{};
+  detail::ReactiveCell<StringVariant> status_message{};
   detail::ReactiveCell<bool> status_is_error{false};
+  std::function<std::string(const StringVariant&)> status_text_resolver;
   detail::ReactiveCell<std::uint64_t> view_mode_revision{1};
   detail::ReactiveCell<std::uint64_t> layout_revision{1};
   detail::ReactiveCell<std::uint64_t> editor_layout_revision{1};
@@ -1428,10 +1423,19 @@ void WorkbenchController::SetCompactBottomSheetOpen(bool open) { impl_->compact_
 TextPosition WorkbenchController::ActiveCursor() const { return impl_->active_cursor.Get(); }
 void WorkbenchController::SetActiveCursor(TextPosition position) { impl_->active_cursor.Set(position); }
 
-void WorkbenchController::SetStatusMessage(std::string message, bool is_error) {
+void WorkbenchController::SetStatusMessage(StringVariant message, bool is_error) {
   impl_->status_is_error.Set(is_error);
-  if (!message.empty()) {
-    AppendOutput("Workbench", message, is_error);
+  if (message != StringVariant{}) {
+    std::function<std::string(const StringVariant&)> resolver;
+    {
+      std::lock_guard lock(impl_->mutex);
+      resolver = impl_->status_text_resolver;
+    }
+    if (resolver) {
+      if (std::string resolved = resolver(message); !resolved.empty()) {
+        AppendOutput("Workbench", std::move(resolved), is_error);
+      }
+    }
   }
   impl_->status_message.Set(std::move(message));
 }
@@ -1599,7 +1603,7 @@ State<bool> WorkbenchController::ObservableCommandPaletteVisible() const {
 }
 
 State<TextPosition> WorkbenchController::ObservableActiveCursor() const { return impl_->active_cursor.Observable(); }
-State<std::string> WorkbenchController::ObservableStatusMessage() const { return impl_->status_message.Observable(); }
+State<StringVariant> WorkbenchController::ObservableStatusMessage() const { return impl_->status_message.Observable(); }
 State<bool> WorkbenchController::ObservableStatusIsError() const { return impl_->status_is_error.Observable(); }
 State<std::uint64_t> WorkbenchController::ObservableViewModeRevision() const {
   return impl_->view_mode_revision.Observable();
@@ -2309,6 +2313,12 @@ void WorkbenchInternal::SetNavigationSuppress(WorkbenchController& controller, b
   } else {
     controller.impl_->nav_suppress.fetch_sub(1, std::memory_order_acq_rel);
   }
+}
+
+void WorkbenchInternal::SetStatusTextResolver(WorkbenchController& controller,
+    std::function<std::string(const StringVariant&)> resolver) {
+  std::lock_guard lock(controller.impl_->mutex);
+  controller.impl_->status_text_resolver = std::move(resolver);
 }
 
 } // namespace detail

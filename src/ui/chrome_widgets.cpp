@@ -163,7 +163,8 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
 
   std::vector<KeyChord> bound_chords;
   auto build_entry = [runtime, &bound_chords](const MenuItemContribution& contrib) -> MenuEntry {
-    const std::string label = UseIdeMenuItemLabel(contrib.id, contrib.command_id, contrib.label);
+    const std::string fallback = !contrib.command_id.empty() ? contrib.command_id : contrib.id;
+    const std::string label = UseIdeText(contrib.label, fallback);
     if (!contrib.command_id.empty()) {
       const std::string cmd_id = contrib.command_id;
       MenuItem item(label, [runtime, cmd_id] { (void)runtime->Commands()->Execute(cmd_id); });
@@ -203,7 +204,7 @@ View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime) {
       has_any = true;
     }
     if (!entries.empty()) {
-      menus.push_back(MenuItem(UseIdeMenuTitle(menu_desc.id, menu_desc.title), std::move(entries)));
+      menus.push_back(MenuItem(UseIdeText(menu_desc.title, menu_desc.id), std::move(entries)));
     }
   }
 
@@ -466,13 +467,14 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& features) {
+  namespace s = ::huxerui_ide::strings;
   std::weak_ptr<IdeRuntime> weak_rt = runtime.weak_from_this();
 
   // Categorized, searchable Settings editor tab (`settings://` scheme) is always registered.
   runtime.DocumentViews()->RegisterView(
       DocumentViewDescriptor{
           .id = "ide.settings.editor",
-          .title = "Settings",
+          .title = s::common_settings,
           .icon_id = "settings",
           .schemes = {"settings"},
           .supports_split = false,
@@ -488,7 +490,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.explorer",
-            .title = "Explorer",
+            .title = s::panel_explorer,
             .icon_id = "explorer",
             .preferred_zone = PanelZone::Left,
             .allowed_zones = {PanelZone::Left, PanelZone::Right},
@@ -501,8 +503,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.explorer.focus",
-            .title = "Focus Explorer",
-            .category = "View",
+            .title = s::cmd_focus_explorer,
+            .category = s::cat_view,
             .default_shortcut = KeyChord{Key::E, CommandRegistry::PrimaryModifier(true)},
         },
         [weak_rt](std::string_view) {
@@ -511,7 +513,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Explorer", .command_id = "ide.explorer.focus", .group = "2_panels", .order = 10});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_explorer, .command_id = "ide.explorer.focus", .group = "2_panels", .order = 10});
   }
 
   // Global Workspace Search panel.
@@ -519,7 +521,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.search",
-            .title = "Search",
+            .title = s::panel_search,
             .icon_id = "search",
             .preferred_zone = PanelZone::Left,
             .allowed_zones = {PanelZone::Left, PanelZone::Right},
@@ -532,8 +534,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.search.findInFiles",
-            .title = "Find in Files",
-            .category = "Search",
+            .title = s::cmd_find_in_files,
+            .category = s::cat_search,
             .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier(true)},
         },
         [weak_rt](std::string_view) {
@@ -542,8 +544,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("edit", {.label = "Find in Files", .command_id = "ide.search.findInFiles", .group = "2_find", .order = 30});
-    runtime.Menus()->RegisterItem("view", {.label = "Search", .command_id = "ide.search.findInFiles", .group = "2_panels", .order = 20});
+    runtime.Menus()->RegisterItem("edit", {.label = s::cmd_find_in_files, .command_id = "ide.search.findInFiles", .group = "2_find", .order = 30});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_search, .command_id = "ide.search.findInFiles", .group = "2_panels", .order = 20});
   }
 
 #if defined(HUXERUI_IDE_HAS_GIT)
@@ -552,7 +554,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.git",
-            .title = "Source Control",
+            .title = s::panel_git,
             .icon_id = "git",
             .preferred_zone = PanelZone::Left,
             .allowed_zones = {PanelZone::Left, PanelZone::Right},
@@ -565,8 +567,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.git.focus",
-            .title = "Focus Source Control",
-            .category = "Git",
+            .title = s::cmd_focus_git,
+            .category = s::cat_git,
             .default_shortcut = KeyChord{Key::G, CommandRegistry::PrimaryModifier(true)},
         },
         [weak_rt](std::string_view) {
@@ -575,7 +577,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Source Control", .command_id = "ide.git.focus", .group = "2_panels", .order = 30});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_git, .command_id = "ide.git.focus", .group = "2_panels", .order = 30});
   }
 #endif
 
@@ -584,7 +586,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.outline",
-            .title = "Outline",
+            .title = s::panel_outline,
             .icon_id = "tree_view",
             .preferred_zone = PanelZone::Left,
             .allowed_zones = {PanelZone::Left, PanelZone::Right},
@@ -601,7 +603,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.extensions",
-            .title = "Extensions",
+            .title = s::panel_extensions,
             .icon_id = "extensions",
             .preferred_zone = PanelZone::Left,
             .allowed_zones = {PanelZone::Left, PanelZone::Right},
@@ -628,8 +630,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.panel.extensions",
-            .title = "Toggle Extensions Panel",
-            .category = "View",
+            .title = s::cmd_toggle_extensions,
+            .category = s::cat_view,
             .default_shortcut = KeyChord{Key::X, CommandRegistry::PrimaryModifier(true)},
         },
         [weak_rt](std::string_view) {
@@ -638,7 +640,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Extensions", .command_id = "ide.panel.extensions", .group = "2_panels", .order = 40});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_extensions, .command_id = "ide.panel.extensions", .group = "2_panels", .order = 40});
   }
 
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
@@ -647,7 +649,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.terminal",
-            .title = "Terminal",
+            .title = s::panel_terminal,
             .icon_id = "terminal",
             .preferred_zone = PanelZone::Bottom,
             .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
@@ -660,8 +662,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.terminal.toggle",
-            .title = "Toggle Terminal",
-            .category = "Terminal",
+            .title = s::cmd_toggle_terminal,
+            .category = s::cat_terminal,
             .default_shortcut = KeyChord{Key::Backquote, KeyModifiers{.control = true}},
         },
         [weak_rt](std::string_view) {
@@ -670,7 +672,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Terminal", .command_id = "ide.terminal.toggle", .group = "2_panels", .order = 50});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_terminal, .command_id = "ide.terminal.toggle", .group = "2_panels", .order = 50});
   }
 #endif
 
@@ -679,7 +681,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.problems",
-            .title = "Problems",
+            .title = s::panel_problems,
             .icon_id = "warning",
             .preferred_zone = PanelZone::Bottom,
             .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
@@ -696,7 +698,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.debug",
-            .title = "Debug",
+            .title = s::panel_debug,
             .icon_id = "bug",
             .preferred_zone = PanelZone::Bottom,
             .allowed_zones = {PanelZone::Bottom, PanelZone::Left, PanelZone::Right},
@@ -709,8 +711,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.panel.debug",
-            .title = "Toggle Debug Panel",
-            .category = "View",
+            .title = s::cmd_toggle_debug,
+            .category = s::cat_view,
         },
         [weak_rt](std::string_view) {
           if (auto rt = weak_rt.lock()) {
@@ -718,15 +720,15 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Debug", .command_id = "ide.panel.debug", .group = "2_panels", .order = 60});
-    runtime.Menus()->RegisterItem("run", {.label = "Start / Continue Debugging", .command_id = "ide.debug.start", .group = "2_debug", .order = 10});
-    runtime.Menus()->RegisterItem("run", {.label = "Stop Debugging", .command_id = "ide.debug.stop", .group = "2_debug", .order = 20});
-    runtime.Menus()->RegisterItem("run", {.label = "Pause Debugging", .command_id = "ide.debug.pause", .group = "2_debug", .order = 30});
-    runtime.Menus()->RegisterItem("run", {.label = "Step Over", .command_id = "ide.debug.stepOver", .group = "2_debug", .order = 40});
-    runtime.Menus()->RegisterItem("run", {.label = "Step Into", .command_id = "ide.debug.stepInto", .group = "2_debug", .order = 50});
-    runtime.Menus()->RegisterItem("run", {.label = "Step Out", .command_id = "ide.debug.stepOut", .group = "2_debug", .order = 60});
-    runtime.Menus()->RegisterItem("run", {.label = "Toggle Breakpoint", .command_id = "ide.debug.toggleBreakpoint", .group = "3_breakpoints", .order = 10});
-    runtime.Menus()->RegisterItem("run", {.label = "Remove All Breakpoints", .command_id = "ide.debug.clearBreakpoints", .group = "3_breakpoints", .order = 20});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_debug, .command_id = "ide.panel.debug", .group = "2_panels", .order = 60});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_start, .command_id = "ide.debug.start", .group = "2_debug", .order = 10});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_stop, .command_id = "ide.debug.stop", .group = "2_debug", .order = 20});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_pause, .command_id = "ide.debug.pause", .group = "2_debug", .order = 30});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_step_over, .command_id = "ide.debug.stepOver", .group = "2_debug", .order = 40});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_step_into, .command_id = "ide.debug.stepInto", .group = "2_debug", .order = 50});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_step_out, .command_id = "ide.debug.stepOut", .group = "2_debug", .order = 60});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_toggle_bp, .command_id = "ide.debug.toggleBreakpoint", .group = "3_breakpoints", .order = 10});
+    runtime.Menus()->RegisterItem("run", {.label = s::cmd_debug_clear_bp, .command_id = "ide.debug.clearBreakpoints", .group = "3_breakpoints", .order = 20});
   }
 
   // Build & Run project execution console (Bottom, lazy-mounted on Sync/Build/Run).
@@ -734,7 +736,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.build",
-            .title = "Build",
+            .title = s::panel_build,
             .icon_id = "build",
             .preferred_zone = PanelZone::Bottom,
             .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
@@ -747,8 +749,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.build.toggle",
-            .title = "Toggle Build & Run Panel",
-            .category = "View",
+            .title = s::cmd_toggle_build,
+            .category = s::cat_view,
         },
         [weak_rt](std::string_view) {
           if (auto rt = weak_rt.lock()) {
@@ -756,13 +758,13 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Build & Run", .command_id = "ide.build.toggle", .group = "2_panels", .order = 70});
-    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.active", .label = "Build Active Target", .command_id = "ide.project.build", .group = "1_build", .order = 10, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.clean", .label = "Clean Project", .command_id = "ide.project.clean", .group = "1_build", .order = 20, .when = "hasProjectCleanTask"});
-    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.sync", .label = "Sync Projects", .command_id = "ide.project.sync", .group = "1_build", .order = 30, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.active", .label = "Run Active Configuration", .command_id = "ide.project.run", .group = "1_run", .order = 10, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.stop", .label = "Stop Running Task", .command_id = "ide.project.stop", .group = "1_run", .order = 20, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.devices", .label = "Refresh Target Devices", .command_id = "ide.project.refreshDevices", .group = "4_devices", .order = 10, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("view", {.label = s::cmd_build_and_run, .command_id = "ide.build.toggle", .group = "2_panels", .order = 70});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.active", .label = s::cmd_build_active, .command_id = "ide.project.build", .group = "1_build", .order = 10, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.clean", .label = s::cmd_clean_project, .command_id = "ide.project.clean", .group = "1_build", .order = 20, .when = "hasProjectCleanTask"});
+    runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.sync", .label = s::cmd_sync_projects, .command_id = "ide.project.sync", .group = "1_build", .order = 30, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.active", .label = s::cmd_run_active, .command_id = "ide.project.run", .group = "1_run", .order = 10, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.stop", .label = s::cmd_stop_task, .command_id = "ide.project.stop", .group = "1_run", .order = 20, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.devices", .label = s::cmd_refresh_devices, .command_id = "ide.project.refreshDevices", .group = "4_devices", .order = 10, .when = "hasProjects"});
   }
 
   // Output activity log panel (Bottom, alongside Terminal and Build).
@@ -770,7 +772,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Panels()->RegisterPanel(
         PanelDescriptor{
             .id = "ide.output",
-            .title = "Output",
+            .title = s::panel_output,
             .icon_id = "output",
             .preferred_zone = PanelZone::Bottom,
             .allowed_zones = {PanelZone::Bottom, PanelZone::Right},
@@ -783,8 +785,8 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Commands()->RegisterCommand(
         CommandDescriptor{
             .id = "ide.output.toggle",
-            .title = "Toggle Output Panel",
-            .category = "View",
+            .title = s::cmd_toggle_output,
+            .category = s::cat_view,
         },
         [weak_rt](std::string_view) {
           if (auto rt = weak_rt.lock()) {
@@ -792,7 +794,7 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
-    runtime.Menus()->RegisterItem("view", {.label = "Output", .command_id = "ide.output.toggle", .group = "2_panels", .order = 80});
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_output, .command_id = "ide.output.toggle", .group = "2_panels", .order = 80});
   }
 
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)

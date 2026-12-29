@@ -157,8 +157,8 @@ struct IdeOptions {
   std::string url_scheme;
   /// Preferred theme identifier activated once registered in `IdeRuntime::Themes()` (empty = first registered theme).
   std::string default_theme_id;
-  /// Optional host brand vector image resource rendered in the title bar and welcome surface.
-  std::optional<ImageResource> app_icon;
+  /// Optional host brand icon asset rendered in the title bar and welcome surface (vector, raster, or resource key).
+  std::optional<ImageVariant> app_icon;
   /// Optional fallback brand icon factory when programmatic synthesis is preferred over `app_icon`.
   IdeIconFactory app_icon_factory;
   /// Byte and line thresholds activating automatic large-file mode.

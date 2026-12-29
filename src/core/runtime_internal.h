@@ -376,6 +376,8 @@ struct WorkbenchInternal final {
   static std::optional<NavigationLocation> StepNavigateForward(WorkbenchController& controller,
       std::optional<NavigationLocation> current = std::nullopt);
   static void SetNavigationSuppress(WorkbenchController& controller, bool suppress);
+  static void SetStatusTextResolver(WorkbenchController& controller,
+      std::function<std::string(const StringVariant&)> resolver);
 };
 
 /// Friend bridge exposing internal keymap persistence, preset registration, and recorder suppression on CommandRegistry.
@@ -388,6 +390,11 @@ struct CommandInternal final {
   static void RegisterBuiltinKeymapPresets(CommandRegistry& registry);
   /// Collects the single-chord shortcuts currently claimed by DesktopMenuBar for the active command context.
   static std::vector<KeyChord> CollectMenuBarBoundChords(const CommandRegistry& commands, const MenuRegistry& menus);
+};
+
+/// Friend bridge exposing internal resource attachment on SettingsRegistry for bilingual headless search.
+struct SettingsInternal final {
+  static void AttachResources(SettingsRegistry& registry, std::shared_ptr<Resources> resources);
 };
 
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.

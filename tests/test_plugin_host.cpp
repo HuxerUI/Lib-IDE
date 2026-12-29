@@ -479,7 +479,7 @@ int main() {
       const auto mcpp_panel = runtime->Panels()->Find("nib.mcpp.panel");
       EXPECT(mcpp_panel.has_value());
       if (mcpp_panel) {
-        EXPECT(mcpp_panel->icon.has_value());
+        EXPECT(mcpp_panel->descriptor.icon.has_value());
         EXPECT(mcpp_panel->descriptor.title == "mcpp");
       }
       bool found_mcppls = false;
@@ -778,7 +778,8 @@ int main() {
         const auto label_en = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
         EXPECT(label_en.has_value() && label_en->title == "Project Label");
         const auto panel_en = rt1->Panels()->Find("test.bundled.mock.panel");
-        EXPECT(panel_en.has_value() && panel_en->icon.has_value() && panel_en->descriptor.title == "Bundled Mock");
+        EXPECT(panel_en.has_value() && panel_en->descriptor.icon.has_value() &&
+               panel_en->descriptor.title == "Bundled Mock");
         // Verify LspServerProvider zero-activation availability probe reports unavailable for missing binary.
         bool found_mock_lsp = false;
         for (const auto& sv : rt1->Languages()->Snapshot().servers) {
@@ -803,7 +804,7 @@ int main() {
         const auto label_zh = rt1->Settings()->FindDescriptor("plugin.test.bundled.mock.label");
         EXPECT(label_zh.has_value() && label_zh->title == "\xE5\xB7\xA5\xE7\xA8\x8B\xE6\xA0\x87\xE7\xAD\xBE");
         const auto panel_zh = rt1->Panels()->Find("test.bundled.mock.panel");
-        EXPECT(panel_zh.has_value() && panel_zh->icon.has_value());
+        EXPECT(panel_zh.has_value() && panel_zh->descriptor.icon.has_value());
       }
 
       // Verify Extensions panel + Built-in detail tab render cleanly without crash.

@@ -62,17 +62,83 @@ struct DiffSessionRequest {
   bool modified_read_only = true;
 };
 
+/// @brief Docking edge or floating region hosting tool panel contributions.
+enum class PanelZone : std::uint8_t {
+  /// Primary left sidebar (maps to `StartDrawer` on Compact/Medium viewports).
+  Left = 0,
+  /// Secondary right sidebar (occupies strictly 0 dp when no panels are assigned).
+  Right = 1,
+  /// Bottom panel region (maps to a bottom tool sheet on Compact mobile viewports).
+  Bottom = 2,
+  /// Floating utility window or overlay (degrades to Bottom when unsupported).
+  Float = 3,
+};
+
+/// @brief Logical grouping section within a vertical desktop Activity Rail.
+enum class PanelRailSection : std::uint8_t {
+  /// High-frequency workspace panels pinned at the top of the Activity Rail (Explorer, Search, Git, Outline).
+  Primary = 0,
+  /// Secondary utility or host management panels pinned to the bottom of the Left Activity Rail (e.g. Extensions).
+  Utility = 1,
+};
+
+/// @brief Metadata describing a dockable tool panel registered in `PanelRegistry`.
+struct PanelDescriptor {
+  /// Stable unique panel identifier (for example `"ide.explorer"`, `"ide.terminal"`, `"ide.git"`).
+  std::string id;
+  /// User-facing panel title displayed in headers, tabs, and tooltips (literal string or `StringResource`).
+  StringVariant title;
+  /// Logical icon identifier resolved by the host icon registry (for example `"explorer"`, `"search"`).
+  std::string icon_id;
+  /// Optional packaged raster/vector icon asset overriding `icon_id` (rendered untinted in the Activity Rail).
+  std::optional<ImageVariant> icon;
+  /// Preferred docking zone when first registered.
+  PanelZone preferred_zone = PanelZone::Left;
+  /// Permitted docking zones the user may relocate this panel into at runtime.
+  std::vector<PanelZone> allowed_zones = {PanelZone::Left, PanelZone::Right, PanelZone::Bottom};
+  /// Whether the panel opens automatically in a fresh workspace (`false` by default to keep empty edges 0 dp).
+  bool default_visible = false;
+  /// Preferred initial panel extent in logical dp (width for Left/Right, height for Bottom).
+  std::int32_t preferred_extent_dp = 260;
+  /// Display ordering key within a zone (lower values appear earlier; ties break by `id`).
+  std::int32_t order = 100;
+  /// Vertical Activity Rail placement section when docked in `PanelZone::Left`.
+  PanelRailSection rail_section = PanelRailSection::Primary;
+
+  bool operator==(const PanelDescriptor&) const = default;
+};
+
+/// @brief Matching rules and metadata describing a custom document viewer in `DocumentViewRegistry`.
+struct DocumentViewDescriptor {
+  /// Stable unique view provider identifier (for example `"ide.markdown.preview"`, `"ide.diff.viewer"`).
+  std::string id;
+  /// User-facing view title (literal string or `StringResource`); used for synthetic tabs with empty `display_name`.
+  StringVariant title;
+  /// Optional logical icon identifier used for synthetic document tabs (empty uses default file icons).
+  std::string icon_id;
+  /// Optional packaged raster/vector icon asset overriding `icon_id` in synthetic document tabs.
+  std::optional<ImageVariant> icon;
+  /// Matched lowercase file extensions without leading dot (for example `"md"`, `"markdown"`).
+  std::vector<std::string> extensions;
+  /// Matched lowercase URI schemes (for example `"diff"`, `"git"`).
+  std::vector<std::string> schemes;
+  /// `true` when this viewer supports side-by-side split display alongside source editing.
+  bool supports_split = true;
+  /// Selection priority when multiple providers match the same document (higher wins).
+  std::int32_t priority = 0;
+
+  bool operator==(const DocumentViewDescriptor&) const = default;
+};
+
 /// @brief Lazy composable factory creating a tool panel's `View` only when the panel is active and visible.
 using PanelViewFactory = std::function<View(const std::shared_ptr<IdeRuntime>&)>;
 
 /// @brief Registered tool panel metadata and lazy view factory stored in `PanelRegistry`.
 struct PanelRegistration {
-  /// Static panel descriptor (ID, title, icon, preferred/allowed zones, `default_visible`, extent, order).
+  /// Panel metadata (ID, localized title, icon, preferred/allowed zones, `default_visible`, extent, order).
   PanelDescriptor descriptor;
   /// Lazy `View` factory invoked only when the panel is mounted and visible.
   PanelViewFactory factory;
-  /// Optional packaged raster/vector icon asset rendered untinted in the Activity Rail when set.
-  std::optional<ImageVariant> icon;
 };
 
 /// @brief Lazy composable factory creating a custom document viewer `View` for a matched document URI.
@@ -81,12 +147,10 @@ using DocumentViewFactory =
 
 /// @brief Registered custom document viewer metadata and lazy factory stored in `DocumentViewRegistry`.
 struct DocumentViewRegistration {
-  /// Matching rules and capabilities (extensions, schemes, `supports_split`, priority).
+  /// Matching rules, localized title, icon, and capabilities (extensions, schemes, `supports_split`, priority).
   DocumentViewDescriptor descriptor;
   /// Lazy `View` factory invoked for documents matching `descriptor`.
   DocumentViewFactory factory;
-  /// Optional packaged raster/vector icon asset rendered untinted in synthetic document tabs when set.
-  std::optional<ImageVariant> icon;
 };
 
 /// @brief Thread-safe registry of dockable workbench tool panels (`Left`, `Right`, `Bottom`, `Float`).
@@ -102,19 +166,16 @@ public:
   ~PanelRegistry();
 
   /// @brief Registers or replaces a tool panel contribution keyed by `descriptor.id`.
-  /// @param descriptor Static panel metadata.
+  /// @param descriptor Panel metadata (including localized `title` and optional custom `icon`).
   /// @param factory Lazy view builder called when the panel becomes active and visible.
-  /// @param icon Optional custom raster/vector icon overriding `descriptor.icon_id` in the Activity Rail.
-  void RegisterPanel(PanelDescriptor descriptor,
-                     PanelViewFactory factory,
-                     std::optional<ImageVariant> icon = std::nullopt);
+  void RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory);
 
   /// @brief Updates the display title and optional custom icon of a registered panel in-place without unmounting it.
   /// @param panel_id Unique panel identifier.
-  /// @param title Updated localized panel title (ignored when empty).
+  /// @param title Updated panel title (ignored when empty).
   /// @param icon Updated custom icon asset (replaces any previous custom icon).
   /// @return `true` if a matching panel was updated, `false` if not found.
-  bool UpdatePanelPresentation(std::string_view panel_id, std::string title, std::optional<ImageVariant> icon);
+  bool UpdatePanelPresentation(std::string_view panel_id, StringVariant title, std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered panel by identifier.
   /// @param panel_id Unique panel identifier.
@@ -158,19 +219,16 @@ public:
   ~DocumentViewRegistry();
 
   /// @brief Registers or replaces a custom document viewer keyed by `descriptor.id`.
-  /// @param descriptor Matching rules (schemes, extensions, split support, priority).
+  /// @param descriptor Matching rules, localized `title`, optional custom `icon`, split support, and priority.
   /// @param factory Lazy view builder invoked for matching documents.
-  /// @param icon Optional custom raster/vector icon overriding `descriptor.icon_id` in synthetic tabs.
-  void RegisterView(DocumentViewDescriptor descriptor,
-                    DocumentViewFactory factory,
-                    std::optional<ImageVariant> icon = std::nullopt);
+  void RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory);
 
   /// @brief Updates the display title and optional custom icon of a registered document view in-place.
   /// @param view_id Unique view provider identifier.
-  /// @param title Updated localized view title (ignored when empty).
+  /// @param title Updated view title (ignored when empty).
   /// @param icon Updated custom icon asset.
   /// @return `true` if a matching view was updated, `false` if not found.
-  bool UpdateViewPresentation(std::string_view view_id, std::string title, std::optional<ImageVariant> icon);
+  bool UpdateViewPresentation(std::string_view view_id, StringVariant title, std::optional<ImageVariant> icon);
 
   /// @brief Removes a registered custom document viewer by identifier.
   /// @param view_id Unique view provider identifier.
@@ -200,8 +258,8 @@ private:
 struct MenuDescriptor {
   /// Stable lowercase menu identifier (for example `"file"`, `"edit"`, `"view"`, `"run"`, `"help"`).
   std::string id;
-  /// User-facing menu title rendered in the desktop menu bar.
-  std::string title;
+  /// User-facing menu title rendered in the desktop menu bar (literal string or `StringResource`).
+  StringVariant title;
   /// Horizontal sort order in the desktop menu bar (ascending: File=10, Edit=20, View=30, Run=40, Help=90).
   std::int32_t order = 50;
 
@@ -212,8 +270,8 @@ struct MenuDescriptor {
 struct MenuItemContribution {
   /// Optional unique item identifier within its menu (used for replacement or unregistration).
   std::string id;
-  /// User-facing display label shown in the menu.
-  std::string label;
+  /// User-facing display label shown in the menu (literal string or `StringResource`).
+  StringVariant label;
   /// Optional `CommandRegistry` command identifier executed on click (also binds its keyboard shortcut).
   std::string command_id;
   /// Optional custom action invoked when `command_id` is empty.
@@ -531,9 +589,9 @@ public:
   void SetActiveCursor(TextPosition position);
 
   /// @brief Posts a transient status message displayed in the workbench status bar.
-  /// @param message Short UTF-8 status text (empty clears the message).
+  /// @param message Status text (literal string, `StringResource`, or `StringVariant::Format()`; empty clears).
   /// @param is_error `true` to style the message as an error/warning accent.
-  void SetStatusMessage(std::string message, bool is_error = false);
+  void SetStatusMessage(StringVariant message, bool is_error = false);
 
   // Find/Replace, Go-to-Line, Explorer Reveal & Output Log
 
@@ -646,8 +704,8 @@ public:
 
   /// @brief Observable active editor cursor coordinate rendered in the status bar.
   State<TextPosition> ObservableActiveCursor() const;
-  /// @brief Observable transient status bar message text.
-  State<std::string> ObservableStatusMessage() const;
+  /// @brief Observable transient status bar message (`StringVariant` resolved live in the status bar).
+  State<StringVariant> ObservableStatusMessage() const;
   /// @brief Observable error severity flag styling `ObservableStatusMessage()`.
   State<bool> ObservableStatusIsError() const;
   /// @brief Observable revision counter incremented whenever any document's `DocumentViewMode` changes.

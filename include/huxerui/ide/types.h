@@ -8,8 +8,8 @@
 /// Every type in `huxerui::ide::sdk` conforms strictly to `Lib-PluginKit` v1 aggregate wire
 /// rules (fixed-width integers, fixed-width `enum class`, standard containers/variants, and
 /// non-recursive aggregates). Host-facing value types (`TextPosition`, `TextRange`, `TextEdit`,
-/// `DocumentChange`, `PanelZone`, `PanelDescriptor`, `DocumentViewDescriptor`, `ProjectSnapshot`)
-/// are re-exported into `huxerui::ide` for ergonomic use in host applications.
+/// `DocumentChange`, `ProjectSnapshot`) are re-exported into `huxerui::ide` for ergonomic use
+/// in host applications.
 ///
 /// @see huxerui/ide/contracts.h
 /// @see huxerui/ide/receivers.h
@@ -745,86 +745,12 @@ struct ProjectSnapshot {
   bool operator==(const ProjectSnapshot&) const = default;
 };
 
-// Workbench UI Descriptors
-
-/// @brief Docking edge or floating region hosting `ToolPanelProvider` contributions.
-enum class PanelZone : std::uint8_t {
-  /// Primary left sidebar (maps to `StartDrawer` on Compact/Medium viewports).
-  Left = 0,
-  /// Secondary right sidebar (occupies strictly 0 dp when no panels are assigned).
-  Right = 1,
-  /// Bottom panel region (maps to a bottom tool sheet on Compact mobile viewports).
-  Bottom = 2,
-  /// Floating utility window or overlay (degrades to Bottom when unsupported).
-  Float = 3,
-};
-
-/// @brief Logical grouping section within a vertical desktop Activity Rail.
-enum class PanelRailSection : std::uint8_t {
-  /// High-frequency workspace panels pinned at the top of the Activity Rail (Explorer, Search, Git, Outline).
-  Primary = 0,
-  /// Secondary utility or host management panels pinned to the bottom of the Left Activity Rail (e.g. Extensions).
-  Utility = 1,
-};
-
-/// @brief Static metadata describing a dockable tool panel registered in `PanelRegistry`.
-struct PanelDescriptor {
-  /// Stable unique panel identifier (for example `"ide.explorer"`, `"ide.terminal"`, `"ide.git"`).
-  std::string id;
-  /// Localized or fallback panel title displayed in headers and tooltips.
-  std::string title;
-  /// Logical icon identifier resolved by the host icon registry (for example `"explorer"`, `"search"`).
-  std::string icon_id;
-  /// Preferred docking zone when first registered.
-  PanelZone preferred_zone = PanelZone::Left;
-  /// Permitted docking zones the user may relocate this panel into at runtime.
-  std::vector<PanelZone> allowed_zones = {PanelZone::Left, PanelZone::Right, PanelZone::Bottom};
-  /// Whether the panel opens automatically in a fresh workspace (`false` by default to keep empty edges 0 dp).
-  bool default_visible = false;
-  /// Preferred initial panel extent in logical dp (width for Left/Right, height for Bottom).
-  std::int32_t preferred_extent_dp = 260;
-  /// Display ordering key within a zone (lower values appear earlier; ties break by `id`).
-  std::int32_t order = 100;
-  /// Vertical Activity Rail placement section when docked in `PanelZone::Left`.
-  PanelRailSection rail_section = PanelRailSection::Primary;
-
-  bool operator==(const PanelDescriptor&) const = default;
-};
-
-/// @brief Matching rules and metadata describing a custom document viewer in `DocumentViewRegistry`.
-struct DocumentViewDescriptor {
-  /// Stable unique view provider identifier (for example `"ide.markdown.preview"`, `"ide.diff.viewer"`).
-  std::string id;
-  /// User-facing view title.
-  std::string title;
-  /// Optional logical icon identifier used for synthetic document tabs (empty uses default file icons).
-  std::string icon_id;
-  /// Matched lowercase file extensions without leading dot (for example `"md"`, `"markdown"`).
-  std::vector<std::string> extensions;
-  /// Matched lowercase URI schemes (for example `"diff"`, `"git"`).
-  std::vector<std::string> schemes;
-  /// `true` when this viewer supports side-by-side split display alongside source editing.
-  bool supports_split = true;
-  /// Selection priority when multiple providers match the same document (higher wins).
-  std::int32_t priority = 0;
-
-  bool operator==(const DocumentViewDescriptor&) const = default;
-};
-
 } // namespace huxerui::ide::sdk
 
 namespace huxerui::ide {
 
 /// @brief Re-exported host alias for `sdk::DocumentChange`.
 using sdk::DocumentChange;
-/// @brief Re-exported host alias for `sdk::DocumentViewDescriptor`.
-using sdk::DocumentViewDescriptor;
-/// @brief Re-exported host alias for `sdk::PanelDescriptor`.
-using sdk::PanelDescriptor;
-/// @brief Re-exported host alias for `sdk::PanelRailSection`.
-using sdk::PanelRailSection;
-/// @brief Re-exported host alias for `sdk::PanelZone`.
-using sdk::PanelZone;
 /// @brief Re-exported host alias for `sdk::ProjectSnapshot`.
 using sdk::ProjectSnapshot;
 /// @brief Re-exported host alias for `sdk::TextEdit`.

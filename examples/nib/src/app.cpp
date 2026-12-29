@@ -13,76 +13,21 @@ using namespace huxerui;
 
 namespace {
 
-std::string ResolveNibString(const ide::SettingsRegistry* settings, StringResource resource,
-    std::string_view fallback) {
-  try {
-    if (const auto resources = UseService<Resources>()) {
-      const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
-      if (!lang.empty() && lang != "auto") {
-        ResourceConfiguration cfg = resources->Configuration();
-        cfg.locale = Locale::FromLanguageTag(lang);
-        return resources->GetString(resource, cfg);
-      }
-      return resources->GetString(resource);
-    }
-  } catch (...) {
-  }
-  return std::string(fallback);
-}
-
-std::string ResolveNibFormat(const ide::SettingsRegistry* settings, StringVariant value, std::string_view fallback) {
-  try {
-    if (const auto resources = UseService<Resources>()) {
-      const std::string lang = settings ? settings->GetString("appearance.language", "auto") : std::string("auto");
-      if (!lang.empty() && lang != "auto") {
-        ResourceConfiguration cfg = resources->Configuration();
-        cfg.locale = Locale::FromLanguageTag(lang);
-        return resources->GetString(value, cfg);
-      }
-      return resources->GetString(value);
-    }
-  } catch (...) {
-  }
-  return std::string(fallback);
-}
-
 void RegisterNibAboutCommand(ide::IdeRuntime& runtime) {
-  auto settings = runtime.Settings();
-  auto cmds = runtime.Commands();
   auto wb = runtime.Workbench();
   auto caps = runtime.Capabilities();
   auto syn = runtime.Syntaxes();
 
-  auto lang_sub_holder = std::make_shared<ide::IdeSubscription>();
-  auto register_about = [settings, cmds, wb, caps, syn](std::shared_ptr<ide::IdeSubscription> holder) {
-    const auto* sptr = settings.get();
-    (void)cmds->UnregisterCommand("nib.about");
-    cmds->RegisterCommand(
-        ide::CommandDescriptor{
-            .id = "nib.about",
-            .title = ResolveNibString(sptr, app::strings::about_title, "About Nib"),
-            .category = "Nib",
-        },
-        [settings, wb, caps, syn, holder = std::move(holder)](std::string_view) {
-          const auto count = syn->RegisteredLanguages().size();
-          wb->SetStatusMessage(
-              ResolveNibFormat(settings.get(),
-                  StringVariant::Format(app::strings::about_status_fmt, caps.platform_name, count),
-                  "Nib IDE · Platform: " + caps.platform_name + " · " + std::to_string(count) + " grammars"),
-              false
-          );
-        }
-    );
-  };
-
-  register_about(lang_sub_holder);
-  std::weak_ptr<ide::IdeSubscription> weak_holder = lang_sub_holder;
-  *lang_sub_holder = settings->Subscribe(
-      "appearance.language",
-      [register_about, weak_holder](const std::string&, const ide::SettingValue&) {
-        if (auto holder = weak_holder.lock()) {
-          register_about(std::move(holder));
-        }
+  runtime.Commands()->RegisterCommand(
+      ide::CommandDescriptor{
+          .id = "nib.about",
+          .title = app::strings::about_title,
+          .category = "Nib",
+      },
+      [wb, caps, syn](std::string_view) {
+        const auto count = syn->RegisteredLanguages().size();
+        wb->SetStatusMessage(
+            StringVariant::Format(app::strings::about_status_fmt, caps.platform_name, count), false);
       }
   );
 }

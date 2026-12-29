@@ -80,12 +80,13 @@ std::int64_t NowEpochMs() {
       .count();
 }
 
-std::string TaskCategoryCommandLabel(std::string_view category) {
-  if (category == "build") return "Build";
-  if (category == "test") return "Test";
-  if (category == "package") return "Package";
-  if (category == "clean") return "Clean";
-  return "Task";
+StringVariant TaskCategoryCommandLabel(std::string_view category) {
+  namespace s = ::huxerui_ide::strings;
+  if (category == "build") return s::cat_build;
+  if (category == "test") return s::cat_test;
+  if (category == "package") return s::cat_package;
+  if (category == "clean") return s::cat_clean;
+  return s::cat_task;
 }
 
 std::string TaskMenuGroupForCategory(std::string_view category) {
@@ -560,6 +561,35 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     impl_->resources = UseService<Resources>();
   } catch (...) {
   }
+  if (impl_->resources && impl_->settings) {
+    detail::SettingsInternal::AttachResources(*impl_->settings, impl_->resources);
+  }
+  if (impl_->workbench) {
+    std::weak_ptr<IdeRuntime> weak_rt_for_status = weak_from_this();
+    detail::WorkbenchInternal::SetStatusTextResolver(
+        *impl_->workbench,
+        [weak_rt_for_status, resources = impl_->resources](const StringVariant& value) -> std::string {
+          if (value == StringVariant{}) {
+            return {};
+          }
+          try {
+            const auto res = resources ? resources : UseService<Resources>();
+            if (res) {
+              if (auto rt = weak_rt_for_status.lock()) {
+                if (const auto loc = ui::ResolveConfiguredLocale(rt.get())) {
+                  ResourceConfiguration cfg = res->Configuration();
+                  cfg.locale = *loc;
+                  return res->GetString(value, cfg);
+                }
+              }
+              return res->GetString(value);
+            }
+          } catch (...) {
+          }
+          return {};
+        }
+    );
+  }
 
   std::optional<File> base_storage_dir = impl_->options.storage_directory_override
                                              ? impl_->options.storage_directory_override
@@ -612,20 +642,32 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 
   // Register core categorized & hierarchical built-in settings (plugins append via runtime->Settings()->Register()).
   {
+    namespace sr = ::huxerui_ide::strings;
     auto& s = *impl_->settings;
+    s.RegisterCategory({.id = "Appearance", .title = sr::setting_cat_appearance, .icon_id = "sun", .order = 10});
+    s.RegisterCategory({.id = "Keymap", .title = sr::setting_cat_keymap, .icon_id = "keyboard", .order = 15});
+    s.RegisterCategory({.id = "Editor", .title = sr::setting_cat_editor, .icon_id = "code", .order = 20});
+    s.RegisterCategory({.id = "Diff Viewer", .title = sr::setting_cat_diff_viewer, .icon_id = "diff", .order = 30});
+    s.RegisterCategory({.id = "Source Control", .title = sr::setting_cat_source_control, .icon_id = "git_branch", .order = 40});
+    s.RegisterCategory({.id = "Workbench", .title = sr::setting_cat_workbench, .icon_id = "panel_left", .order = 50});
+    s.RegisterCategory({.id = "Terminal", .title = sr::setting_cat_terminal, .icon_id = "terminal", .order = 60});
+    s.RegisterCategory({.id = "Language", .title = sr::setting_cat_language, .icon_id = "sparkles", .order = 70});
+    s.RegisterCategory({.id = "Debug", .title = sr::setting_cat_debug, .icon_id = "bug", .order = 80});
+    s.RegisterCategory({.id = "Extensions", .title = sr::setting_cat_extensions, .icon_id = "extensions", .order = 900});
+
     s.Register(SettingDescriptor{
         .id = "appearance.language",
         .category = "Appearance",
-        .subcategory = "Interface",
-        .title = "Display Language",
-        .description = "Choose the user interface language. System Default follows your operating system locale.",
+        .subcategory = sr::setting_sub_interface,
+        .title = sr::setting_appearance_language_title,
+        .description = sr::setting_appearance_language_desc,
         .keywords = {"language", "locale", "i18n", "chinese", "english", "语言", "中文"},
         .kind = SettingKind::Enum,
         .default_value = std::string("auto"),
         .enum_options = {
-            {.value = "auto", .label = "System Default"},
-            {.value = "en", .label = "English"},
-            {.value = "zh-Hans", .label = "简体中文"},
+            {.value = "auto", .label = sr::setting_appearance_language_auto},
+            {.value = "en", .label = sr::setting_appearance_language_en},
+            {.value = "zh-Hans", .label = sr::setting_appearance_language_zh},
         },
         .order = 5,
     });
@@ -641,9 +683,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       s.Register(SettingDescriptor{
           .id = "keymap.preset",
           .category = "Keymap",
-          .subcategory = "General",
-          .title = "Keymap Preset",
-          .description = "Select the active keyboard shortcut scheme for workbench commands and editor line operations.",
+          .title = sr::setting_keymap_preset_title,
+          .description = sr::setting_keymap_preset_desc,
           .keywords = {"keymap", "shortcut", "hotkey", "jetbrains", "vscode", "xcode", "sublime", "快捷键"},
           .kind = SettingKind::Enum,
           .default_value = std::string("jetbrains"),
@@ -654,14 +695,14 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.syntaxTheme",
         .category = "Editor",
-        .subcategory = "Appearance",
-        .title = "Syntax Theme",
-        .description = "Select the syntax highlighting palette used in the code editor and diff viewer.",
+        .subcategory = sr::setting_cat_appearance,
+        .title = sr::setting_appearance_syntax_palette_title,
+        .description = sr::setting_appearance_syntax_palette_desc,
         .keywords = {"syntax", "highlight", "auto", "geist", "github", "everforest", "color"},
         .kind = SettingKind::Enum,
         .default_value = std::string("auto"),
         .enum_options = {
-            {.value = "auto", .label = "Auto (Match Theme)"},
+            {.value = "auto", .label = sr::setting_appearance_syntax_palette_auto},
             {.value = "geist", .label = "Geist Studio"},
             {.value = "github", .label = "GitHub Modern"},
             {.value = "everforest", .label = "Everforest"},
@@ -671,9 +712,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.fontSize",
         .category = "Editor",
-        .subcategory = "Typography",
-        .title = "Font Size",
-        .description = "Base monospace font size used in the code editor and diff viewer.",
+        .subcategory = sr::setting_sub_typography,
+        .title = sr::setting_editor_font_size_title,
+        .description = sr::setting_editor_font_size_desc,
         .keywords = {"zoom", "text", "size"},
         .kind = SettingKind::Float,
         .default_value = 13.5,
@@ -686,9 +727,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.lineHeight",
         .category = "Editor",
-        .subcategory = "Typography",
-        .title = "Line Height",
-        .description = "Vertical line spacing multiplier applied to editor lines.",
+        .subcategory = sr::setting_sub_typography,
+        .title = sr::setting_editor_line_height_title,
+        .description = sr::setting_editor_line_height_desc,
         .keywords = {"spacing", "leading"},
         .kind = SettingKind::Float,
         .default_value = 1.48,
@@ -701,9 +742,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.tabSize",
         .category = "Editor",
-        .subcategory = "Indentation",
-        .title = "Tab Size",
-        .description = "Number of visual columns represented by one indentation level.",
+        .subcategory = sr::setting_sub_indentation,
+        .title = sr::setting_editor_tab_size_title,
+        .description = sr::setting_editor_tab_size_desc,
         .keywords = {"spaces", "indent", "tab"},
         .kind = SettingKind::Int,
         .default_value = std::int64_t{2},
@@ -716,9 +757,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.insertSpaces",
         .category = "Editor",
-        .subcategory = "Indentation",
-        .title = "Insert Spaces",
-        .description = "Insert space characters instead of literal tab characters when pressing Tab.",
+        .subcategory = sr::setting_sub_indentation,
+        .title = sr::setting_editor_insert_spaces_title,
+        .description = sr::setting_editor_insert_spaces_desc,
         .keywords = {"soft", "tabs", "indent"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -727,9 +768,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.wordWrap",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Word Wrap",
-        .description = "Wrap long lines visually at word boundaries inside the editor viewport.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_word_wrap_title,
+        .description = sr::setting_editor_word_wrap_desc,
         .keywords = {"wrap", "softwrap"},
         .kind = SettingKind::Bool,
         .default_value = false,
@@ -738,9 +779,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.lineNumbers",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Show Line Numbers",
-        .description = "Display line numbers and fold markers in the editor gutter.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_line_numbers_title,
+        .description = sr::setting_editor_line_numbers_desc,
         .keywords = {"gutter", "numbers"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -749,9 +790,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.renderWhitespace",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Render Whitespace",
-        .description = "Draw subtle visual markers for spaces and tab characters.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_render_whitespace_title,
+        .description = sr::setting_editor_render_whitespace_desc,
         .keywords = {"spaces", "tabs", "invisible"},
         .kind = SettingKind::Bool,
         .default_value = false,
@@ -760,9 +801,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.stickyGutter",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Sticky Gutter",
-        .description = "Keep line numbers pinned at the leading edge while scrolling horizontally.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_sticky_gutter_title,
+        .description = sr::setting_editor_sticky_gutter_desc,
         .keywords = {"gutter", "scroll"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -771,9 +812,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.rainbowBrackets",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Bracket Pair Colorization",
-        .description = "Colorize nested brackets by depth instead of using a calm monochrome punctuation tone.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_rainbow_brackets_title,
+        .description = sr::setting_editor_rainbow_brackets_desc,
         .keywords = {"rainbow", "brackets", "pairs", "delimiters"},
         .kind = SettingKind::Bool,
         .default_value = false,
@@ -782,9 +823,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "editor.gitGutter",
         .category = "Editor",
-        .subcategory = "Display",
-        .title = "Git Gutter Indicators",
-        .description = "Highlight added, modified, and deleted Git working-tree lines in the editor gutter.",
+        .subcategory = sr::setting_sub_display,
+        .title = sr::setting_editor_git_gutter_title,
+        .description = sr::setting_editor_git_gutter_desc,
         .keywords = {"git", "gutter", "diff", "changes", "hunk"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -793,39 +834,39 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "diff.defaultViewMode",
         .category = "Diff Viewer",
-        .subcategory = "Layout",
-        .title = "Default Layout",
-        .description = "Choose whether newly opened Diff tabs render Side-by-Side or Unified.",
+        .subcategory = sr::setting_sub_layout,
+        .title = sr::setting_diff_default_view_mode_title,
+        .description = sr::setting_diff_default_view_mode_desc,
         .keywords = {"side", "unified", "inline"},
         .kind = SettingKind::Enum,
         .default_value = std::string("side-by-side"),
         .enum_options = {
-            {.value = "side-by-side", .label = "Side-by-Side"},
-            {.value = "unified", .label = "Unified"},
+            {.value = "side-by-side", .label = sr::setting_diff_default_view_mode_sbs},
+            {.value = "unified", .label = sr::setting_diff_default_view_mode_unified},
         },
         .order = 10,
     });
     s.Register(SettingDescriptor{
         .id = "diff.alignmentMode",
         .category = "Diff Viewer",
-        .subcategory = "Layout",
-        .title = "Line Alignment Mode",
-        .description = "Insert virtual alignment spacers so matching lines align horizontally, or use compact Bezier ribbons.",
+        .subcategory = sr::setting_sub_layout,
+        .title = sr::setting_diff_alignment_mode_title,
+        .description = sr::setting_diff_alignment_mode_desc,
         .keywords = {"align", "spacers", "jetbrains", "bezier"},
         .kind = SettingKind::Enum,
         .default_value = std::string("aligned"),
         .enum_options = {
-            {.value = "aligned", .label = "Aligned Spacers"},
-            {.value = "bezier", .label = "Compact Bezier"},
+            {.value = "aligned", .label = sr::setting_diff_alignment_mode_aligned},
+            {.value = "bezier", .label = sr::setting_diff_alignment_mode_bezier},
         },
         .order = 20,
     });
     s.Register(SettingDescriptor{
         .id = "diff.collapseUnchanged",
         .category = "Diff Viewer",
-        .subcategory = "Layout",
-        .title = "Collapse Unchanged Regions",
-        .description = "Automatically fold large unchanged context regions in Diff views.",
+        .subcategory = sr::setting_sub_layout,
+        .title = sr::setting_diff_collapse_unchanged_title,
+        .description = sr::setting_diff_collapse_unchanged_desc,
         .keywords = {"fold", "context", "unchanged"},
         .kind = SettingKind::Bool,
         .default_value = false,
@@ -834,25 +875,25 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "diff.whitespace",
         .category = "Diff Viewer",
-        .subcategory = "Comparison",
-        .title = "Whitespace Comparison",
-        .description = "Control whether horizontal whitespace differences produce diff hunks.",
+        .subcategory = sr::setting_sub_comparison,
+        .title = sr::setting_diff_whitespace_title,
+        .description = sr::setting_diff_whitespace_desc,
         .keywords = {"trim", "spaces", "ignore"},
         .kind = SettingKind::Enum,
         .default_value = std::string("exact"),
         .enum_options = {
-            {.value = "exact", .label = "Exact"},
-            {.value = "trim", .label = "Ignore Trim"},
-            {.value = "ignore-all", .label = "Ignore All"},
+            {.value = "exact", .label = sr::setting_diff_whitespace_exact},
+            {.value = "trim", .label = sr::setting_diff_whitespace_trim},
+            {.value = "ignore-all", .label = sr::setting_diff_whitespace_ignore_all},
         },
         .order = 10,
     });
     s.Register(SettingDescriptor{
         .id = "diff.inlineWordDiff",
         .category = "Diff Viewer",
-        .subcategory = "Comparison",
-        .title = "Inline Word Highlights",
-        .description = "Highlight intra-line changed words within modified diff hunks.",
+        .subcategory = sr::setting_sub_comparison,
+        .title = sr::setting_diff_inline_word_diff_title,
+        .description = sr::setting_diff_inline_word_diff_desc,
         .keywords = {"word", "inline", "highlight"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -861,9 +902,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "diff.syncScroll",
         .category = "Diff Viewer",
-        .subcategory = "Comparison",
-        .title = "Synchronize Scrolling",
-        .description = "Keep original and modified diff panes scrolled in lockstep.",
+        .subcategory = sr::setting_sub_comparison,
+        .title = sr::setting_diff_sync_scroll_title,
+        .description = sr::setting_diff_sync_scroll_desc,
         .keywords = {"scroll", "sync"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -872,9 +913,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "git.defaultTreeView",
         .category = "Source Control",
-        .subcategory = "View",
-        .title = "Tree View by Default",
-        .description = "Group Git working-tree and staged changes into a compacted directory tree.",
+        .subcategory = sr::setting_sub_view,
+        .title = sr::setting_git_default_tree_view_title,
+        .description = sr::setting_git_default_tree_view_desc,
         .keywords = {"tree", "list", "folder", "git"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -883,9 +924,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "git.autoStageOnCommit",
         .category = "Source Control",
-        .subcategory = "Commit",
-        .title = "Auto-Stage When Committing",
-        .description = "Automatically stage all unstaged changes when committing with nothing staged.",
+        .subcategory = sr::setting_sub_commit,
+        .title = sr::setting_git_auto_stage_title,
+        .description = sr::setting_git_auto_stage_desc,
         .keywords = {"stage", "commit", "git"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -894,9 +935,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "workbench.showBreadcrumbs",
         .category = "Workbench",
-        .subcategory = "Interface",
-        .title = "Show Breadcrumbs",
-        .description = "Display the interactive file-path breadcrumb bar above open editors.",
+        .subcategory = sr::setting_sub_interface,
+        .title = sr::setting_workbench_breadcrumbs_title,
+        .description = sr::setting_workbench_breadcrumbs_desc,
         .keywords = {"path", "bar", "navigation"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -905,9 +946,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "workbench.autoRestoreSession",
         .category = "Workbench",
-        .subcategory = "Interface",
-        .title = "Restore Previous Session",
-        .description = "Reopen previously open tabs and panel layout when opening a workspace.",
+        .subcategory = sr::setting_sub_interface,
+        .title = sr::setting_workbench_restore_session_title,
+        .description = sr::setting_workbench_restore_session_desc,
         .keywords = {"session", "tabs", "startup"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -916,9 +957,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "language.semanticHighlighting.enabled",
         .category = "Language",
-        .subcategory = "Editor Intelligence",
-        .title = "Semantic Highlighting",
-        .description = "Layer language-server semantic token styles on top of lexical syntax highlighting.",
+        .subcategory = sr::setting_sub_editor_intelligence,
+        .title = sr::setting_language_semantic_hl_title,
+        .description = sr::setting_language_semantic_hl_desc,
         .keywords = {"semantic", "highlighting", "tokens", "lsp", "syntax"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -927,9 +968,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "language.inlayHints.enabled",
         .category = "Language",
-        .subcategory = "Editor Intelligence",
-        .title = "Inlay Type & Parameter Hints",
-        .description = "Render inline deduced types and parameter names supplied by active language servers.",
+        .subcategory = sr::setting_sub_editor_intelligence,
+        .title = sr::setting_language_inlay_hints_title,
+        .description = sr::setting_language_inlay_hints_desc,
         .keywords = {"inlay", "hints", "lsp", "types", "parameters"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -938,9 +979,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "debug.buildBeforeLaunch",
         .category = "Debug",
-        .subcategory = "General",
-        .title = "Build Before Launching Debugger",
-        .description = "Automatically build the active run configuration before starting a DAP debug session.",
+        .title = sr::setting_debug_build_before_launch_title,
+        .description = sr::setting_debug_build_before_launch_desc,
         .keywords = {"debug", "build", "launch", "dap"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -949,9 +989,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "debug.openPanelOnStart",
         .category = "Debug",
-        .subcategory = "General",
-        .title = "Open Debug Panel on Start",
-        .description = "Automatically reveal the Debug panel when a debugging session starts.",
+        .title = sr::setting_debug_open_panel_title,
+        .description = sr::setting_debug_open_panel_desc,
         .keywords = {"debug", "panel", "auto", "open"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -960,9 +999,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     s.Register(SettingDescriptor{
         .id = "debug.hoverEvaluate",
         .category = "Debug",
-        .subcategory = "General",
-        .title = "Evaluate Variables on Hover",
-        .description = "Evaluate symbols under the mouse pointer via DAP while paused in a debug session.",
+        .title = sr::setting_debug_hover_evaluate_title,
+        .description = sr::setting_debug_hover_evaluate_desc,
         .keywords = {"debug", "hover", "evaluate", "variables", "inspect"},
         .kind = SettingKind::Bool,
         .default_value = true,
@@ -1022,9 +1060,9 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       impl->settings->Register(SettingDescriptor{
           .id = "appearance.theme",
           .category = "Appearance",
-          .subcategory = "Theme",
-          .title = "Color Theme",
-          .description = "Select the design system and color theme for the workbench, editor, diff viewer, and terminal.",
+          .subcategory = ::huxerui_ide::strings::setting_sub_theme,
+          .title = ::huxerui_ide::strings::setting_appearance_theme_title,
+          .description = ::huxerui_ide::strings::setting_appearance_theme_desc,
           .keywords = std::move(keywords),
           .kind = SettingKind::Enum,
           .default_value = default_id,
@@ -1044,8 +1082,8 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         impl->commands->RegisterCommand(
             CommandDescriptor{
                 .id = cmd_id,
-                .title = "Color Theme: " + t.label,
-                .category = "Appearance",
+                .title = StringVariant::Format(::huxerui_ide::strings::cmd_color_theme_fmt, t.label),
+                .category = ::huxerui_ide::strings::cat_appearance,
             },
             [weak_runtime_for_themes, target_id](std::string_view) {
               if (auto self = weak_runtime_for_themes.lock()) {
@@ -1307,19 +1345,22 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           [weak_rt_for_projects, project_key, task_id, task_name](std::string_view) {
             if (auto self = weak_rt_for_projects.lock(); self && self->impl_->app_task_scope) {
               if (!self->Capabilities().local_process) {
-                self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+                self->Workbench()->SetStatusMessage(::huxerui_ide::strings::msg_local_build_unavailable, true);
                 return;
               }
               self->Workbench()->ShowPanel("ide.build", false);
               self->impl_->app_task_scope->Launch([self, project_key, task_id, task_name]() -> Task<void> {
                 auto res = co_await self->Projects()->RunTaskAsync(project_key, task_id);
                 if (!res.Succeeded()) {
-                  self->Workbench()->SetStatusMessage(task_name + " failed: " + res.Error().message, true);
-                } else if (res.Value() == 0) {
-                  self->Workbench()->SetStatusMessage(task_name + " succeeded", false);
-                } else {
-                  self->Workbench()->SetStatusMessage(task_name + " failed (exit " + std::to_string(res.Value()) + ")",
+                  self->Workbench()->SetStatusMessage(
+                      StringVariant::Format(::huxerui_ide::strings::msg_task_failed_fmt, task_name, res.Error().message),
                       true);
+                } else if (res.Value() == 0) {
+                  self->Workbench()->SetStatusMessage(
+                      StringVariant::Format(::huxerui_ide::strings::msg_task_succeeded_fmt, task_name), false);
+                } else {
+                  self->Workbench()->SetStatusMessage(
+                      StringVariant::Format(::huxerui_ide::strings::msg_task_exit_fmt, task_name, res.Value()), true);
                 }
               });
             }
@@ -1394,7 +1435,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
           "build",
           MenuItemContribution{
               .id = more_id,
-              .label = "More Project Tasks...",
+              .label = ::huxerui_ide::strings::cmd_more_project_tasks,
               .command_id = "ide.commandPalette",
               .group = "7_more",
               .order = 10,
@@ -1639,13 +1680,14 @@ Task<void> IdeRuntime::ShutdownAsync() {
 }
 
 void IdeRuntime::RegisterCoreCommands() {
+  namespace s = ::huxerui_ide::strings;
   std::weak_ptr<IdeRuntime> weak_self = weak_from_this();
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.newDraft",
-          .title = "New Untitled File",
-          .category = "File",
+          .title = s::cmd_new_draft,
+          .category = s::cat_file,
           .default_shortcut = KeyChord{Key::N, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -1658,8 +1700,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.save",
-          .title = "Save",
-          .category = "File",
+          .title = s::cmd_save,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::S, CommandRegistry::PrimaryModifier()},
       },
@@ -1673,17 +1715,13 @@ void IdeRuntime::RegisterCoreCommands() {
             auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*self, uri);
             auto res = co_await self->Documents()->SaveAsync(uri, std::move(live_text));
             if (res.Succeeded()) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_saved, "Saved"), false);
+              self->Workbench()->SetStatusMessage(s::msg_saved, false);
               if (IdeGitService::IsSupported()) {
                 (void)co_await self->Git()->RefreshStatusAsync();
               }
             } else {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_save_failed_fmt, res.Error().message),
-                      "Save failed: " + res.Error().message),
-                  true);
+                  StringVariant::Format(s::msg_save_failed_fmt, res.Error().message), true);
             }
           });
         }
@@ -1693,8 +1731,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.close",
-          .title = "Close Active Tab",
-          .category = "File",
+          .title = s::cmd_close_active_tab,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::W, CommandRegistry::PrimaryModifier()},
       },
@@ -1713,8 +1751,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.quickOpen",
-          .title = "Quick Open File...",
-          .category = "Navigation",
+          .title = s::cmd_quick_open_file,
+          .category = s::cat_navigation,
           .default_shortcut = KeyChord{Key::P, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -1727,8 +1765,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.commandPalette",
-          .title = "Show Command Palette",
-          .category = "View",
+          .title = s::cmd_show_command_palette,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::P, CommandRegistry::PrimaryModifier(true)},
       },
       [weak_self](std::string_view) {
@@ -1741,8 +1779,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleLeftZone",
-          .title = "Toggle Left Sidebar",
-          .category = "View",
+          .title = s::cmd_toggle_left_zone,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::B, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -1755,8 +1793,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleRightZone",
-          .title = "Toggle Right Sidebar",
-          .category = "View",
+          .title = s::cmd_toggle_right_zone,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::B, CommandRegistry::PrimaryModifier(false, true)},
       },
       [weak_self](std::string_view) {
@@ -1769,8 +1807,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleBottomZone",
-          .title = "Toggle Bottom Panel",
-          .category = "View",
+          .title = s::cmd_toggle_bottom_zone,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::J, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -1783,8 +1821,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleTheme",
-          .title = "Toggle Light / Dark Theme",
-          .category = "View",
+          .title = s::cmd_toggle_theme,
+          .category = s::cat_view,
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
@@ -1801,18 +1839,15 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleWordWrap",
-          .title = "Toggle Word Wrap",
-          .category = "View",
+          .title = s::cmd_toggle_word_wrap,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Z, KeyModifiers{.alt = true}},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.wordWrap", false);
           (void)self->Settings()->Set("editor.wordWrap", next);
-          self->Workbench()->SetStatusMessage(
-              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_word_wrap_on, "Word Wrap: On")
-                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_word_wrap_off, "Word Wrap: Off"),
-              false);
+          self->Workbench()->SetStatusMessage(next ? s::msg_word_wrap_on : s::msg_word_wrap_off, false);
         }
       }
   );
@@ -1820,8 +1855,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.edit.find",
-          .title = "Find in File",
-          .category = "Edit",
+          .title = s::cmd_find_in_file,
+          .category = s::cat_edit,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier()},
       },
@@ -1835,8 +1870,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.edit.replace",
-          .title = "Find and Replace in File",
-          .category = "Edit",
+          .title = s::cmd_replace_in_file,
+          .category = s::cat_edit,
           .when = "hasActiveDocument",
 #if defined(__APPLE__)
           .default_shortcut = KeyChord{Key::F, CommandRegistry::PrimaryModifier(false, true)},
@@ -1854,8 +1889,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.edit.gotoLine",
-          .title = "Go to Line...",
-          .category = "Navigation",
+          .title = s::cmd_goto_line,
+          .category = s::cat_navigation,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::G, KeyModifiers{.control = true}},
       },
@@ -1869,8 +1904,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.nav.back",
-          .title = "Navigate Back",
-          .category = "Navigation",
+          .title = s::cmd_nav_back,
+          .category = s::cat_navigation,
 #if defined(__APPLE__)
           .default_shortcut = KeyChord{Key::Minus, KeyModifiers{.control = true}},
 #else
@@ -1889,8 +1924,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.nav.forward",
-          .title = "Navigate Forward",
-          .category = "Navigation",
+          .title = s::cmd_nav_forward,
+          .category = s::cat_navigation,
 #if defined(__APPLE__)
           .default_shortcut = KeyChord{Key::Minus, KeyModifiers{.shift = true, .control = true}},
 #else
@@ -1909,8 +1944,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.nav.gotoSymbol",
-          .title = "Go to Symbol in Editor...",
-          .category = "Navigation",
+          .title = s::cmd_goto_symbol,
+          .category = s::cat_navigation,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::O, CommandRegistry::PrimaryModifier(true)},
       },
@@ -1926,8 +1961,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.nav.workspaceSymbols",
-          .title = "Go to Symbol in Workspace...",
-          .category = "Navigation",
+          .title = s::cmd_workspace_symbols,
+          .category = s::cat_navigation,
           .default_shortcut = KeyChord{Key::T, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -1942,8 +1977,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.openRecent",
-          .title = "Open Recent...",
-          .category = "File",
+          .title = s::cmd_open_recent,
+          .category = s::cat_file,
 #if defined(__APPLE__)
           .default_shortcut = KeyChord{Key::R, KeyModifiers{.control = true}},
 #else
@@ -1960,8 +1995,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.git.nextChange",
-          .title = "Go to Next Git Change",
-          .category = "Git",
+          .title = s::cmd_git_next_change,
+          .category = s::cat_git,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F5, KeyModifiers{.alt = true}},
       },
@@ -1971,10 +2006,7 @@ void IdeRuntime::RegisterCoreCommands() {
               hooks && hooks->next_git_hunk && hooks->next_git_hunk()) {
             return;
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_changes,
-                  "No Git changes in active file"),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_git_no_changes, false);
         }
       }
   );
@@ -1982,8 +2014,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.git.prevChange",
-          .title = "Go to Previous Git Change",
-          .category = "Git",
+          .title = s::cmd_git_prev_change,
+          .category = s::cat_git,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F5, KeyModifiers{.shift = true, .alt = true}},
       },
@@ -1993,10 +2025,7 @@ void IdeRuntime::RegisterCoreCommands() {
               hooks && hooks->prev_git_hunk && hooks->prev_git_hunk()) {
             return;
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_changes,
-                  "No Git changes in active file"),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_git_no_changes, false);
         }
       }
   );
@@ -2004,24 +2033,18 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.git.revertHunk",
-          .title = "Revert Git Change at Cursor",
-          .category = "Git",
+          .title = s::cmd_git_revert_hunk,
+          .category = s::cat_git,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self);
               hooks && hooks->revert_git_hunk && hooks->revert_git_hunk()) {
-            self->Workbench()->SetStatusMessage(
-                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_hunk_reverted,
-                    "Reverted Git change"),
-                false);
+            self->Workbench()->SetStatusMessage(s::msg_git_hunk_reverted, false);
             return;
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_no_hunk_at_cursor,
-                  "No Git change at cursor"),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_git_no_hunk_at_cursor, false);
         }
       }
   );
@@ -2029,8 +2052,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.git.toggleInlineDiff",
-          .title = "Toggle Inline Git Diff",
-          .category = "Git",
+          .title = s::cmd_git_toggle_inline_diff,
+          .category = s::cat_git,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2039,10 +2062,7 @@ void IdeRuntime::RegisterCoreCommands() {
               hooks && hooks->toggle_inline_git_diff && hooks->toggle_inline_git_diff()) {
             return;
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_git_inline_unavailable,
-                  "Inline Git diff unavailable for this file"),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_git_inline_unavailable, false);
         }
       }
   );
@@ -2050,8 +2070,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.saveAll",
-          .title = "Save All Modified Files",
-          .category = "File",
+          .title = s::cmd_save_all,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::S, CommandRegistry::PrimaryModifier(false, true)},
       },
@@ -2073,7 +2093,7 @@ void IdeRuntime::RegisterCoreCommands() {
               }
             }
             if (saved_count > 0) {
-              self->Workbench()->SetStatusMessage("Saved " + std::to_string(saved_count) + " file(s)", false);
+              self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_saved_count_fmt, saved_count), false);
               if (IdeGitService::IsSupported()) {
                 (void)co_await self->Git()->RefreshStatusAsync();
               }
@@ -2086,8 +2106,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.closeOthers",
-          .title = "Close Other Tabs",
-          .category = "File",
+          .title = s::cmd_close_others,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2105,8 +2125,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.closeSaved",
-          .title = "Close Saved Tabs",
-          .category = "File",
+          .title = s::cmd_close_saved,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2123,8 +2143,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.closeAll",
-          .title = "Close All Tabs",
-          .category = "File",
+          .title = s::cmd_close_all,
+          .category = s::cat_file,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2137,8 +2157,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.splitRight",
-          .title = "Split Editor Right",
-          .category = "View",
+          .title = s::cmd_split_right,
+          .category = s::cat_view,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Backslash, CommandRegistry::PrimaryModifier()},
       },
@@ -2152,8 +2172,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.splitDown",
-          .title = "Split Editor Down",
-          .category = "View",
+          .title = s::cmd_split_down,
+          .category = s::cat_view,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Backslash, CommandRegistry::PrimaryModifier(false, true)},
       },
@@ -2167,8 +2187,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.focusGroup1",
-          .title = "Focus First Editor Group",
-          .category = "Navigation",
+          .title = s::cmd_focus_group_1,
+          .category = s::cat_navigation,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Digit1, CommandRegistry::PrimaryModifier()},
       },
@@ -2182,8 +2202,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.focusGroup2",
-          .title = "Focus Second Editor Group",
-          .category = "Navigation",
+          .title = s::cmd_focus_group_2,
+          .category = s::cat_navigation,
           .when = "hasMultipleEditorGroups",
           .default_shortcut = KeyChord{Key::Digit2, CommandRegistry::PrimaryModifier()},
       },
@@ -2197,8 +2217,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.focusGroup3",
-          .title = "Focus Third Editor Group",
-          .category = "Navigation",
+          .title = s::cmd_focus_group_3,
+          .category = s::cat_navigation,
           .when = "hasMultipleEditorGroups",
           .default_shortcut = KeyChord{Key::Digit3, CommandRegistry::PrimaryModifier()},
       },
@@ -2212,8 +2232,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.focusNextGroup",
-          .title = "Focus Next Editor Group",
-          .category = "Navigation",
+          .title = s::cmd_focus_next_group,
+          .category = s::cat_navigation,
           .when = "hasMultipleEditorGroups",
           .default_shortcut = KeyChord{Key::ArrowRight, CommandRegistry::PrimaryModifier(false, true)},
       },
@@ -2228,8 +2248,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.focusPreviousGroup",
-          .title = "Focus Previous Editor Group",
-          .category = "Navigation",
+          .title = s::cmd_focus_prev_group,
+          .category = s::cat_navigation,
           .when = "hasMultipleEditorGroups",
           .default_shortcut = KeyChord{Key::ArrowLeft, CommandRegistry::PrimaryModifier(false, true)},
       },
@@ -2244,8 +2264,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.nextTab",
-          .title = "Switch to Next Tab",
-          .category = "Navigation",
+          .title = s::cmd_next_tab,
+          .category = s::cat_navigation,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::PageDown, CommandRegistry::PrimaryModifier()},
       },
@@ -2260,8 +2280,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.previousTab",
-          .title = "Switch to Previous Tab",
-          .category = "Navigation",
+          .title = s::cmd_prev_tab,
+          .category = s::cat_navigation,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::PageUp, CommandRegistry::PrimaryModifier()},
       },
@@ -2276,8 +2296,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.moveTabNextGroup",
-          .title = "Move Editor to Next Group",
-          .category = "View",
+          .title = s::cmd_move_tab_next_group,
+          .category = s::cat_view,
           .when = "hasMultipleEditorGroups",
       },
       [weak_self](std::string_view) {
@@ -2291,8 +2311,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.closeGroup",
-          .title = "Close Editor Group",
-          .category = "View",
+          .title = s::cmd_close_group,
+          .category = s::cat_view,
           .when = "hasMultipleEditorGroups",
       },
       [weak_self](std::string_view) {
@@ -2307,8 +2327,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.editor.joinAllGroups",
-          .title = "Join All Editor Groups",
-          .category = "View",
+          .title = s::cmd_join_all_groups,
+          .category = s::cat_view,
           .when = "hasMultipleEditorGroups",
       },
       [weak_self](std::string_view) {
@@ -2321,8 +2341,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.file.reopenClosed",
-          .title = "Reopen Closed Tab",
-          .category = "File",
+          .title = s::cmd_reopen_closed,
+          .category = s::cat_file,
           .default_shortcut = KeyChord{Key::T, CommandRegistry::PrimaryModifier(true)},
       },
       [weak_self](std::string_view) {
@@ -2333,10 +2353,7 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Documents()->ReopenLastClosedAsync();
             if (!res.Succeeded()) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_no_closed_tab,
-                      "No recently closed tab to reopen"),
-                  false);
+              self->Workbench()->SetStatusMessage(s::msg_no_closed_tab, false);
             }
           });
         }
@@ -2346,8 +2363,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.settings",
-          .title = "Open Settings",
-          .category = "View",
+          .title = s::cmd_open_settings,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Comma, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -2360,8 +2377,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.keymaps",
-          .title = "Keyboard Shortcuts",
-          .category = "View",
+          .title = s::cmd_keymaps,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Comma, CommandRegistry::PrimaryModifier(false, true)},
       },
       [weak_self](std::string_view) {
@@ -2374,8 +2391,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.zoomIn",
-          .title = "Zoom In Editor Font",
-          .category = "View",
+          .title = s::cmd_zoom_in_font,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Equal, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -2384,10 +2401,7 @@ void IdeRuntime::RegisterCoreCommands() {
           const double next = std::clamp(cur + 1.0, 9.0, 28.0);
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              ui::GetIdeFormat(self.get(),
-                  StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
-                  "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
-              false);
+              StringVariant::Format(s::msg_font_size_fmt, static_cast<int>(next)), false);
         }
       }
   );
@@ -2395,8 +2409,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.zoomOut",
-          .title = "Zoom Out Editor Font",
-          .category = "View",
+          .title = s::cmd_zoom_out_font,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Minus, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -2405,10 +2419,7 @@ void IdeRuntime::RegisterCoreCommands() {
           const double next = std::clamp(cur - 1.0, 9.0, 28.0);
           (void)self->Settings()->Set("editor.fontSize", next);
           self->Workbench()->SetStatusMessage(
-              ui::GetIdeFormat(self.get(),
-                  StringVariant::Format(::huxerui_ide::strings::msg_font_size_fmt, static_cast<int>(next)),
-                  "Font Size: " + std::to_string(static_cast<int>(next)) + " px"),
-              false);
+              StringVariant::Format(s::msg_font_size_fmt, static_cast<int>(next)), false);
         }
       }
   );
@@ -2416,15 +2427,14 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.zoomReset",
-          .title = "Reset Editor Font Size",
-          .category = "View",
+          .title = s::cmd_zoom_reset_font,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::Digit0, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           (void)self->Settings()->Reset("editor.fontSize");
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_font_size_reset, "Font Size: Reset"), false);
+          self->Workbench()->SetStatusMessage(s::msg_font_size_reset, false);
         }
       }
   );
@@ -2432,17 +2442,14 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleWhitespace",
-          .title = "Toggle Render Whitespace",
-          .category = "View",
+          .title = s::cmd_toggle_whitespace,
+          .category = s::cat_view,
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.renderWhitespace", false);
           (void)self->Settings()->Set("editor.renderWhitespace", next);
-          self->Workbench()->SetStatusMessage(
-              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_whitespace_on, "Render Whitespace: On")
-                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_whitespace_off, "Render Whitespace: Off"),
-              false);
+          self->Workbench()->SetStatusMessage(next ? s::msg_whitespace_on : s::msg_whitespace_off, false);
         }
       }
   );
@@ -2450,17 +2457,14 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.view.toggleLineNumbers",
-          .title = "Toggle Line Numbers",
-          .category = "View",
+          .title = s::cmd_toggle_line_numbers,
+          .category = s::cat_view,
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           const bool next = !self->Settings()->GetBool("editor.lineNumbers", true);
           (void)self->Settings()->Set("editor.lineNumbers", next);
-          self->Workbench()->SetStatusMessage(
-              next ? ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_line_numbers_on, "Line Numbers: On")
-                   : ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_line_numbers_off, "Line Numbers: Off"),
-              false);
+          self->Workbench()->SetStatusMessage(next ? s::msg_line_numbers_on : s::msg_line_numbers_off, false);
         }
       }
   );
@@ -2469,8 +2473,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.sync",
-          .title = "Sync Projects",
-          .category = "Build",
+          .title = s::cmd_sync_projects,
+          .category = s::cat_build,
           .when = "hasWorkspace",
       },
       [weak_self](std::string_view) {
@@ -2481,14 +2485,10 @@ void IdeRuntime::RegisterCoreCommands() {
             const auto snap = self->Projects()->Snapshot();
             self->Commands()->SetContext("hasProjects", !snap.projects.empty());
             if (snap.execution.status == ProjectExecutionStatus::Failed) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_sync_failed, "Project sync failed"), true);
+              self->Workbench()->SetStatusMessage(s::msg_sync_failed, true);
             } else if (!snap.projects.empty()) {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_synced_projects_fmt, snap.projects.size()),
-                      "Synced " + std::to_string(snap.projects.size()) + " project(s)"),
-                  false);
+                  StringVariant::Format(s::msg_synced_projects_fmt, snap.projects.size()), false);
             }
           });
         }
@@ -2498,15 +2498,15 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.build",
-          .title = "Build Active Target",
-          .category = "Build",
+          .title = s::cmd_build_active,
+          .category = s::cat_build,
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::B, CommandRegistry::PrimaryModifier(true)},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
           if (!self->Capabilities().local_process) {
-            self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+            self->Workbench()->SetStatusMessage(s::msg_local_build_unavailable, true);
             return;
           }
           self->Workbench()->ShowPanel("ide.build", false);
@@ -2514,19 +2514,12 @@ void IdeRuntime::RegisterCoreCommands() {
             auto res = co_await self->Projects()->BuildActiveAsync();
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_build_failed_fmt, res.Error().message),
-                      "Build failed: " + res.Error().message),
-                  true);
+                  StringVariant::Format(s::msg_build_failed_fmt, res.Error().message), true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_build_succeeded, "Build succeeded"), false);
+              self->Workbench()->SetStatusMessage(s::msg_build_succeeded, false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_build_exit_fmt, res.Value()),
-                      "Build failed (exit " + std::to_string(res.Value()) + ")"),
-                  true);
+                  StringVariant::Format(s::msg_build_exit_fmt, res.Value()), true);
             }
           });
         }
@@ -2536,14 +2529,14 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.clean",
-          .title = "Clean Project",
-          .category = "Build",
+          .title = s::cmd_clean_project,
+          .category = s::cat_build,
           .when = "hasProjectCleanTask",
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
           if (!self->Capabilities().local_process) {
-            self->Workbench()->SetStatusMessage("Local build is unavailable on this platform", true);
+            self->Workbench()->SetStatusMessage(s::msg_local_build_unavailable, true);
             return;
           }
           self->Workbench()->ShowPanel("ide.build", false);
@@ -2551,19 +2544,12 @@ void IdeRuntime::RegisterCoreCommands() {
             auto res = co_await self->Projects()->CleanActiveAsync();
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_clean_failed_fmt, res.Error().message),
-                      "Clean failed: " + res.Error().message),
-                  true);
+                  StringVariant::Format(s::msg_clean_failed_fmt, res.Error().message), true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_clean_succeeded, "Clean succeeded"), false);
+              self->Workbench()->SetStatusMessage(s::msg_clean_succeeded, false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_clean_exit_fmt, res.Value()),
-                      "Clean failed (exit " + std::to_string(res.Value()) + ")"),
-                  true);
+                  StringVariant::Format(s::msg_clean_exit_fmt, res.Value()), true);
             }
           });
         }
@@ -2573,15 +2559,15 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.run",
-          .title = "Run Active Configuration",
-          .category = "Run",
+          .title = s::cmd_run_active,
+          .category = s::cat_run,
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::R, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
           if (!self->Capabilities().local_process) {
-            self->Workbench()->SetStatusMessage("Local run is unavailable on this platform", true);
+            self->Workbench()->SetStatusMessage(s::msg_local_run_unavailable, true);
             return;
           }
           self->Workbench()->ShowPanel("ide.build", false);
@@ -2589,20 +2575,12 @@ void IdeRuntime::RegisterCoreCommands() {
             auto res = co_await self->Projects()->RunActiveAsync();
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_run_failed_fmt, res.Error().message),
-                      "Run failed: " + res.Error().message),
-                  true);
+                  StringVariant::Format(s::msg_run_failed_fmt, res.Error().message), true);
             } else if (res.Value() == 0) {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_run_finished, "Run finished (exit 0)"),
-                  false);
+              self->Workbench()->SetStatusMessage(s::msg_run_finished, false);
             } else {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_run_exit_fmt, res.Value()),
-                      "Run exited with code " + std::to_string(res.Value())),
-                  true);
+                  StringVariant::Format(s::msg_run_exit_fmt, res.Value()), true);
             }
           });
         }
@@ -2612,17 +2590,15 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.stop",
-          .title = "Stop Running Task",
-          .category = "Run",
+          .title = s::cmd_stop_task,
+          .category = s::cat_run,
           .when = "hasProjects",
           .default_shortcut = KeyChord{Key::Period, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Projects()->StopActive();
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_stopping_task, "Stopping active process..."),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_stopping_task, false);
         }
       }
   );
@@ -2630,8 +2606,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.project.refreshDevices",
-          .title = "Refresh Target Devices",
-          .category = "Run",
+          .title = s::cmd_refresh_devices,
+          .category = s::cat_run,
           .when = "hasProjects",
       },
       [weak_self](std::string_view) {
@@ -2639,10 +2615,7 @@ void IdeRuntime::RegisterCoreCommands() {
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto devs = co_await self->Projects()->RefreshDevicesAsync();
             self->Workbench()->SetStatusMessage(
-                ui::GetIdeFormat(self.get(),
-                    StringVariant::Format(::huxerui_ide::strings::msg_devices_detected_fmt, devs.size()),
-                    "Detected " + std::to_string(devs.size()) + " target device(s)"),
-                false);
+                StringVariant::Format(s::msg_devices_detected_fmt, devs.size()), false);
           });
         }
       }
@@ -2652,8 +2625,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.panel.problems",
-          .title = "Toggle Problems Panel",
-          .category = "View",
+          .title = s::cmd_toggle_problems,
+          .category = s::cat_view,
           .default_shortcut = KeyChord{Key::M, CommandRegistry::PrimaryModifier(true)},
       },
       [weak_self](std::string_view) {
@@ -2666,8 +2639,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.panel.outline",
-          .title = "Toggle Outline Panel",
-          .category = "View",
+          .title = s::cmd_toggle_outline,
+          .category = s::cat_view,
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
@@ -2679,8 +2652,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.complete",
-          .title = "Trigger Suggest",
-          .category = "Language",
+          .title = s::cmd_lang_complete,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Space, KeyModifiers{.control = true}},
       },
@@ -2696,8 +2669,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.hover",
-          .title = "Show Hover Documentation",
-          .category = "Language",
+          .title = s::cmd_lang_hover,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2712,8 +2685,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.gotoDefinition",
-          .title = "Go to Definition",
-          .category = "Language",
+          .title = s::cmd_lang_definition,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F12, KeyModifiers{}},
       },
@@ -2729,8 +2702,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.findReferences",
-          .title = "Find All References",
-          .category = "Language",
+          .title = s::cmd_lang_references,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F12, KeyModifiers{.shift = true}},
       },
@@ -2746,8 +2719,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.rename",
-          .title = "Rename Symbol",
-          .category = "Language",
+          .title = s::cmd_lang_rename,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F2, KeyModifiers{}},
       },
@@ -2763,8 +2736,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.codeActions",
-          .title = "Quick Fix / Code Actions",
-          .category = "Language",
+          .title = s::cmd_lang_code_actions,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Enter, KeyModifiers{.alt = true}},
       },
@@ -2780,8 +2753,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.signatureHelp",
-          .title = "Trigger Parameter Hints",
-          .category = "Language",
+          .title = s::cmd_lang_signature,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::Space, CommandRegistry::PrimaryModifier(true)},
       },
@@ -2798,8 +2771,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.formatDocument",
-          .title = "Format Document",
-          .category = "Language",
+          .title = s::cmd_lang_format,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F, KeyModifiers{.shift = true, .alt = true}},
       },
@@ -2815,8 +2788,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.language.restart",
-          .title = "Restart Language Server",
-          .category = "Language",
+          .title = s::cmd_lang_restart,
+          .category = s::cat_language,
           .when = "hasActiveDocument",
       },
       [weak_self](std::string_view) {
@@ -2826,14 +2799,10 @@ void IdeRuntime::RegisterCoreCommands() {
             return;
           }
           const std::string lang = doc->language_id;
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_lsp_restarting, "Restarting language server..."),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_lsp_restarting, false);
           self->impl_->app_task_scope->Launch([self, lang]() -> Task<void> {
             co_await self->Languages()->RestartLanguageAsync(lang);
-            self->Workbench()->SetStatusMessage(
-                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_lsp_restarted, "Language server restarted"),
-                false);
+            self->Workbench()->SetStatusMessage(s::msg_lsp_restarted, false);
           });
         }
       }
@@ -2843,8 +2812,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.start",
-          .title = "Start Debugging / Continue",
-          .category = "Debug",
+          .title = s::cmd_debug_start,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F5, KeyModifiers{}},
       },
       [weak_self](std::string_view) {
@@ -2866,20 +2835,14 @@ void IdeRuntime::RegisterCoreCommands() {
           if (self->Settings()->GetBool("debug.openPanelOnStart", true)) {
             self->Workbench()->ShowPanel("ide.debug", false);
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_starting, "Starting debug session..."),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_debug_starting, false);
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             auto res = co_await self->Debug()->StartActiveProjectAsync();
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
-                  ui::GetIdeFormat(self.get(),
-                      StringVariant::Format(::huxerui_ide::strings::msg_debug_failed_fmt, res.Error().message),
-                      "Debug failed: " + res.Error().message),
-                  true);
+                  StringVariant::Format(s::msg_debug_failed_fmt, res.Error().message), true);
             } else {
-              self->Workbench()->SetStatusMessage(
-                  ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_active, "Debugging active"), false);
+              self->Workbench()->SetStatusMessage(s::msg_debug_active, false);
             }
           });
         }
@@ -2889,8 +2852,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.stop",
-          .title = "Stop Debugging",
-          .category = "Debug",
+          .title = s::cmd_debug_stop,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F5, KeyModifiers{.shift = true}},
       },
       [weak_self](std::string_view) {
@@ -2898,14 +2861,10 @@ void IdeRuntime::RegisterCoreCommands() {
           if (self->Debug()->Snapshot().status == DebugSessionStatus::Idle) {
             return;
           }
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_stopping, "Stopping debug session..."),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_debug_stopping, false);
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
             co_await self->Debug()->StopAsync();
-            self->Workbench()->SetStatusMessage(
-                ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_stopped, "Debug session stopped"),
-                false);
+            self->Workbench()->SetStatusMessage(s::msg_debug_stopped, false);
           });
         }
       }
@@ -2914,8 +2873,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.restart",
-          .title = "Restart Debugging",
-          .category = "Debug",
+          .title = s::cmd_debug_restart,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F5, CommandRegistry::PrimaryModifier(true)},
       },
       [weak_self](std::string_view) {
@@ -2933,8 +2892,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.pause",
-          .title = "Pause Debugging",
-          .category = "Debug",
+          .title = s::cmd_debug_pause,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F6, KeyModifiers{}},
       },
       [weak_self](std::string_view) {
@@ -2955,8 +2914,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.stepOver",
-          .title = "Step Over",
-          .category = "Debug",
+          .title = s::cmd_debug_step_over,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F10, KeyModifiers{}},
       },
       [weak_self](std::string_view) {
@@ -2977,8 +2936,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.stepInto",
-          .title = "Step Into",
-          .category = "Debug",
+          .title = s::cmd_debug_step_into,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F11, KeyModifiers{}},
       },
       [weak_self](std::string_view) {
@@ -2999,8 +2958,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.stepOut",
-          .title = "Step Out",
-          .category = "Debug",
+          .title = s::cmd_debug_step_out,
+          .category = s::cat_debug,
           .default_shortcut = KeyChord{Key::F11, KeyModifiers{.shift = true}},
       },
       [weak_self](std::string_view) {
@@ -3021,8 +2980,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.toggleBreakpoint",
-          .title = "Toggle Breakpoint",
-          .category = "Debug",
+          .title = s::cmd_debug_toggle_bp,
+          .category = s::cat_debug,
           .when = "hasActiveDocument",
           .default_shortcut = KeyChord{Key::F9, KeyModifiers{}},
       },
@@ -3044,16 +3003,13 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->commands->RegisterCommand(
       CommandDescriptor{
           .id = "ide.debug.clearBreakpoints",
-          .title = "Remove All Breakpoints",
-          .category = "Debug",
+          .title = s::cmd_debug_clear_bp,
+          .category = s::cat_debug,
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Debug()->ClearAllBreakpoints();
-          self->Workbench()->SetStatusMessage(
-              ui::GetIdeString(self.get(), ::huxerui_ide::strings::msg_debug_breakpoints_cleared,
-                  "All breakpoints removed"),
-              false);
+          self->Workbench()->SetStatusMessage(s::msg_debug_breakpoints_cleared, false);
         }
       }
   );
@@ -3061,54 +3017,54 @@ void IdeRuntime::RegisterCoreCommands() {
   // Register standard desktop top-level menus and core command menu entries.
   // Empty menus (such as "build" when no project is detected, or "run" when both build and debug
   // features are disabled) are hidden automatically by DesktopMenuBar.
-  impl_->menus->RegisterMenu(MenuDescriptor{.id = "file", .title = "File", .order = 10});
-  impl_->menus->RegisterMenu(MenuDescriptor{.id = "edit", .title = "Edit", .order = 20});
-  impl_->menus->RegisterMenu(MenuDescriptor{.id = "view", .title = "View", .order = 30});
-  impl_->menus->RegisterMenu(MenuDescriptor{.id = "build", .title = "Build", .order = 35});
-  impl_->menus->RegisterMenu(MenuDescriptor{.id = "run", .title = "Run", .order = 40});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "file", .title = s::menu_file, .order = 10});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "edit", .title = s::menu_edit, .order = 20});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "view", .title = s::menu_view, .order = 30});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "build", .title = s::menu_build, .order = 35});
+  impl_->menus->RegisterMenu(MenuDescriptor{.id = "run", .title = s::menu_run, .order = 40});
 
-  impl_->menus->RegisterItem("file", {.label = "New Untitled File", .command_id = "ide.file.newDraft", .group = "1_file", .order = 10});
-  impl_->menus->RegisterItem("file", {.label = "Save", .command_id = "ide.file.save", .group = "1_file", .order = 20});
-  impl_->menus->RegisterItem("file", {.label = "Save All", .command_id = "ide.file.saveAll", .group = "1_file", .order = 30});
-  impl_->menus->RegisterItem("file", {.label = "Close Tab", .command_id = "ide.file.close", .group = "2_tabs", .order = 10});
-  impl_->menus->RegisterItem("file", {.label = "Reopen Closed Tab", .command_id = "ide.file.reopenClosed", .group = "2_tabs", .order = 20});
-  impl_->menus->RegisterItem("file", {.label = "Close Other Tabs", .command_id = "ide.file.closeOthers", .group = "2_tabs", .order = 30});
-  impl_->menus->RegisterItem("file", {.label = "Close Saved Tabs", .command_id = "ide.file.closeSaved", .group = "2_tabs", .order = 40});
-  impl_->menus->RegisterItem("file", {.label = "Close All Tabs", .command_id = "ide.file.closeAll", .group = "2_tabs", .order = 50});
-  impl_->menus->RegisterItem("file", {.label = "Quick Open...", .command_id = "ide.quickOpen", .group = "3_prefs", .order = 10});
-  impl_->menus->RegisterItem("file", {.label = "Open Recent...", .command_id = "ide.file.openRecent", .group = "3_prefs", .order = 15});
-  impl_->menus->RegisterItem("file", {.label = "Settings...", .command_id = "ide.view.settings", .group = "3_prefs", .order = 20});
-  impl_->menus->RegisterItem("file", {.label = "Keyboard Shortcuts...", .command_id = "ide.view.keymaps", .group = "3_prefs", .order = 25});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_new_draft, .command_id = "ide.file.newDraft", .group = "1_file", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_save, .command_id = "ide.file.save", .group = "1_file", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_save_all, .command_id = "ide.file.saveAll", .group = "1_file", .order = 30});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_close_tab, .command_id = "ide.file.close", .group = "2_tabs", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_reopen_closed, .command_id = "ide.file.reopenClosed", .group = "2_tabs", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_close_others, .command_id = "ide.file.closeOthers", .group = "2_tabs", .order = 30});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_close_saved, .command_id = "ide.file.closeSaved", .group = "2_tabs", .order = 40});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_close_all, .command_id = "ide.file.closeAll", .group = "2_tabs", .order = 50});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_quick_open, .command_id = "ide.quickOpen", .group = "3_prefs", .order = 10});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_open_recent, .command_id = "ide.file.openRecent", .group = "3_prefs", .order = 15});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_settings_ellipsis, .command_id = "ide.view.settings", .group = "3_prefs", .order = 20});
+  impl_->menus->RegisterItem("file", {.label = s::cmd_keymaps_ellipsis, .command_id = "ide.view.keymaps", .group = "3_prefs", .order = 25});
 
-  impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = "Undo", .action = [weak_self] {
+  impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = s::cmd_undo, .action = [weak_self] {
                                         if (auto self = weak_self.lock()) (void)self->UndoActiveEditor();
                                       }, .group = "1_history", .order = 10});
-  impl_->menus->RegisterItem("edit", {.id = "ide.edit.redo", .label = "Redo", .action = [weak_self] {
+  impl_->menus->RegisterItem("edit", {.id = "ide.edit.redo", .label = s::cmd_redo, .action = [weak_self] {
                                         if (auto self = weak_self.lock()) (void)self->RedoActiveEditor();
                                       }, .group = "1_history", .order = 20});
-  impl_->menus->RegisterItem("edit", {.label = "Find in File...", .command_id = "ide.edit.find", .group = "2_find", .order = 10});
-  impl_->menus->RegisterItem("edit", {.label = "Find and Replace...", .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
-  impl_->menus->RegisterItem("edit", {.label = "Navigate Back", .command_id = "ide.nav.back", .group = "3_nav", .order = 5});
-  impl_->menus->RegisterItem("edit", {.label = "Navigate Forward", .command_id = "ide.nav.forward", .group = "3_nav", .order = 7});
-  impl_->menus->RegisterItem("edit", {.label = "Go to Line...", .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});
-  impl_->menus->RegisterItem("edit", {.label = "Go to Symbol in Editor...", .command_id = "ide.nav.gotoSymbol", .group = "3_nav", .order = 20});
-  impl_->menus->RegisterItem("edit", {.label = "Go to Symbol in Workspace...", .command_id = "ide.nav.workspaceSymbols", .group = "3_nav", .order = 30});
-  impl_->menus->RegisterItem("edit", {.label = "Toggle Inline Git Diff", .command_id = "ide.git.toggleInlineDiff", .group = "4_git", .order = 10, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_find_in_file_ellipsis, .command_id = "ide.edit.find", .group = "2_find", .order = 10});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_replace_in_file_ellipsis, .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_nav_back, .command_id = "ide.nav.back", .group = "3_nav", .order = 5});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_nav_forward, .command_id = "ide.nav.forward", .group = "3_nav", .order = 7});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_goto_line_ellipsis, .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_goto_symbol, .command_id = "ide.nav.gotoSymbol", .group = "3_nav", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_workspace_symbols, .command_id = "ide.nav.workspaceSymbols", .group = "3_nav", .order = 30});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_git_toggle_inline_diff, .command_id = "ide.git.toggleInlineDiff", .group = "4_git", .order = 10, .when = "hasActiveDocument"});
 
-  impl_->menus->RegisterItem("view", {.label = "Command Palette...", .command_id = "ide.commandPalette", .group = "1_palette", .order = 10});
-  impl_->menus->RegisterItem("view", {.label = "Zoom In", .command_id = "ide.view.zoomIn", .group = "3_zoom", .order = 10});
-  impl_->menus->RegisterItem("view", {.label = "Zoom Out", .command_id = "ide.view.zoomOut", .group = "3_zoom", .order = 20});
-  impl_->menus->RegisterItem("view", {.label = "Reset Font Size", .command_id = "ide.view.zoomReset", .group = "3_zoom", .order = 30});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Word Wrap", .command_id = "ide.view.toggleWordWrap", .group = "4_editor", .order = 10});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Whitespace", .command_id = "ide.view.toggleWhitespace", .group = "4_editor", .order = 20});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Line Numbers", .command_id = "ide.view.toggleLineNumbers", .group = "4_editor", .order = 30});
-  impl_->menus->RegisterItem("view", {.label = "Split Editor Right", .command_id = "ide.editor.splitRight", .group = "4b_split", .order = 10, .when = "hasActiveDocument"});
-  impl_->menus->RegisterItem("view", {.label = "Split Editor Down", .command_id = "ide.editor.splitDown", .group = "4b_split", .order = 20, .when = "hasActiveDocument"});
-  impl_->menus->RegisterItem("view", {.label = "Join All Editor Groups", .command_id = "ide.editor.joinAllGroups", .group = "4b_split", .order = 30, .when = "hasMultipleEditorGroups"});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Left Sidebar", .command_id = "ide.view.toggleLeftZone", .group = "5_layout", .order = 10});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Right Sidebar", .command_id = "ide.view.toggleRightZone", .group = "5_layout", .order = 20});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Bottom Panel", .command_id = "ide.view.toggleBottomZone", .group = "5_layout", .order = 30});
-  impl_->menus->RegisterItem("view", {.label = "Toggle Light / Dark Theme", .command_id = "ide.view.toggleTheme", .group = "6_theme", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_command_palette, .command_id = "ide.commandPalette", .group = "1_palette", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_zoom_in, .command_id = "ide.view.zoomIn", .group = "3_zoom", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_zoom_out, .command_id = "ide.view.zoomOut", .group = "3_zoom", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_zoom_reset, .command_id = "ide.view.zoomReset", .group = "3_zoom", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_word_wrap, .command_id = "ide.view.toggleWordWrap", .group = "4_editor", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_whitespace, .command_id = "ide.view.toggleWhitespace", .group = "4_editor", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_line_numbers, .command_id = "ide.view.toggleLineNumbers", .group = "4_editor", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_split_right, .command_id = "ide.editor.splitRight", .group = "4b_split", .order = 10, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_split_down, .command_id = "ide.editor.splitDown", .group = "4b_split", .order = 20, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_join_all_groups, .command_id = "ide.editor.joinAllGroups", .group = "4b_split", .order = 30, .when = "hasMultipleEditorGroups"});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_left_zone, .command_id = "ide.view.toggleLeftZone", .group = "5_layout", .order = 10});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_right_zone, .command_id = "ide.view.toggleRightZone", .group = "5_layout", .order = 20});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_bottom_zone, .command_id = "ide.view.toggleBottomZone", .group = "5_layout", .order = 30});
+  impl_->menus->RegisterItem("view", {.label = s::cmd_toggle_theme, .command_id = "ide.view.toggleTheme", .group = "6_theme", .order = 10});
 }
 
 Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shared_ptr<VirtualFile> folder,
@@ -3255,7 +3211,7 @@ void IdeRuntime::OpenSettingsTab(std::string_view initial_category) {
     (void)impl_->documents->SetActive(kSettingsUri);
     return;
   }
-  (void)impl_->documents->OpenSyntheticDocument(std::string(kSettingsUri), "Settings", "plaintext", true);
+  (void)impl_->documents->OpenSyntheticDocument(std::string(kSettingsUri), {}, "plaintext", true);
 }
 
 void IdeRuntime::OpenExtensionTab(std::string_view plugin_id) {

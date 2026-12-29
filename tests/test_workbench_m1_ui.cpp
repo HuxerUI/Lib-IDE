@@ -691,10 +691,64 @@ int main() {
       EXPECT(ui.Find(testing::UiSelector::Text("文件")).Exists());
     }
 
-    // Switch explicitly back to English live.
+    // Bilingual search: querying both English and Chinese titles, categories, and subcategories matches in zh-Hans mode.
+    EXPECT(!runtime->Settings()->Search("Display Language").empty());
+    EXPECT(!runtime->Settings()->Search("界面语言").empty());
+    EXPECT(!runtime->Settings()->Search("Font Size").empty());
+    EXPECT(!runtime->Settings()->Search("字体大小").empty());
+    EXPECT(!runtime->Settings()->Search("Appearance").empty());
+    EXPECT(!runtime->Settings()->Search("外观").empty());
+    EXPECT(!runtime->Settings()->Search("Typography").empty());
+    EXPECT(!runtime->Settings()->Search("排版").empty());
+
+    // Host-registered custom StringResource descriptors (command title + category, setting category) update live.
+    runtime->Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "test.host.i18n.cmd",
+            .title = StringResource("huxerui_ide", "strings/dock_close_drawer"),
+            .category = StringResource("huxerui_ide", "strings/cat_file"),
+        },
+        [](std::string_view) {}
+    );
+    runtime->Settings()->RegisterCategory(SettingCategoryDescriptor{
+        .id = "test.host.cat",
+        .title = StringResource("huxerui_ide", "strings/dock_panel_position"),
+        .icon_id = "sparkles",
+        .order = 5,
+    });
+    runtime->Settings()->Register(SettingDescriptor{
+        .id = "test.host.cat.flag",
+        .category = "test.host.cat",
+        .title = StringResource("huxerui_ide", "strings/dock_hide_panel"),
+        .kind = SettingKind::Bool,
+        .default_value = true,
+    });
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("面板位置")).Exists());
+    runtime->Workbench()->SetStatusMessage(StringResource("huxerui_ide", "strings/msg_saved"), false);
+    runtime->Workbench()->SetCommandPaletteVisible(true);
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Key("cmd-test.host.i18n.cmd")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("关闭抽屉")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("已保存")).Exists());
     EXPECT(runtime->Settings()->Set("appearance.language", std::string("en")));
     ui.Pump();
     ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("Close Drawer")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Text("Saved")).Exists());
+    runtime->Workbench()->SetStatusMessage({}, false);
+    runtime->Workbench()->SetCommandPaletteVisible(false);
+    ui.Pump();
+    ui.Pump();
+    EXPECT(ui.Find(testing::UiSelector::Text("Panel Position")).Exists());
+    EXPECT(runtime->Commands()->UnregisterCommand("test.host.i18n.cmd"));
+    EXPECT(runtime->Settings()->Unregister("test.host.cat.flag"));
+    EXPECT(runtime->Settings()->UnregisterCategory("test.host.cat"));
+    ui.Pump();
+
+    // Switch explicitly back to English live (already in en above).
     EXPECT(ui.Find(testing::UiSelector::Text("All Settings")).Exists());
     EXPECT(ui.Find(testing::UiSelector::Text("Display Language")).Exists());
 

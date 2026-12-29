@@ -106,7 +106,8 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime, PanelRegistration reg
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
-  const auto icon = reg.icon ? std::nullopt : runtime->ResolveIcon(reg.descriptor.icon_id, 17.0F);
+  const std::string panel_title = UseIdePanelTitle(reg);
+  const auto icon = reg.descriptor.icon ? std::nullopt : runtime->ResolveIcon(reg.descriptor.icon_id, 17.0F);
   const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
   const float rail_w = std::max(38.0F, wb_style.activity_rail_width);
@@ -117,13 +118,26 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime, PanelRegistration reg
   }
 
   View icon_core;
-  if (reg.icon) {
+  if (reg.descriptor.icon) {
     // Render plugin-supplied brand vector/raster artwork untinted so gradients & strokes stay authentic.
-    icon_core = Image(*reg.icon).Fit(ImageFit::Contain).With(Frame{.width = 18.0F, .height = 18.0F});
+    icon_core = Image(*reg.descriptor.icon).Fit(ImageFit::Contain).With(Frame{.width = 18.0F, .height = 18.0F});
   } else if (icon) {
     icon_core = Image(*icon).Tint(tint).With(Frame{.width = 17.0F, .height = 17.0F});
   } else {
-    icon_core = Text(reg.descriptor.title.substr(0, 2))
+    std::string monogram;
+    if (!panel_title.empty()) {
+      const auto first = static_cast<unsigned char>(panel_title[0]);
+      if ((first & 0x80U) == 0U) {
+        monogram = panel_title.substr(0, std::min<std::size_t>(2, panel_title.size()));
+      } else {
+        std::size_t len = 1;
+        while (len < panel_title.size() && (static_cast<unsigned char>(panel_title[len]) & 0xC0U) == 0x80U) {
+          ++len;
+        }
+        monogram = panel_title.substr(0, len);
+      }
+    }
+    icon_core = Text(std::move(monogram))
                     .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold), .foreground = tint});
   }
 
@@ -184,7 +198,6 @@ View ActivityRailItem(std::shared_ptr<IdeRuntime> runtime, PanelRegistration reg
     );
   }
 
-  const std::string panel_title = UseIdePanelTitle(reg.descriptor.id, reg.descriptor.title);
   const PanelPositionLabels pos_labels = UsePanelPositionLabels();
 
   View tile = Stack {
@@ -297,7 +310,7 @@ View BottomPanelTab(std::shared_ptr<WorkbenchController> wb, PanelRegistration r
   const auto menu = UseMenu();
   const bool is_hover = static_cast<bool>(hovered);
   const std::string id = reg.descriptor.id;
-  const std::string panel_title = UseIdePanelTitle(id, reg.descriptor.title);
+  const std::string panel_title = UseIdePanelTitle(reg);
   const PanelPositionLabels pos_labels = UsePanelPositionLabels();
 
   View tab_view;
@@ -595,7 +608,7 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
     }
     header_left = Row(std::move(tabs)).With(Spacing(4.0F), Grow(), CrossAlign(CrossAxisAlignment::Center));
   } else {
-    header_left = Text(UseIdePanelTitle(active_copy.descriptor.id, active_copy.descriptor.title))
+    header_left = Text(UseIdePanelTitle(active_copy))
                       .Style(TextStyle{.font = Font::System(12.5F).WithWeight(FontWeight::SemiBold),
                                        .foreground = theme.colors.on_surface})
                       .LineLimit(1)
@@ -673,7 +686,7 @@ View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
     const std::string id = reg.descriptor.id;
     const bool selected = (id == active_id);
     selector.push_back(
-        Chip(UseIdePanelTitle(id, reg.descriptor.title), selected)
+        Chip(UseIdePanelTitle(reg), selected)
             .OnChanged([wb, id](bool) { wb->SetActivePanelInZone(PanelZone::Left, id); })
             .Key("drawer-chip-" + id)
     );

@@ -113,7 +113,7 @@ View KeymapRecorderBanner(std::shared_ptr<IdeRuntime> runtime, std::string comma
       }
       if (std::find(entry.bindings.begin(), entry.bindings.end(), *current) != entry.bindings.end()) {
         if (auto desc = runtime->Commands()->Find(entry.command_id)) {
-          preview_conflicts.push_back(UseIdeCommandTitle(desc->id, desc->title));
+          preview_conflicts.push_back(UseIdeText(desc->title, desc->id));
         } else {
           preview_conflicts.push_back(entry.command_id);
         }
@@ -260,7 +260,7 @@ View KeymapShortcutRow(std::shared_ptr<IdeRuntime> runtime, CommandDescriptor de
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
   namespace s = ::huxerui_ide::strings;
-  const std::string title = UseIdeCommandTitle(desc.id, desc.title);
+  const std::string title = UseIdeText(desc.title, desc.id);
   const bool is_user = (resolved.source == KeyBindingSource::User);
   const bool has_conflict = !resolved.conflicting_command_ids.empty();
 
@@ -269,7 +269,7 @@ View KeymapShortcutRow(std::shared_ptr<IdeRuntime> runtime, CommandDescriptor de
     if (i > 0) conflict_names += ", ";
     const auto& cid = resolved.conflicting_command_ids[i];
     if (auto other = runtime->Commands()->Find(cid)) {
-      conflict_names += UseIdeCommandTitle(other->id, other->title);
+      conflict_names += UseIdeText(other->title, other->id);
     } else {
       conflict_names += cid;
     }
@@ -419,7 +419,10 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
   const bool filter_conflicts = static_cast<bool>(conflicts_only) && conflict_count > 0;
   const std::string active_rec_id = static_cast<std::string>(recording_cmd_id);
 
-  // Group filtered commands by category in deterministic order.
+  namespace s = ::huxerui_ide::strings;
+  const std::string general_cat = UseIdeString(s::setting_sub_general, "General");
+
+  // Group filtered commands by localized category in deterministic order.
   std::vector<std::string> category_order;
   std::map<std::string, std::vector<std::pair<CommandDescriptor, ResolvedCommandShortcut>>, std::less<>> grouped;
   std::size_t matched_count = 0;
@@ -428,7 +431,8 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
     const auto it = resolved_by_id.find(desc.id);
     const ResolvedCommandShortcut res =
         it != resolved_by_id.end() ? it->second : ResolvedCommandShortcut{.command_id = desc.id};
-    const std::string loc_title = UseIdeCommandTitle(desc.id, desc.title);
+    const std::string loc_title = UseIdeText(desc.title, desc.id);
+    const std::string loc_cat = desc.category == StringVariant{} ? general_cat : UseIdeText(desc.category, general_cat);
     if (desc.id == active_rec_id) {
       recording_title = loc_title;
     }
@@ -439,10 +443,13 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
       continue;
     }
     if (!needle.empty()) {
+      const std::string def_title = GetIdeDefaultText(desc.title);
+      const std::string def_cat = GetIdeDefaultText(desc.category);
       bool hit = LowerAscii(desc.id).find(needle) != std::string::npos ||
-                 LowerAscii(desc.title).find(needle) != std::string::npos ||
+                 LowerAscii(def_title).find(needle) != std::string::npos ||
                  LowerAscii(loc_title).find(needle) != std::string::npos ||
-                 LowerAscii(desc.category).find(needle) != std::string::npos ||
+                 LowerAscii(def_cat).find(needle) != std::string::npos ||
+                 LowerAscii(loc_cat).find(needle) != std::string::npos ||
                  LowerAscii(res.primary_label).find(needle) != std::string::npos;
       if (!hit) {
         for (const auto& b : res.bindings) {
@@ -457,15 +464,13 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
         continue;
       }
     }
-    const std::string cat = desc.category.empty() ? std::string("General") : desc.category;
-    if (!grouped.contains(cat)) {
-      category_order.push_back(cat);
+    if (!grouped.contains(loc_cat)) {
+      category_order.push_back(loc_cat);
     }
-    grouped[cat].emplace_back(desc, res);
+    grouped[loc_cat].emplace_back(desc, res);
     ++matched_count;
   }
 
-  namespace s = ::huxerui_ide::strings;
   std::vector<View> items;
 
   items.push_back(
@@ -519,14 +524,15 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
     );
   }
 
-  for (const auto& cat : category_order) {
+  for (std::size_t cat_idx = 0; cat_idx < category_order.size(); ++cat_idx) {
+    const auto& cat = category_order[cat_idx];
     items.push_back(
         Row {
           Text(cat)
               .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
                                .foreground = pal.muted_text}),
         }.With(Padding(EdgeInsets{.top = 12.0F, .right = 10.0F, .bottom = 4.0F, .left = 10.0F}))
-         .Key("km-cat-" + cat)
+         .Key("km-cat-" + std::to_string(cat_idx))
     );
     for (const auto& [desc, res] : grouped[cat]) {
       const std::string cid = desc.id;

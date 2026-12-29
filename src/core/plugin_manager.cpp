@@ -976,10 +976,8 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       desc.id = full_id;
       desc.category = "Extensions";
       desc.subcategory = display_name;
-      desc.title = ResolveManifestText(def.title);
-      if (desc.title.empty()) {
-        desc.title = def.key;
-      }
+      std::string title = ResolveManifestText(def.title);
+      desc.title = title.empty() ? def.key : std::move(title);
       if (def.description) {
         desc.description = ResolveManifestText(*def.description);
       }
@@ -1306,6 +1304,9 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.id = JsonString(meta, "id", fallback_id);
           desc.title = uses_package_name ? display_name : explicit_title;
           desc.icon_id = JsonString(meta, "icon_id", "package");
+          if (uses_package_icon) {
+            desc.icon = package_icon;
+          }
           desc.preferred_zone = ParsePanelZone(JsonString(meta, "preferred_zone", "bottom"), PanelZone::Bottom);
           desc.default_visible = meta.value("default_visible", false);
           desc.preferred_extent_dp = meta.value("preferred_extent_dp", 260);
@@ -1335,8 +1336,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
               std::move(desc),
               [box, panel_id, bridge](const std::shared_ptr<IdeRuntime>&) {
                 return MountedPluginToolPanelView(box, panel_id, bridge);
-              },
-              uses_package_icon ? package_icon : std::nullopt
+              }
           );
         }
       }
@@ -1358,6 +1358,9 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.id = JsonString(meta, "id", fallback_id);
           desc.title = uses_package_name ? display_name : explicit_title;
           desc.icon_id = JsonString(meta, "icon_id");
+          if (uses_package_icon) {
+            desc.icon = package_icon;
+          }
           desc.extensions = JsonStringArray(meta, "extensions");
           desc.schemes = JsonStringArray(meta, "schemes");
           desc.supports_split = meta.value("supports_split", true);
@@ -1375,8 +1378,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
               std::move(desc),
               [box, bridge](const std::shared_ptr<IdeRuntime>&, const std::string& uri) {
                 return MountedPluginDocumentView(box, uri, bridge);
-              },
-              uses_package_icon ? package_icon : std::nullopt
+              }
           );
         }
       }
