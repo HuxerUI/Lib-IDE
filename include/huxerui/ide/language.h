@@ -230,6 +230,54 @@ struct LanguageServiceSnapshot {
   bool operator==(const LanguageServiceSnapshot&) const = default;
 };
 
+/// @brief Line-level before/after preview snippet for one edit inside a `WorkspaceEditFilePreview`.
+struct WorkspaceEditLinePreview {
+  /// Zero-based starting line number in the pre-edit document.
+  std::uint32_t line = 0;
+  /// First affected line text before applying the edit (without trailing line break).
+  std::string before_text;
+  /// First affected line text after applying the edit (without trailing line break).
+  std::string after_text;
+  /// Number of additional pre-edit lines collapsed when an edit spans multiple lines.
+  std::uint32_t before_extra_lines = 0;
+  /// Number of additional post-edit lines collapsed when the replacement spans multiple lines.
+  std::uint32_t after_extra_lines = 0;
+
+  bool operator==(const WorkspaceEditLinePreview&) const = default;
+};
+
+/// @brief Per-file change summary produced by `LanguageManager::PreviewWorkspaceEditsAsync()`.
+struct WorkspaceEditFilePreview {
+  /// Canonical `VirtualFile` URI of the affected file.
+  std::string uri;
+  /// Workspace-relative display path (or basename when outside the active workspace).
+  std::string display_path;
+  /// `true` when the file is currently open as an editor document.
+  bool is_open = false;
+  /// `true` when the file is read-only or in large-file mode and will be skipped when applying.
+  bool is_read_only = false;
+  /// Total number of `sdk::TextEdit` operations targeting this file.
+  std::size_t edit_count = 0;
+  /// Preview snippets for affected lines (capped per file for compact presentation).
+  std::vector<WorkspaceEditLinePreview> hunks;
+
+  bool operator==(const WorkspaceEditFilePreview&) const = default;
+};
+
+/// @brief Read-only preview summary of a multi-file `WorkspaceEdit` batch before applying it.
+struct WorkspaceEditPreview {
+  /// Descriptive operation title (for example `"Rename to NewName"` or a Code Action title).
+  std::string title;
+  /// Per-file edit previews ordered deterministically.
+  std::vector<WorkspaceEditFilePreview> files;
+  /// Total number of `sdk::TextEdit` operations across all editable files.
+  std::size_t total_edits = 0;
+  /// Number of affected editable files that are currently closed and will be modified directly on disk.
+  std::size_t closed_file_count = 0;
+
+  bool operator==(const WorkspaceEditPreview&) const = default;
+};
+
 /// @brief Coordinates registered `sdk::LanguageProvider` instances, document sync, and bucketed diagnostics.
 ///
 /// Enforces exclusive `ProviderRole::Primary` replacement per language (suppressing lower-priority
@@ -423,10 +471,41 @@ public:
   Task<std::vector<sdk::TextEdit>> FormatDocumentAsync(std::string uri, std::optional<TextRange> range = std::nullopt,
       sdk::FormattingOptions options = {});
 
-  /// @brief Applies multi-file workspace edits (from Rename or Code Actions) to open buffers and disk files.
+  /// @brief Computes a read-only preview of multi-file workspace edits without modifying open buffers or disk files.
   /// @param file_edits Ordered per-file edit batches in pre-edit UTF-16 coordinates.
+  /// @param title Optional descriptive title displayed in preview dialogs.
+  /// @return Structured `WorkspaceEditPreview`, or an `IoError`.
+  Task<IoResult<WorkspaceEditPreview>> PreviewWorkspaceEditsAsync(
+      const std::vector<sdk::FileTextEdits>& file_edits, std::string title = {});
+
+  /// @brief Applies multi-file workspace edits (from Rename or Code Actions) to open buffers and disk files.
+  ///
+  /// When edits span multiple files or modify closed files on disk, records an atomic undo transaction
+  /// reversible via `UndoLastWorkspaceEditAsync()`.
+  ///
+  /// @param file_edits Ordered per-file edit batches in pre-edit UTF-16 coordinates.
+  /// @param description Optional human-readable description stored on the undo transaction stack.
   /// @return Number of modified files on success, or an `IoError`.
-  Task<IoResult<std::size_t>> ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits);
+  Task<IoResult<std::size_t>> ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits,
+      std::string description = {});
+
+  /// @brief Reports whether at least one multi-file workspace edit transaction is available to undo.
+  bool CanUndoWorkspaceEdit() const;
+
+  /// @brief Returns the human-readable description of the most recent undoable multi-file workspace edit.
+  std::string LastWorkspaceEditDescription() const;
+
+  /// @brief Returns the reactive `State<bool>` tracking `CanUndoWorkspaceEdit()`.
+  State<bool> ObservableCanUndoWorkspaceEdit() const;
+
+  /// @brief Reverts the most recent multi-file workspace edit transaction across open buffers and disk files.
+  ///
+  /// Verifies content consistency before reverting unless `force` is `true`, reporting modified files
+  /// as `IoErrorCode::AlreadyExists` (conflict) without silently overwriting subsequent manual edits.
+  ///
+  /// @param force When `true`, overwrites any subsequent manual edits in the affected files.
+  /// @return Number of restored files on success, or an `IoError`.
+  Task<IoResult<std::size_t>> UndoLastWorkspaceEditAsync(bool force = false);
 
   // Diagnostics & Reactive State
 

@@ -215,7 +215,14 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
             tasks.Launch([runtime, picker]() -> Task<void> {
               auto picked = co_await picker->OpenDirectoryAsync(false);
               if (picked.has_value()) {
-                co_await runtime->OpenFileReferencesAsync({std::move(*picked)});
+                auto ref_holder = std::make_shared<FileReference>(std::move(*picked));
+                detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, ref_holder] {
+                  if (auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+                    scope->Launch([runtime, ref_holder]() -> Task<void> {
+                      co_await runtime->OpenFileReferencesAsync({*ref_holder});
+                    });
+                  }
+                });
               }
             });
           }));
@@ -231,12 +238,14 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
         if (has_folder) {
           entries.push_back(MenuSection{});
           entries.push_back(ui::MakeIdeMenuItem("close", lbl_close_ws, [runtime, tasks] {
-            runtime->Workspace()->ResetToSingleFileMode();
-            runtime->Projects()->ResetForWorkspaceChange();
-            runtime->Languages()->ResetForWorkspaceChange();
-            runtime->Paths()->Clear();
-            runtime->Commands()->SetContext("hasWorkspace", false);
-            tasks.Launch([runtime]() -> Task<void> { (void)co_await runtime->Git()->AttachWorkspaceAsync(nullptr); });
+            detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, tasks] {
+              runtime->Workspace()->ResetToSingleFileMode();
+              runtime->Projects()->ResetForWorkspaceChange();
+              runtime->Languages()->ResetForWorkspaceChange();
+              runtime->Paths()->Clear();
+              runtime->Commands()->SetContext("hasWorkspace", false);
+              tasks.Launch([runtime]() -> Task<void> { (void)co_await runtime->Git()->AttachWorkspaceAsync(nullptr); });
+            });
           }));
         }
         menu.Show(anchor, std::move(entries),
@@ -458,20 +467,47 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
 }
 
 [[huxerui::composable]]
-View StatusMessageLeaf(State<StringVariant> message_state, State<bool> is_error_state) {
+View StatusMessageLeaf(std::shared_ptr<WorkbenchController> wb, State<StringVariant> message_state,
+    State<bool> is_error_state, State<StringVariant> action_label_state) {
   const StringVariant raw_msg = message_state;
   const std::string msg = ui::UseIdeText(raw_msg);
   if (msg.empty()) {
     return Spacer().With(Grow());
   }
+  const StringVariant raw_action = action_label_state;
+  const std::string action_lbl = ui::UseIdeText(raw_action);
   const bool is_err = is_error_state;
   const ThemeSpec& theme = UseTheme();
-  return Text(msg)
-      .Style(TextStyle{.font = Font::System(11.0F),
-                       .foreground = is_err ? theme.colors.error : theme.colors.on_surface_variant})
-      .LineLimit(1)
-      .Overflow(TextOverflow::Ellipsis)
-      .With(Grow());
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+
+  if (action_lbl.empty()) {
+    return Text(msg)
+        .Style(TextStyle{.font = Font::System(11.0F),
+                         .foreground = is_err ? theme.colors.error : theme.colors.on_surface_variant})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Grow());
+  }
+
+  return Row {
+    Text(msg)
+        .Style(TextStyle{.font = Font::System(11.0F),
+                         .foreground = is_err ? theme.colors.error : theme.colors.on_surface_variant})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis),
+    Text(action_lbl)
+        .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
+                         .foreground = theme.colors.primary})
+        .LineLimit(1)
+        .With(
+            Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+            Background{ui::WithAlpha(theme.colors.primary, dark ? 0.20F : 0.12F)},
+            CornerRadius(4.0F),
+            PointerCursor(PointerCursorKind::Hand)
+        )
+        .OnClick([wb] { detail::WorkbenchInternal::TriggerStatusAction(*wb); }),
+    Spacer().With(Grow()),
+  }.With(Grow(), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
 }
 
 [[huxerui::composable]]
@@ -779,7 +815,8 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
     StatusProblemsBadge(runtime),
     compact ? View{} : StatusDebugBadge(runtime),
     StatusPendingChordBadge(runtime->Commands()->ObservablePendingChordLabel()),
-    StatusMessageLeaf(wb->ObservableStatusMessage(), wb->ObservableStatusIsError()),
+    StatusMessageLeaf(wb, wb->ObservableStatusMessage(), wb->ObservableStatusIsError(),
+                      wb->ObservableStatusActionLabel()),
     StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
     !compact && custom_zoom
         ? StatusActionItem(
@@ -1029,7 +1066,14 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
     tasks.Launch([runtime, picker]() -> Task<void> {
       auto picked = co_await picker->OpenDirectoryAsync(false);
       if (picked.has_value()) {
-        co_await runtime->OpenFileReferencesAsync({std::move(*picked)});
+        auto ref_holder = std::make_shared<FileReference>(std::move(*picked));
+        detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, ref_holder] {
+          if (auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+            scope->Launch([runtime, ref_holder]() -> Task<void> {
+              co_await runtime->OpenFileReferencesAsync({*ref_holder});
+            });
+          }
+        });
       }
     });
   };
@@ -1047,16 +1091,21 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   std::vector<View> recent_rows;
   for (const auto& entry : recent_list) {
     recent_rows.push_back(WelcomeRecentRow(entry, [runtime, tasks, entry] {
-                            tasks.Launch([runtime, entry]() -> Task<void> {
-                              if (entry.is_directory) {
-                                auto resolved = co_await runtime->Vfs()->ResolveAsync(entry.uri);
-                                if (resolved.Succeeded()) {
-                                  (void)co_await runtime->OpenWorkspaceFolderAsync(resolved.Value(), entry.remember_key);
-                                }
-                              } else {
+                            if (entry.is_directory) {
+                              detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, tasks, entry] {
+                                tasks.Launch([runtime, entry]() -> Task<void> {
+                                  auto resolved = co_await runtime->Vfs()->ResolveAsync(entry.uri);
+                                  if (resolved.Succeeded()) {
+                                    (void)co_await runtime->OpenWorkspaceFolderAsync(
+                                        resolved.Value(), entry.remember_key);
+                                  }
+                                });
+                              });
+                            } else {
+                              tasks.Launch([runtime, entry]() -> Task<void> {
                                 (void)co_await runtime->Documents()->OpenUriAsync(entry.uri);
-                              }
-                            });
+                              });
+                            }
                           }).Key("recent-" + entry.uri));
   }
 
@@ -1261,9 +1310,11 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
           if (pinned) {
             (void)runtime->Documents()->SetPinned(uri, false);
           } else if (!tab_id.empty()) {
-            (void)runtime->Workbench()->CloseEditorTab(tab_id);
+            detail::RuntimeInternal::RequestCloseTab(*runtime, tab_id);
           } else {
-            (void)runtime->Documents()->Close(uri);
+            detail::RuntimeInternal::RequestCloseGuard(*runtime, {uri}, [runtime, uri] {
+              (void)runtime->Documents()->Close(uri);
+            });
           }
         })
         .On<ViewEvents::Hover>([close_hovered](const HoverEvent& ev) {
@@ -1403,9 +1454,11 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
       .On<ViewEvents::Pointer>([runtime, uri, tab_id](const PointerEvent& ev) {
         if (ev.type == PointerEventType::Up && ev.changed_button == PointerButton::Middle) {
           if (!tab_id.empty()) {
-            (void)runtime->Workbench()->CloseEditorTab(tab_id);
+            detail::RuntimeInternal::RequestCloseTab(*runtime, tab_id);
           } else {
-            (void)runtime->Documents()->Close(uri);
+            detail::RuntimeInternal::RequestCloseGuard(*runtime, {uri}, [runtime, uri] {
+              (void)runtime->Documents()->Close(uri);
+            });
           }
         }
       })
@@ -1417,27 +1470,42 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
         entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::common_close, "Close"),
                                               [runtime, u, tab_id] {
                                                 if (!tab_id.empty()) {
-                                                  (void)runtime->Workbench()->CloseEditorTab(tab_id);
+                                                  detail::RuntimeInternal::RequestCloseTab(*runtime, tab_id);
                                                 } else {
-                                                  (void)runtime->Documents()->Close(u);
+                                                  detail::RuntimeInternal::RequestCloseGuard(*runtime, {u}, [runtime, u] {
+                                                    (void)runtime->Documents()->Close(u);
+                                                  });
                                                 }
                                               }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"),
                                    [runtime, u, tab_id] {
                                      if (!tab_id.empty()) {
-                                       (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(
-                                           *runtime->Workbench(), tab_id);
+                                       detail::RuntimeInternal::RequestCloseOtherTabs(*runtime, tab_id);
                                      } else {
-                                       (void)runtime->Documents()->CloseOthers(u);
+                                       std::vector<std::string> closing;
+                                       for (const auto& d : runtime->Documents()->OpenDocuments()) {
+                                         if (d && d->uri != u && !d->is_pinned) closing.push_back(d->uri);
+                                       }
+                                       detail::RuntimeInternal::RequestCloseGuard(*runtime, std::move(closing), [runtime, u] {
+                                         (void)runtime->Documents()->CloseOthers(u);
+                                       });
                                      }
                                    }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_to_right, "Close Tabs to the Right"),
                                    [runtime, u, tab_id] {
                                      if (!tab_id.empty()) {
-                                       (void)detail::WorkbenchInternal::CloseTabsToRightInGroup(
-                                           *runtime->Workbench(), tab_id);
+                                       detail::RuntimeInternal::RequestCloseTabsToRight(*runtime, tab_id);
                                      } else {
-                                       (void)runtime->Documents()->CloseToRight(u);
+                                       std::vector<std::string> closing;
+                                       bool past = false;
+                                       for (const auto& d : runtime->Documents()->OpenDocuments()) {
+                                         if (!d) continue;
+                                         if (past && !d->is_pinned) closing.push_back(d->uri);
+                                         else if (d->uri == u) past = true;
+                                       }
+                                       detail::RuntimeInternal::RequestCloseGuard(*runtime, std::move(closing), [runtime, u] {
+                                         (void)runtime->Documents()->CloseToRight(u);
+                                       });
                                      }
                                    }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"),
@@ -1458,7 +1526,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
                                      }
                                    }));
         entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"),
-                                   [runtime] { (void)runtime->Documents()->CloseAll(true); }));
+                                   [runtime] { detail::RuntimeInternal::RequestCloseAllTabs(*runtime); }));
         if (!tab_id.empty()) {
           entries.push_back(MenuSection{});
           entries.push_back(ui::MakeIdeMenuItem(
@@ -1673,7 +1741,7 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
                                const auto groups = runtime->Workbench()->EditorGroups();
                                for (std::size_t gi = 0; gi < groups.size(); ++gi) {
                                  if (groups[gi].active_tab.id == group_selected_tab_id) {
-                                   (void)runtime->Workbench()->CloseEditorGroup(gi);
+                                   detail::RuntimeInternal::RequestCloseEditorGroup(*runtime, gi);
                                    return;
                                  }
                                }
@@ -1705,10 +1773,15 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
                      entries.push_back(MenuSection{});
                      entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_others, "Close Other Tabs"), [runtime, group_selected_tab_id, active_uri] {
                        if (!group_selected_tab_id.empty()) {
-                         (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(
-                             *runtime->Workbench(), group_selected_tab_id);
+                         detail::RuntimeInternal::RequestCloseOtherTabs(*runtime, group_selected_tab_id);
                        } else if (!active_uri.empty()) {
-                         (void)runtime->Documents()->CloseOthers(active_uri);
+                         std::vector<std::string> closing;
+                         for (const auto& d : runtime->Documents()->OpenDocuments()) {
+                           if (d && d->uri != active_uri && !d->is_pinned) closing.push_back(d->uri);
+                         }
+                         detail::RuntimeInternal::RequestCloseGuard(*runtime, std::move(closing), [runtime, active_uri] {
+                           (void)runtime->Documents()->CloseOthers(active_uri);
+                         });
                        }
                      }));
                      entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::cmd_close_saved, "Close Saved Tabs"), [runtime, group_selected_tab_id] {
@@ -1725,7 +1798,7 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
                        }
                      }));
                      entries.push_back(ui::MakeIdeMenuItem("close", ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"), [runtime] {
-                       (void)runtime->Documents()->CloseAll(true);
+                       detail::RuntimeInternal::RequestCloseAllTabs(*runtime);
                      }));
                      menu.Show(more_anchor, std::move(entries));
                    });
@@ -1799,7 +1872,7 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
                 }));
             entries.push_back(ui::MakeIdeMenuItem(
                 "close", ui::GetIdeString(runtime.get(), s::cmd_close_all, "Close All Tabs"),
-                [runtime] { (void)runtime->Documents()->CloseAll(true); }));
+                [runtime] { detail::RuntimeInternal::RequestCloseAllTabs(*runtime); }));
             menu.ShowAt(pt, std::move(entries));
           }),
       Row {
@@ -3578,20 +3651,24 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
 
   auto open_entry = [runtime, wb, tasks](RecentEntry entry) {
     wb->SetRecentPickerVisible(false);
-    tasks.Launch([runtime, entry = std::move(entry)]() -> Task<void> {
-      if (entry.is_directory) {
-        if (auto local = VfsRegistry::UriToLocalPath(entry.uri)) {
-          (void)co_await runtime->OpenLocalDirectoryAsync(*local);
-          co_return;
-        }
-        auto resolved = co_await runtime->Vfs()->ResolveAsync(entry.uri);
-        if (resolved.Succeeded()) {
-          (void)co_await runtime->OpenWorkspaceFolderAsync(std::move(resolved).Value(), entry.remember_key);
-        }
-      } else {
+    if (entry.is_directory) {
+      detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, tasks, entry = std::move(entry)]() mutable {
+        tasks.Launch([runtime, entry = std::move(entry)]() -> Task<void> {
+          if (auto local = VfsRegistry::UriToLocalPath(entry.uri)) {
+            (void)co_await runtime->OpenLocalDirectoryAsync(*local);
+            co_return;
+          }
+          auto resolved = co_await runtime->Vfs()->ResolveAsync(entry.uri);
+          if (resolved.Succeeded()) {
+            (void)co_await runtime->OpenWorkspaceFolderAsync(std::move(resolved).Value(), entry.remember_key);
+          }
+        });
+      });
+    } else {
+      tasks.Launch([runtime, entry = std::move(entry)]() -> Task<void> {
         (void)co_await runtime->Documents()->OpenUriAsync(entry.uri);
-      }
-    });
+      });
+    }
   };
 
   auto open_selected = [filtered, active_idx, open_entry] {
@@ -4623,6 +4700,7 @@ View AdaptiveWorkbenchRoot(std::shared_ptr<IdeRuntime> runtime) {
                    : (vp == ViewportClass::Medium ? MediumShell(runtime) : CompactShell(runtime));
   return Stack {
     WindowShortcutHost(runtime, desktop_menu_active),
+    ui::WorkbenchLifecycleHost(runtime),
     std::move(shell),
     QuickOpenOverlay(runtime),
     CommandPaletteOverlay(runtime),

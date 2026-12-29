@@ -66,6 +66,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
 /// Renders the desktop window MenuBar bound to CommandRegistry.
 View DesktopMenuBar(std::shared_ptr<IdeRuntime> runtime);
 
+/// Mounts window lifecycle hooks (dirty close guard, window-inactive auto-save) and interactive dialog presenters.
+View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime);
+
 /// Renders the Compact mobile keyboard symbol accessory bar (`AvoidKeyboard` + `PreventFocusChange`).
 View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime);
 

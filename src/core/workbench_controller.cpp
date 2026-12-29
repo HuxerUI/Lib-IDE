@@ -430,6 +430,8 @@ struct WorkbenchController::Impl final {
   detail::ReactiveCell<TextPosition> active_cursor{};
   detail::ReactiveCell<StringVariant> status_message{};
   detail::ReactiveCell<bool> status_is_error{false};
+  detail::ReactiveCell<StringVariant> status_action_label{};
+  std::function<void()> status_action_callback;
   std::function<std::string(const StringVariant&)> status_text_resolver;
   detail::ReactiveCell<std::uint64_t> view_mode_revision{1};
   detail::ReactiveCell<std::uint64_t> layout_revision{1};
@@ -1424,6 +1426,35 @@ TextPosition WorkbenchController::ActiveCursor() const { return impl_->active_cu
 void WorkbenchController::SetActiveCursor(TextPosition position) { impl_->active_cursor.Set(position); }
 
 void WorkbenchController::SetStatusMessage(StringVariant message, bool is_error) {
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->status_action_callback = nullptr;
+  }
+  impl_->status_action_label.Set(StringVariant{});
+  impl_->status_is_error.Set(is_error);
+  if (message != StringVariant{}) {
+    std::function<std::string(const StringVariant&)> resolver;
+    {
+      std::lock_guard lock(impl_->mutex);
+      resolver = impl_->status_text_resolver;
+    }
+    if (resolver) {
+      if (std::string resolved = resolver(message); !resolved.empty()) {
+        AppendOutput("Workbench", std::move(resolved), is_error);
+      }
+    }
+  }
+  impl_->status_message.Set(std::move(message));
+}
+
+void WorkbenchController::SetStatusMessageWithAction(StringVariant message, StringVariant action_label,
+    std::function<void()> action, bool is_error) {
+  const bool has_action = (action_label != StringVariant{}) && static_cast<bool>(action);
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->status_action_callback = has_action ? std::move(action) : nullptr;
+  }
+  impl_->status_action_label.Set(has_action ? std::move(action_label) : StringVariant{});
   impl_->status_is_error.Set(is_error);
   if (message != StringVariant{}) {
     std::function<std::string(const StringVariant&)> resolver;
@@ -1605,6 +1636,9 @@ State<bool> WorkbenchController::ObservableCommandPaletteVisible() const {
 State<TextPosition> WorkbenchController::ObservableActiveCursor() const { return impl_->active_cursor.Observable(); }
 State<StringVariant> WorkbenchController::ObservableStatusMessage() const { return impl_->status_message.Observable(); }
 State<bool> WorkbenchController::ObservableStatusIsError() const { return impl_->status_is_error.Observable(); }
+State<StringVariant> WorkbenchController::ObservableStatusActionLabel() const {
+  return impl_->status_action_label.Observable();
+}
 State<std::uint64_t> WorkbenchController::ObservableViewModeRevision() const {
   return impl_->view_mode_revision.Observable();
 }
@@ -2315,10 +2349,174 @@ void WorkbenchInternal::SetNavigationSuppress(WorkbenchController& controller, b
   }
 }
 
+void WorkbenchInternal::OnDocumentUriChanged(WorkbenchController& controller, std::string_view old_uri,
+    std::string_view new_uri) {
+  const std::string norm_old = VfsRegistry::NormalizeUri(old_uri);
+  const std::string norm_new = VfsRegistry::NormalizeUri(new_uri);
+  if (norm_old.empty() || norm_new.empty() || norm_old == norm_new) {
+    return;
+  }
+  bool changed = false;
+  bool view_mode_changed = false;
+  bool git_stats_changed = false;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    auto& impl = *controller.impl_;
+    for (auto& [tid, u] : impl.tab_uris) {
+      if (u == norm_old) {
+        u = norm_new;
+        changed = true;
+      }
+    }
+    if (const auto vm_it = impl.doc_view_modes.find(norm_old); vm_it != impl.doc_view_modes.end()) {
+      const auto mode = vm_it->second;
+      impl.doc_view_modes.erase(vm_it);
+      impl.doc_view_modes[norm_new] = mode;
+      view_mode_changed = true;
+    }
+    if (const auto gs_it = impl.git_diff_stats.find(norm_old); gs_it != impl.git_diff_stats.end()) {
+      const auto stats = gs_it->second;
+      impl.git_diff_stats.erase(gs_it);
+      impl.git_diff_stats[norm_new] = stats;
+      git_stats_changed = true;
+    }
+  }
+  if (view_mode_changed) {
+    controller.impl_->view_mode_revision.Set(controller.impl_->view_mode_revision.Get() + 1U);
+  }
+  if (git_stats_changed) {
+    controller.impl_->git_diff_revision.Set(controller.impl_->git_diff_revision.Get() + 1U);
+  }
+  if (changed) {
+    controller.impl_->editor_layout_revision.Set(controller.impl_->editor_layout_revision.Get() + 1U);
+  }
+}
+
+namespace {
+
+std::vector<std::string> FilterTrulyClosingUrisLocked(
+    const std::map<std::string, std::string, std::less<>>& tab_uris,
+    const std::vector<std::string>& closing_tab_ids) {
+  std::map<std::string, std::size_t, std::less<>> total_counts;
+  for (const auto& [_, u] : tab_uris) {
+    ++total_counts[u];
+  }
+  std::map<std::string, std::size_t, std::less<>> closing_counts;
+  std::vector<std::string> ordered_uris;
+  for (const auto& tid : closing_tab_ids) {
+    const auto it = tab_uris.find(tid);
+    if (it == tab_uris.end()) {
+      continue;
+    }
+    if (++closing_counts[it->second] == 1U) {
+      ordered_uris.push_back(it->second);
+    }
+  }
+  std::vector<std::string> result;
+  for (const auto& u : ordered_uris) {
+    if (closing_counts[u] >= total_counts[u]) {
+      result.push_back(u);
+    }
+  }
+  return result;
+}
+
+} // namespace
+
+std::vector<std::string> WorkbenchInternal::CollectClosingUrisForTab(const WorkbenchController& controller,
+    std::string_view tab_id) {
+  std::lock_guard lock(controller.impl_->mutex);
+  const std::string target = tab_id.empty() ? controller.impl_->active_tab_id : std::string(tab_id);
+  if (target.empty() || !controller.impl_->tab_uris.contains(target)) {
+    return {};
+  }
+  return FilterTrulyClosingUrisLocked(controller.impl_->tab_uris, {target});
+}
+
+std::vector<std::string> WorkbenchInternal::CollectClosingUrisForOtherTabs(const WorkbenchController& controller,
+    std::string_view keep_tab_id) {
+  std::lock_guard lock(controller.impl_->mutex);
+  const auto docs = controller.impl_->documents.lock();
+  const std::string keep = keep_tab_id.empty() ? controller.impl_->active_tab_id : std::string(keep_tab_id);
+  std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+  WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+  std::vector<std::string> closing_tabs;
+  for (const auto& leaf : leaves) {
+    if (std::find(leaf.tab_ids.begin(), leaf.tab_ids.end(), keep) == leaf.tab_ids.end()) {
+      continue;
+    }
+    for (const auto& tid : leaf.tab_ids) {
+      if (tid == keep) {
+        continue;
+      }
+      const auto it = controller.impl_->tab_uris.find(tid);
+      const auto doc = (docs && it != controller.impl_->tab_uris.end()) ? docs->Find(it->second) : nullptr;
+      if (doc && doc->is_pinned) {
+        continue;
+      }
+      closing_tabs.push_back(tid);
+    }
+    break;
+  }
+  return FilterTrulyClosingUrisLocked(controller.impl_->tab_uris, closing_tabs);
+}
+
+std::vector<std::string> WorkbenchInternal::CollectClosingUrisForTabsToRight(const WorkbenchController& controller,
+    std::string_view anchor_tab_id) {
+  std::lock_guard lock(controller.impl_->mutex);
+  const auto docs = controller.impl_->documents.lock();
+  const std::string anchor = anchor_tab_id.empty() ? controller.impl_->active_tab_id : std::string(anchor_tab_id);
+  std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+  WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+  std::vector<std::string> closing_tabs;
+  for (const auto& leaf : leaves) {
+    bool past = false;
+    for (const auto& tid : leaf.tab_ids) {
+      if (past) {
+        const auto it = controller.impl_->tab_uris.find(tid);
+        const auto doc = (docs && it != controller.impl_->tab_uris.end()) ? docs->Find(it->second) : nullptr;
+        if (!doc || !doc->is_pinned) {
+          closing_tabs.push_back(tid);
+        }
+      } else if (tid == anchor) {
+        past = true;
+      }
+    }
+    if (past) {
+      break;
+    }
+  }
+  return FilterTrulyClosingUrisLocked(controller.impl_->tab_uris, closing_tabs);
+}
+
+std::vector<std::string> WorkbenchInternal::CollectClosingUrisForGroup(const WorkbenchController& controller,
+    std::size_t group_index) {
+  std::lock_guard lock(controller.impl_->mutex);
+  std::vector<WorkbenchController::Impl::LeafGroupInfo> leaves;
+  WorkbenchController::Impl::CollectLeaves(controller.impl_->editor_tree, leaves);
+  if (group_index >= leaves.size()) {
+    return {};
+  }
+  return FilterTrulyClosingUrisLocked(controller.impl_->tab_uris, leaves[group_index].tab_ids);
+}
+
 void WorkbenchInternal::SetStatusTextResolver(WorkbenchController& controller,
     std::function<std::string(const StringVariant&)> resolver) {
   std::lock_guard lock(controller.impl_->mutex);
   controller.impl_->status_text_resolver = std::move(resolver);
+}
+
+void WorkbenchInternal::TriggerStatusAction(WorkbenchController& controller) {
+  std::function<void()> cb;
+  {
+    std::lock_guard lock(controller.impl_->mutex);
+    cb = std::move(controller.impl_->status_action_callback);
+    controller.impl_->status_action_callback = nullptr;
+  }
+  controller.impl_->status_action_label.Set(StringVariant{});
+  if (cb) {
+    cb();
+  }
 }
 
 } // namespace detail

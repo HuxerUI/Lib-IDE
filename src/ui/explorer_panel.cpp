@@ -843,7 +843,14 @@ View ExplorerPanelView(std::shared_ptr<IdeRuntime> runtime) {
             tasks.Launch([runtime, picker]() -> Task<void> {
               auto picked = co_await picker->OpenDirectoryAsync(false);
               if (picked.has_value()) {
-                co_await runtime->OpenFileReferencesAsync({std::move(*picked)});
+                auto ref_holder = std::make_shared<FileReference>(std::move(*picked));
+                detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, ref_holder] {
+                  if (auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+                    scope->Launch([runtime, ref_holder]() -> Task<void> {
+                      co_await runtime->OpenFileReferencesAsync({*ref_holder});
+                    });
+                  }
+                });
               }
             });
           }),

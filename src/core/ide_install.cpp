@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <set>
 #include <utility>
 
 namespace huxerui::ide {
@@ -203,6 +204,13 @@ struct IdeRuntime::Impl final {
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
   std::vector<detail::ActiveEditorHooks> mounted_editor_hooks;
+  std::set<std::string, std::less<>> in_flight_saves;
+  std::map<std::string, std::uint64_t, std::less<>> autosave_generations;
+  std::string last_active_uri_for_autosave;
+  detail::RuntimeInternal::DirtyClosePresenter dirty_close_presenter;
+  detail::RuntimeInternal::SaveUntitledPresenter save_untitled_presenter;
+  detail::RuntimeInternal::WorkspaceEditPreviewPresenter workspace_edit_preview_presenter;
+  detail::RuntimeInternal::WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict_presenter;
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   std::map<std::string, std::shared_ptr<detail::CachedEditorDocument>, std::less<>> editor_cache;
 #endif
@@ -330,6 +338,495 @@ std::optional<std::string> RuntimeInternal::ReadLiveEditorText(const IdeRuntime&
 
 std::optional<TaskScope> RuntimeInternal::AppTaskScope(const IdeRuntime& runtime) {
   return runtime.impl_->app_task_scope;
+}
+
+std::vector<sdk::TextEdit> RuntimeInternal::ComputeSaveCleanupEdits(std::string_view text, LineEnding eol,
+    bool trim_trailing_whitespace, bool insert_final_newline) {
+  std::vector<sdk::TextEdit> edits;
+  if ((!trim_trailing_whitespace && !insert_final_newline) || text.empty()) {
+    return edits;
+  }
+
+  auto utf16_len = [](std::string_view slice) -> std::uint32_t {
+    std::uint32_t units = 0;
+    std::size_t i = 0;
+    while (i < slice.size()) {
+      const unsigned char lead = static_cast<unsigned char>(slice[i]);
+      std::size_t bytes = 1;
+      std::uint32_t u16 = 1;
+      if ((lead & 0x80U) == 0) {
+        bytes = 1;
+      } else if ((lead & 0xE0U) == 0xC0U) {
+        bytes = 2;
+      } else if ((lead & 0xF0U) == 0xE0U) {
+        bytes = 3;
+      } else if ((lead & 0xF8U) == 0xF0U) {
+        bytes = 4;
+        u16 = 2;
+      }
+      if (i + bytes > slice.size()) {
+        break;
+      }
+      i += bytes;
+      units += u16;
+    }
+    return units;
+  };
+
+  const std::string eol_str = (eol == LineEnding::Crlf) ? "\r\n" : "\n";
+  const bool needs_final_nl = insert_final_newline && text.back() != '\n';
+
+  std::size_t pos = 0;
+  std::uint32_t line_idx = 0;
+  while (pos <= text.size()) {
+    const std::size_t nl = text.find('\n', pos);
+    const bool is_last = (nl == std::string_view::npos);
+    std::size_t content_end = is_last ? text.size() : nl;
+    if (content_end > pos && text[content_end - 1] == '\r') {
+      --content_end;
+    }
+    const std::string_view line_view = text.substr(pos, content_end - pos);
+
+    std::size_t trim_end = line_view.size();
+    if (trim_trailing_whitespace) {
+      while (trim_end > 0 && (line_view[trim_end - 1] == ' ' || line_view[trim_end - 1] == '\t')) {
+        --trim_end;
+      }
+    }
+
+    const bool has_trailing_ws = trim_trailing_whitespace && (trim_end < line_view.size());
+    const bool append_nl_here = is_last && needs_final_nl;
+
+    if (has_trailing_ws || append_nl_here) {
+      const std::uint32_t start_col = utf16_len(line_view.substr(0, has_trailing_ws ? trim_end : line_view.size()));
+      const std::uint32_t end_col = utf16_len(line_view);
+      edits.push_back(sdk::TextEdit{
+          .range = TextRange{TextPosition{line_idx, start_col}, TextPosition{line_idx, end_col}},
+          .new_text = append_nl_here ? eol_str : std::string{},
+      });
+    }
+
+    if (is_last) {
+      break;
+    }
+    pos = nl + 1;
+    ++line_idx;
+  }
+  return edits;
+}
+
+void RuntimeInternal::SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
+    SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
+    WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict) {
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  runtime.impl_->dirty_close_presenter = std::move(dirty_close);
+  runtime.impl_->save_untitled_presenter = std::move(save_untitled);
+  runtime.impl_->workspace_edit_preview_presenter = std::move(workspace_edit_preview);
+  runtime.impl_->workspace_edit_undo_conflict_presenter = std::move(workspace_edit_undo_conflict);
+}
+
+void RuntimeInternal::ClearInteractivePresenters(IdeRuntime& runtime) {
+  std::lock_guard lock(runtime.impl_->runtime_mutex);
+  runtime.impl_->dirty_close_presenter = nullptr;
+  runtime.impl_->save_untitled_presenter = nullptr;
+  runtime.impl_->workspace_edit_preview_presenter = nullptr;
+  runtime.impl_->workspace_edit_undo_conflict_presenter = nullptr;
+}
+
+void RuntimeInternal::RequestCloseGuard(IdeRuntime& runtime, std::vector<std::string> closing_uris,
+    std::function<void()> on_proceed) {
+  if (!on_proceed) {
+    return;
+  }
+  std::vector<std::shared_ptr<DocumentModel>> dirty;
+  std::set<std::string, std::less<>> seen;
+  for (const auto& raw_uri : closing_uris) {
+    const std::string canonical = VfsRegistry::NormalizeUri(raw_uri);
+    if (canonical.empty() || !seen.insert(canonical).second) {
+      continue;
+    }
+    if (auto doc = runtime.Documents()->Find(canonical)) {
+      if (doc->IsDirty() && !doc->is_read_only && !doc->is_synthetic) {
+        dirty.push_back(std::move(doc));
+      }
+    }
+  }
+  if (dirty.empty()) {
+    on_proceed();
+    return;
+  }
+  DirtyClosePresenter presenter;
+  {
+    std::lock_guard lock(runtime.impl_->runtime_mutex);
+    presenter = runtime.impl_->dirty_close_presenter;
+  }
+  if (!presenter) {
+    on_proceed();
+    return;
+  }
+  presenter(std::move(dirty), std::move(on_proceed));
+}
+
+void RuntimeInternal::RequestCloseTab(IdeRuntime& runtime, std::string_view tab_id) {
+  const std::string tid = tab_id.empty() ? runtime.Workbench()->ActiveEditorTabId() : std::string(tab_id);
+  if (tid.empty()) {
+    if (const std::string uri = runtime.Documents()->ActiveUri(); !uri.empty()) {
+      auto self = runtime.shared_from_this();
+      RequestCloseGuard(runtime, {uri}, [self, uri] { (void)self->Documents()->Close(uri); });
+    }
+    return;
+  }
+  auto closing_uris = WorkbenchInternal::CollectClosingUrisForTab(*runtime.Workbench(), tid);
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing_uris), [self, tid] {
+    (void)self->Workbench()->CloseEditorTab(tid);
+  });
+}
+
+void RuntimeInternal::RequestCloseOtherTabs(IdeRuntime& runtime, std::string_view keep_tab_id) {
+  const std::string keep = keep_tab_id.empty() ? runtime.Workbench()->ActiveEditorTabId() : std::string(keep_tab_id);
+  if (keep.empty()) {
+    if (const std::string active = runtime.Documents()->ActiveUri(); !active.empty()) {
+      std::vector<std::string> closing;
+      for (const auto& doc : runtime.Documents()->OpenDocuments()) {
+        if (doc && doc->uri != active && !doc->is_pinned) {
+          closing.push_back(doc->uri);
+        }
+      }
+      auto self = runtime.shared_from_this();
+      RequestCloseGuard(runtime, std::move(closing), [self, active] { (void)self->Documents()->CloseOthers(active); });
+    }
+    return;
+  }
+  auto closing_uris = WorkbenchInternal::CollectClosingUrisForOtherTabs(*runtime.Workbench(), keep);
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing_uris), [self, keep] {
+    (void)WorkbenchInternal::CloseOtherTabsInGroup(*self->Workbench(), keep);
+  });
+}
+
+void RuntimeInternal::RequestCloseTabsToRight(IdeRuntime& runtime, std::string_view anchor_tab_id) {
+  const std::string anchor =
+      anchor_tab_id.empty() ? runtime.Workbench()->ActiveEditorTabId() : std::string(anchor_tab_id);
+  if (anchor.empty()) {
+    if (const std::string active = runtime.Documents()->ActiveUri(); !active.empty()) {
+      std::vector<std::string> closing;
+      bool past = false;
+      for (const auto& doc : runtime.Documents()->OpenDocuments()) {
+        if (!doc) continue;
+        if (past && !doc->is_pinned) {
+          closing.push_back(doc->uri);
+        } else if (doc->uri == active) {
+          past = true;
+        }
+      }
+      auto self = runtime.shared_from_this();
+      RequestCloseGuard(runtime, std::move(closing), [self, active] { (void)self->Documents()->CloseToRight(active); });
+    }
+    return;
+  }
+  auto closing_uris = WorkbenchInternal::CollectClosingUrisForTabsToRight(*runtime.Workbench(), anchor);
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing_uris), [self, anchor] {
+    (void)WorkbenchInternal::CloseTabsToRightInGroup(*self->Workbench(), anchor);
+  });
+}
+
+void RuntimeInternal::RequestCloseEditorGroup(IdeRuntime& runtime, std::size_t group_index) {
+  auto closing_uris = WorkbenchInternal::CollectClosingUrisForGroup(*runtime.Workbench(), group_index);
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing_uris), [self, group_index] {
+    (void)self->Workbench()->CloseEditorGroup(group_index);
+  });
+}
+
+void RuntimeInternal::RequestCloseAllTabs(IdeRuntime& runtime) {
+  std::vector<std::string> closing;
+  for (const auto& doc : runtime.Documents()->OpenDocuments()) {
+    if (doc) {
+      closing.push_back(doc->uri);
+    }
+  }
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing), [self] { (void)self->Documents()->CloseAll(true); });
+}
+
+void RuntimeInternal::RequestWorkspaceSwitchGuard(IdeRuntime& runtime, std::function<void()> on_proceed) {
+  if (!on_proceed) {
+    return;
+  }
+  std::vector<std::string> closing;
+  for (const auto& doc : runtime.Documents()->OpenDocuments()) {
+    if (doc) {
+      closing.push_back(doc->uri);
+    }
+  }
+  auto self = runtime.shared_from_this();
+  RequestCloseGuard(runtime, std::move(closing), [self, cb = std::move(on_proceed)]() {
+    (void)self->Documents()->CloseAll(true);
+    cb();
+  });
+}
+
+void RuntimeInternal::RequestSaveDocumentInteractive(IdeRuntime& runtime, std::string uri,
+    std::function<void(bool saved)> on_done) {
+  namespace s = ::huxerui_ide::strings;
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const auto doc = runtime.Documents()->Find(canonical);
+  if (!doc || doc->is_read_only || doc->is_synthetic) {
+    if (on_done) on_done(false);
+    return;
+  }
+  if (doc->is_untitled) {
+    SaveUntitledPresenter presenter;
+    {
+      std::lock_guard lock(runtime.impl_->runtime_mutex);
+      presenter = runtime.impl_->save_untitled_presenter;
+    }
+    if (presenter) {
+      presenter(canonical, std::move(on_done));
+    } else {
+      runtime.Workbench()->SetStatusMessage(s::save_untitled_no_workspace_hint, true);
+      if (on_done) on_done(false);
+    }
+    return;
+  }
+  if (!runtime.impl_->app_task_scope) {
+    if (on_done) on_done(false);
+    return;
+  }
+  auto self = runtime.shared_from_this();
+  runtime.impl_->app_task_scope->Launch([self, canonical, cb = std::move(on_done)]() -> Task<void> {
+    auto res = co_await self->SaveDocumentAsync(canonical, SaveDocumentOptions{
+        .is_auto_save = false,
+        .run_save_actions = true,
+        .refresh_git = true,
+    });
+    if (res.Succeeded()) {
+      self->Workbench()->SetStatusMessage(s::msg_saved, false);
+      if (cb) cb(true);
+    } else {
+      self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_save_failed_fmt, res.Error().message), true);
+      if (cb) cb(false);
+    }
+  });
+}
+
+void RuntimeInternal::RequestSaveAllInteractive(IdeRuntime& runtime, std::function<void(bool all_saved)> on_done) {
+  namespace s = ::huxerui_ide::strings;
+  if (!runtime.impl_->app_task_scope) {
+    if (on_done) on_done(false);
+    return;
+  }
+  auto self = runtime.shared_from_this();
+  runtime.impl_->app_task_scope->Launch([self, cb = std::move(on_done)]() -> Task<void> {
+    std::vector<std::string> untitled_uris;
+    std::size_t saved_count = 0;
+    bool all_ok = true;
+    for (const auto& doc : self->DirtyDocuments()) {
+      if (doc->is_untitled) {
+        untitled_uris.push_back(doc->uri);
+        continue;
+      }
+      auto res = co_await self->SaveDocumentAsync(doc->uri, SaveDocumentOptions{
+          .is_auto_save = false,
+          .run_save_actions = true,
+          .refresh_git = false,
+      });
+      if (res.Succeeded()) {
+        ++saved_count;
+      } else {
+        all_ok = false;
+        self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_save_failed_fmt, res.Error().message), true);
+      }
+    }
+    if (saved_count > 0 && IdeGitService::IsSupported()) {
+      (void)co_await self->Git()->RefreshStatusAsync();
+    }
+    if (untitled_uris.empty()) {
+      if (saved_count > 0 && all_ok) {
+        self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_saved_count_fmt, saved_count), false);
+      }
+      if (cb) cb(all_ok);
+      co_return;
+    }
+
+    auto shared_queue = std::make_shared<std::vector<std::string>>(std::move(untitled_uris));
+    auto shared_idx = std::make_shared<std::size_t>(0);
+    auto shared_saved = std::make_shared<std::size_t>(saved_count);
+    auto shared_all_ok = std::make_shared<bool>(all_ok);
+    auto shared_cb = std::make_shared<std::function<void(bool)>>(std::move(cb));
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [self, shared_queue, shared_idx, shared_saved, shared_all_ok, shared_cb, step]() {
+      if (*shared_idx >= shared_queue->size()) {
+        *step = nullptr;
+        if (*shared_saved > 0 && *shared_all_ok) {
+          self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_saved_count_fmt, *shared_saved), false);
+        }
+        if (*shared_cb) (*shared_cb)(*shared_all_ok);
+        return;
+      }
+      const std::string target_uri = (*shared_queue)[(*shared_idx)++];
+      RequestSaveDocumentInteractive(*self, target_uri, [shared_saved, shared_all_ok, shared_cb, step](bool ok) {
+        if (ok) {
+          ++(*shared_saved);
+          (*step)();
+        } else {
+          *step = nullptr;
+          *shared_all_ok = false;
+          if (*shared_cb) (*shared_cb)(false);
+        }
+      });
+    };
+    (*step)();
+  });
+}
+
+void RuntimeInternal::RequestApplyWorkspaceEditsInteractive(IdeRuntime& runtime,
+    std::vector<sdk::FileTextEdits> edits, std::string title,
+    std::function<void(std::size_t modified_files)> on_applied) {
+  namespace s = ::huxerui_ide::strings;
+  if (edits.empty() || !runtime.impl_->app_task_scope) {
+    return;
+  }
+  std::set<std::string, std::less<>> unique_uris;
+  bool touches_closed_file = false;
+  for (const auto& batch : edits) {
+    if (batch.uri.empty() || batch.edits.empty()) {
+      continue;
+    }
+    const std::string canonical = VfsRegistry::NormalizeUri(batch.uri);
+    if (unique_uris.insert(canonical).second) {
+      if (!runtime.Documents()->Find(canonical)) {
+        touches_closed_file = true;
+      }
+    }
+  }
+  if (unique_uris.empty()) {
+    return;
+  }
+
+  const bool needs_preview = (unique_uris.size() > 1U) || touches_closed_file;
+  WorkspaceEditPreviewPresenter presenter;
+  {
+    std::lock_guard lock(runtime.impl_->runtime_mutex);
+    presenter = runtime.impl_->workspace_edit_preview_presenter;
+  }
+
+  auto self = runtime.shared_from_this();
+  if (needs_preview && presenter) {
+    runtime.impl_->app_task_scope->Launch(
+        [self, edits = std::move(edits), title = std::move(title), presenter,
+         on_applied = std::move(on_applied)]() mutable -> Task<void> {
+          auto preview = co_await self->Languages()->PreviewWorkspaceEditsAsync(edits, title);
+          if (!preview.Succeeded()) {
+            self->Workbench()->SetStatusMessage(
+                StringVariant::Format(s::msg_rename_failed_fmt, preview.Error().message), true);
+            co_return;
+          }
+          if (preview.Value().total_edits == 0) {
+            self->Workbench()->SetStatusMessage(s::msg_rename_no_edits, true);
+            co_return;
+          }
+          presenter(std::move(preview).Value(), std::move(edits), std::move(title), std::move(on_applied));
+        });
+    return;
+  }
+
+  runtime.impl_->app_task_scope->Launch(
+      [self, edits = std::move(edits), title = std::move(title), on_applied = std::move(on_applied)]() mutable
+      -> Task<void> {
+        auto applied = co_await self->Languages()->ApplyWorkspaceEditsAsync(std::move(edits), title);
+        if (!applied.Succeeded()) {
+          self->Workbench()->SetStatusMessage(
+              StringVariant::Format(s::msg_rename_failed_fmt, applied.Error().message), true);
+          co_return;
+        }
+        const std::size_t count = applied.Value();
+        if (count > 0 && IdeGitService::IsSupported()) {
+          (void)co_await self->Git()->RefreshStatusAsync();
+        }
+        if (on_applied) {
+          on_applied(count);
+        } else if (count > 0) {
+          if (self->Languages()->CanUndoWorkspaceEdit()) {
+            self->Workbench()->SetStatusMessageWithAction(
+                StringVariant::Format(s::msg_workspace_edit_applied_fmt, count), s::status_action_undo,
+                [self] { RequestUndoWorkspaceEditInteractive(*self); }, false);
+          } else {
+            self->Workbench()->SetStatusMessage(
+                StringVariant::Format(s::msg_workspace_edit_applied_fmt, count), false);
+          }
+        }
+      });
+}
+
+void RuntimeInternal::RequestUndoWorkspaceEditInteractive(IdeRuntime& runtime) {
+  namespace s = ::huxerui_ide::strings;
+  if (!runtime.impl_->app_task_scope) {
+    return;
+  }
+  auto self = runtime.shared_from_this();
+  runtime.impl_->app_task_scope->Launch([self]() -> Task<void> {
+    auto res = co_await self->Languages()->UndoLastWorkspaceEditAsync(false);
+    if (res.Succeeded()) {
+      self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_workspace_edit_undone_fmt, res.Value()), false);
+      if (IdeGitService::IsSupported()) {
+        (void)co_await self->Git()->RefreshStatusAsync();
+      }
+      co_return;
+    }
+    if (res.Error().code == IoErrorCode::NotFound) {
+      self->Workbench()->SetStatusMessage(s::msg_workspace_edit_nothing_to_undo, false);
+      co_return;
+    }
+    if (res.Error().code == IoErrorCode::AlreadyExists) {
+      WorkspaceEditUndoConflictPresenter conflict_presenter;
+      {
+        std::lock_guard lock(self->impl_->runtime_mutex);
+        conflict_presenter = self->impl_->workspace_edit_undo_conflict_presenter;
+      }
+      if (conflict_presenter) {
+        conflict_presenter(res.Error().message, [self]() {
+          if (!self->impl_->app_task_scope) return;
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto forced = co_await self->Languages()->UndoLastWorkspaceEditAsync(true);
+            if (forced.Succeeded()) {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_workspace_edit_undone_fmt, forced.Value()), false);
+              if (IdeGitService::IsSupported()) {
+                (void)co_await self->Git()->RefreshStatusAsync();
+              }
+            } else {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_workspace_edit_undo_failed_fmt, forced.Error().message), true);
+            }
+          });
+        });
+        co_return;
+      }
+    }
+    self->Workbench()->SetStatusMessage(
+        StringVariant::Format(s::msg_workspace_edit_undo_failed_fmt, res.Error().message), true);
+  });
+}
+
+void RuntimeInternal::HandleWindowLifecycleInactive(IdeRuntime& runtime) {
+  if (!runtime.impl_->app_task_scope) {
+    return;
+  }
+  const std::string mode = runtime.Settings()->GetString("files.autoSave", "off");
+  if (mode != "onWindowChange" && mode != "onFocusChange") {
+    return;
+  }
+  auto self = runtime.shared_from_this();
+  runtime.impl_->app_task_scope->Launch([self]() -> Task<void> {
+    (void)co_await self->SaveAllDocumentsAsync(SaveDocumentOptions{
+        .is_auto_save = true,
+        .run_save_actions = false,
+        .refresh_git = true,
+    });
+  });
 }
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
@@ -832,6 +1329,71 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         .order = 60,
     });
     s.Register(SettingDescriptor{
+        .id = "files.autoSave",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_saving,
+        .title = sr::setting_files_auto_save_title,
+        .description = sr::setting_files_auto_save_desc,
+        .keywords = {"autosave", "save", "files", "delay", "focus", "window", "自动保存", "保存"},
+        .kind = SettingKind::Enum,
+        .default_value = std::string("off"),
+        .enum_options = {
+            {.value = "off", .label = sr::setting_files_auto_save_off},
+            {.value = "afterDelay", .label = sr::setting_files_auto_save_after_delay},
+            {.value = "onFocusChange", .label = sr::setting_files_auto_save_on_focus_change},
+            {.value = "onWindowChange", .label = sr::setting_files_auto_save_on_window_change},
+        },
+        .order = 10,
+    });
+    s.Register(SettingDescriptor{
+        .id = "files.autoSaveDelay",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_saving,
+        .title = sr::setting_files_auto_save_delay_title,
+        .description = sr::setting_files_auto_save_delay_desc,
+        .keywords = {"autosave", "delay", "debounce", "save", "延迟", "自动保存"},
+        .kind = SettingKind::Int,
+        .default_value = std::int64_t{1000},
+        .min_value = 200.0,
+        .max_value = 30000.0,
+        .step = 100.0,
+        .unit = "ms",
+        .order = 20,
+    });
+    s.Register(SettingDescriptor{
+        .id = "editor.formatOnSave",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_saving,
+        .title = sr::setting_editor_format_on_save_title,
+        .description = sr::setting_editor_format_on_save_desc,
+        .keywords = {"format", "save", "lsp", "formatter", "格式化", "保存"},
+        .kind = SettingKind::Bool,
+        .default_value = false,
+        .order = 30,
+    });
+    s.Register(SettingDescriptor{
+        .id = "files.trimTrailingWhitespace",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_saving,
+        .title = sr::setting_files_trim_trailing_ws_title,
+        .description = sr::setting_files_trim_trailing_ws_desc,
+        .keywords = {"trim", "whitespace", "spaces", "save", "空白", "行尾"},
+        .kind = SettingKind::Bool,
+        .default_value = false,
+        .order = 40,
+    });
+    s.Register(SettingDescriptor{
+        .id = "files.insertFinalNewline",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_saving,
+        .title = sr::setting_files_insert_final_newline_title,
+        .description = sr::setting_files_insert_final_newline_desc,
+        .keywords = {"newline", "eof", "eol", "save", "换行"},
+        .kind = SettingKind::Bool,
+        .default_value = false,
+        .order = 50,
+    });
+    s.Register(SettingDescriptor{
         .id = "diff.defaultViewMode",
         .category = "Diff Viewer",
         .subcategory = sr::setting_sub_layout,
@@ -1134,6 +1696,11 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
               (void)impl->commands->SetActiveKeymap(*preset_id);
             }
           }
+        } else if (id == "files.autoSave") {
+          if (const auto* mode = std::get_if<std::string>(&value); mode && *mode == "off") {
+            std::lock_guard lock(impl->runtime_mutex);
+            impl->autosave_generations.clear();
+          }
         }
       });
 
@@ -1145,6 +1712,15 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
     return std::nullopt;
   });
+  impl_->commands->SetContext("canUndoWorkspaceEdit", false);
+  detail::LanguageInternal::SetWorkspaceEditUndoChangedCallback(
+      *impl_->languages,
+      [weak_impl](bool can_undo) {
+        if (auto impl = weak_impl.lock(); impl && impl->commands) {
+          impl->commands->SetContext("canUndoWorkspaceEdit", can_undo);
+        }
+      }
+  );
 
   impl_->debug->SetSourceNavigator([weak_rt_for_lang](std::string uri, TextPosition position) {
     auto rt = weak_rt_for_lang.lock();
@@ -1184,11 +1760,20 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         }
       }
   );
+  detail::DocumentInternal::SetUriChangedObserver(
+      *impl_->documents,
+      [weak_impl](std::string_view old_uri, std::string_view new_uri) {
+        if (auto impl = weak_impl.lock(); impl && impl->workbench) {
+          detail::WorkbenchInternal::OnDocumentUriChanged(*impl->workbench, old_uri, new_uri);
+        }
+      }
+  );
   impl_->commands->SetContext("hasMultipleEditorGroups", false);
 
   // Automatically maintain `hasActiveDocument`, sync multi-group editor layout, clean up caches on DidClose,
-  // and forward lifecycle events to LanguageManager and DebugManager.
-  impl_->doc_bus_subscription = impl_->documents->EventBus().Subscribe([weak_impl](const DocumentEvent& evt) {
+  // drive debounced/focus auto-save, and forward lifecycle events to LanguageManager and DebugManager.
+  std::weak_ptr<IdeRuntime> weak_rt_for_bus = weak_from_this();
+  impl_->doc_bus_subscription = impl_->documents->EventBus().Subscribe([weak_impl, weak_rt_for_bus](const DocumentEvent& evt) {
     auto impl = weak_impl.lock();
     if (!impl) {
       return;
@@ -1199,28 +1784,111 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     } else if (evt.kind == DocumentEventKind::DidActivate) {
+      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      std::string prev_uri;
+      {
+        std::lock_guard lock(impl->runtime_mutex);
+        prev_uri = std::move(impl->last_active_uri_for_autosave);
+        impl->last_active_uri_for_autosave = canonical;
+      }
       if (impl->workbench) {
         detail::WorkbenchInternal::OnDocumentActivated(*impl->workbench, evt.uri);
       }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
-    } else if (evt.kind == DocumentEventKind::DidChange && evt.origin_view_id.empty() &&
-               evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
-#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
-      // Keep cached CodeEditor documents synchronized for unmounted tabs when a file reloads from disk.
-      // Mounted panes handle the reload directly in their own DocumentEventBus listener so split panes
-      // maintain independent buffer handles.
-      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
-      const std::string& raw = evt.changes[0].text;
-      std::lock_guard lock(impl->runtime_mutex);
-      if (const auto it = impl->editor_cache.find(canonical);
-          it != impl->editor_cache.end() && it->second && it->second->primary_pane_id.empty()) {
-        ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
-                                    ? ce::Document(detail::SanitizeUtf8Lossy(raw))
-                                    : ce::Document(raw);
-        it->second->document = std::move(reloaded);
-        it->second->loaded_from_disk = true;
+      if (!prev_uri.empty() && prev_uri != canonical && impl->app_task_scope &&
+          impl->settings->GetString("files.autoSave", "off") == "onFocusChange") {
+        if (const auto prev_doc = impl->documents->Find(prev_uri);
+            prev_doc && prev_doc->IsDirty() && !prev_doc->is_read_only && !prev_doc->is_synthetic &&
+            !prev_doc->is_untitled && !prev_doc->is_large_file) {
+          if (auto rt = weak_rt_for_bus.lock()) {
+            impl->app_task_scope->Launch([rt, prev_uri]() -> Task<void> {
+              (void)co_await rt->SaveDocumentAsync(prev_uri, SaveDocumentOptions{
+                  .is_auto_save = true,
+                  .run_save_actions = false,
+                  .refresh_git = true,
+              });
+            });
+          }
+        }
       }
+    } else if (evt.kind == DocumentEventKind::DidChange) {
+      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      if (evt.origin_view_id.empty()) {
+#if defined(HUXERUI_IDE_HAS_CODEEDITOR)
+        // Keep cached CodeEditor documents synchronized for unmounted background tabs when a file
+        // reloads from disk or receives external range edits (WorkspaceEdit, SaveAll cleanup, Undo).
+        std::optional<std::string> latest_text;
+        if (evt.changes.size() == 1 && !evt.changes[0].range.has_value()) {
+          latest_text = evt.changes[0].text;
+        } else if (auto doc_now = impl->documents ? impl->documents->Find(canonical) : nullptr;
+                   doc_now && !doc_now->is_large_file) {
+          latest_text = doc_now->text;
+        }
+        if (latest_text) {
+          const std::string& raw = *latest_text;
+          std::lock_guard lock(impl->runtime_mutex);
+          if (const auto it = impl->editor_cache.find(canonical);
+              it != impl->editor_cache.end() && it->second && it->second->primary_pane_id.empty()) {
+            ce::Document reloaded = (!raw.empty() && !detail::IsValidUtf8(raw))
+                                        ? ce::Document(detail::SanitizeUtf8Lossy(raw))
+                                        : ce::Document(raw);
+            it->second->document = std::move(reloaded);
+            it->second->loaded_from_disk = true;
+          }
+        }
 #endif
+      }
+      if (impl->app_task_scope && impl->settings->GetString("files.autoSave", "off") == "afterDelay") {
+        const auto doc_now = impl->documents ? impl->documents->Find(canonical) : nullptr;
+        bool in_flight = false;
+        std::uint64_t gen = 0;
+        {
+          std::lock_guard lock(impl->runtime_mutex);
+          in_flight = impl->in_flight_saves.contains(canonical);
+          if (!in_flight && doc_now && doc_now->IsDirty() && !doc_now->is_read_only && !doc_now->is_synthetic &&
+              !doc_now->is_untitled && !doc_now->is_large_file) {
+            gen = ++impl->autosave_generations[canonical];
+          }
+        }
+        if (gen > 0) {
+          const std::int64_t delay_ms =
+              std::clamp<std::int64_t>(impl->settings->GetInt("files.autoSaveDelay", 1000), 200, 30000);
+          impl->app_task_scope->Launch([weak_rt_for_bus, canonical, gen, delay_ms]() -> Task<void> {
+            co_await Delay(std::chrono::milliseconds{delay_ms});
+            auto rt = weak_rt_for_bus.lock();
+            if (!rt) {
+              co_return;
+            }
+            {
+              std::lock_guard lock(rt->impl_->runtime_mutex);
+              const auto it = rt->impl_->autosave_generations.find(canonical);
+              if (it == rt->impl_->autosave_generations.end() || it->second != gen) {
+                co_return;
+              }
+            }
+            if (rt->Settings()->GetString("files.autoSave", "off") != "afterDelay") {
+              co_return;
+            }
+            const auto d = rt->Documents()->Find(canonical);
+            if (!d || !d->IsDirty() || d->is_read_only || d->is_synthetic || d->is_untitled || d->is_large_file) {
+              co_return;
+            }
+            auto res = co_await rt->SaveDocumentAsync(canonical, SaveDocumentOptions{
+                .is_auto_save = true,
+                .run_save_actions = false,
+                .refresh_git = true,
+            });
+            if (!res.Succeeded()) {
+              rt->Workbench()->AppendOutput(
+                  "AutoSave", "Auto-save failed for " + d->display_name + ": " + res.Error().message, true);
+            }
+          });
+        }
+      }
+    } else if (evt.kind == DocumentEventKind::DidSave) {
+      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      std::lock_guard lock(impl->runtime_mutex);
+      impl->autosave_generations.erase(canonical);
     } else if (evt.kind == DocumentEventKind::DidClose) {
       const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
       if (impl->workbench) {
@@ -1230,6 +1898,10 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         std::lock_guard lock(impl->runtime_mutex);
         impl->diff_sessions.erase(canonical);
         impl->pending_navigation.erase(canonical);
+        impl->autosave_generations.erase(canonical);
+        if (impl->last_active_uri_for_autosave == canonical) {
+          impl->last_active_uri_for_autosave.clear();
+        }
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
         impl->editor_cache.erase(canonical);
 #endif
@@ -1707,23 +2379,9 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const std::string uri = self->Documents()->ActiveUri();
-          if (uri.empty() || !self->impl_->app_task_scope) {
-            return;
+          if (const std::string uri = self->Documents()->ActiveUri(); !uri.empty()) {
+            detail::RuntimeInternal::RequestSaveDocumentInteractive(*self, uri);
           }
-          self->impl_->app_task_scope->Launch([self, uri]() -> Task<void> {
-            auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*self, uri);
-            auto res = co_await self->Documents()->SaveAsync(uri, std::move(live_text));
-            if (res.Succeeded()) {
-              self->Workbench()->SetStatusMessage(s::msg_saved, false);
-              if (IdeGitService::IsSupported()) {
-                (void)co_await self->Git()->RefreshStatusAsync();
-              }
-            } else {
-              self->Workbench()->SetStatusMessage(
-                  StringVariant::Format(s::msg_save_failed_fmt, res.Error().message), true);
-            }
-          });
         }
       }
   );
@@ -1738,12 +2396,7 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const std::string active_tab = self->Workbench()->ActiveEditorTabId();
-          if (!active_tab.empty()) {
-            (void)self->Workbench()->CloseEditorTab(active_tab);
-          } else if (const std::string uri = self->Documents()->ActiveUri(); !uri.empty()) {
-            (void)self->Documents()->Close(uri);
-          }
+          detail::RuntimeInternal::RequestCloseTab(*self, self->Workbench()->ActiveEditorTabId());
         }
       }
   );
@@ -2077,28 +2730,7 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          if (!self->impl_->app_task_scope) {
-            return;
-          }
-          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
-            std::size_t saved_count = 0;
-            for (const auto& doc : self->Documents()->OpenDocuments()) {
-              if (!doc->IsDirty() || doc->is_read_only) {
-                continue;
-              }
-              auto live = detail::RuntimeInternal::ReadLiveEditorText(*self, doc->uri);
-              auto res = co_await self->Documents()->SaveAsync(doc->uri, std::move(live));
-              if (res.Succeeded()) {
-                ++saved_count;
-              }
-            }
-            if (saved_count > 0) {
-              self->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_saved_count_fmt, saved_count), false);
-              if (IdeGitService::IsSupported()) {
-                (void)co_await self->Git()->RefreshStatusAsync();
-              }
-            }
-          });
+          detail::RuntimeInternal::RequestSaveAllInteractive(*self);
         }
       }
   );
@@ -2112,12 +2744,7 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const std::string active_tab = self->Workbench()->ActiveEditorTabId();
-          if (!active_tab.empty()) {
-            (void)detail::WorkbenchInternal::CloseOtherTabsInGroup(*self->Workbench(), active_tab);
-          } else if (const std::string active = self->Documents()->ActiveUri(); !active.empty()) {
-            (void)self->Documents()->CloseOthers(active);
-          }
+          detail::RuntimeInternal::RequestCloseOtherTabs(*self, self->Workbench()->ActiveEditorTabId());
         }
       }
   );
@@ -2149,7 +2776,21 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          (void)self->Documents()->CloseAll(true);
+          detail::RuntimeInternal::RequestCloseAllTabs(*self);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.undoWorkspaceEdit",
+          .title = s::cmd_undo_workspace_edit,
+          .category = s::cat_edit,
+          .when = "canUndoWorkspaceEdit",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          detail::RuntimeInternal::RequestUndoWorkspaceEditInteractive(*self);
         }
       }
   );
@@ -2318,7 +2959,7 @@ void IdeRuntime::RegisterCoreCommands() {
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           if (const auto idx = self->Workbench()->ActiveEditorGroupIndex()) {
-            (void)self->Workbench()->CloseEditorGroup(*idx);
+            detail::RuntimeInternal::RequestCloseEditorGroup(*self, *idx);
           }
         }
       }
@@ -3042,6 +3683,7 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("edit", {.id = "ide.edit.redo", .label = s::cmd_redo, .action = [weak_self] {
                                         if (auto self = weak_self.lock()) (void)self->RedoActiveEditor();
                                       }, .group = "1_history", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_undo_workspace_edit, .command_id = "ide.language.undoWorkspaceEdit", .group = "1_history", .order = 30, .when = "canUndoWorkspaceEdit"});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_find_in_file_ellipsis, .command_id = "ide.edit.find", .group = "2_find", .order = 10});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_replace_in_file_ellipsis, .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_nav_back, .command_id = "ide.nav.back", .group = "3_nav", .order = 5});
@@ -3249,6 +3891,156 @@ bool IdeRuntime::UndoActiveEditor() {
 bool IdeRuntime::RedoActiveEditor() {
   auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
   return (hooks && hooks->redo) ? hooks->redo() : false;
+}
+
+bool IdeRuntime::HasDirtyDocuments() const {
+  if (!impl_->documents) {
+    return false;
+  }
+  for (const auto& doc : impl_->documents->OpenDocuments()) {
+    if (doc && doc->IsDirty() && !doc->is_read_only && !doc->is_synthetic) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::shared_ptr<DocumentModel>> IdeRuntime::DirtyDocuments() const {
+  std::vector<std::shared_ptr<DocumentModel>> out;
+  if (!impl_->documents) {
+    return out;
+  }
+  for (const auto& doc : impl_->documents->OpenDocuments()) {
+    if (doc && doc->IsDirty() && !doc->is_read_only && !doc->is_synthetic) {
+      out.push_back(doc);
+    }
+  }
+  return out;
+}
+
+Task<IoResult<void>> IdeRuntime::SaveDocumentAsync(std::string uri, SaveDocumentOptions options) {
+  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc) {
+    co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Document is not open"});
+  }
+  if (doc->is_read_only || doc->is_synthetic) {
+    co_return options.is_auto_save
+        ? IoResult<void>::Success()
+        : IoResult<void>::Failure({IoErrorCode::PermissionDenied, "Document is read-only"});
+  }
+  if (doc->is_untitled) {
+    co_return options.is_auto_save
+        ? IoResult<void>::Success()
+        : IoResult<void>::Failure({IoErrorCode::Unsupported, "Untitled document requires Save As"});
+  }
+
+  {
+    std::lock_guard lock(impl_->runtime_mutex);
+    if (!impl_->in_flight_saves.insert(canonical).second) {
+      co_return options.is_auto_save
+          ? IoResult<void>::Success()
+          : IoResult<void>::Failure({IoErrorCode::Io, "Save already in progress"});
+    }
+  }
+  struct InFlightGuard {
+    std::shared_ptr<Impl> impl;
+    std::string key;
+    ~InFlightGuard() {
+      std::lock_guard lock(impl->runtime_mutex);
+      impl->in_flight_saves.erase(key);
+    }
+  } save_guard{impl_, canonical};
+
+  const bool run_actions = !options.is_auto_save && options.run_save_actions && !doc->is_large_file;
+
+  if (run_actions && impl_->settings->GetBool("editor.formatOnSave", false) && impl_->languages &&
+      detail::LanguageInternal::HasActivePrimaryForUri(*impl_->languages, canonical)) {
+    const std::uint64_t version_before = doc->version;
+    const sdk::FormattingOptions fmt_opts{
+        .tab_size = static_cast<std::uint32_t>(
+            std::clamp<std::int64_t>(impl_->settings->GetInt("editor.tabSize", 2), 1, 16)),
+        .insert_spaces = impl_->settings->GetBool("editor.insertSpaces", true),
+        .trim_trailing_whitespace = impl_->settings->GetBool("files.trimTrailingWhitespace", false),
+        .insert_final_newline = impl_->settings->GetBool("files.insertFinalNewline", false),
+    };
+    auto fmt_edits = co_await detail::LanguageInternal::FormatDocumentWithTimeoutAsync(
+        *impl_->languages, canonical, std::nullopt, fmt_opts, 2000);
+    doc = impl_->documents->Find(canonical);
+    if (!doc) {
+      co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Document closed while saving"});
+    }
+    if (!fmt_edits.empty()) {
+      if (doc->version == version_before) {
+        const auto live = detail::RuntimeInternal::ReadLiveEditorText(*this, canonical);
+        const std::string cur_text = live ? *live : doc->text;
+        std::string formatted = detail::RuntimeInternal::ApplyTextEditsToUtf8(cur_text, fmt_edits);
+        if (formatted != cur_text) {
+          std::vector<DocumentChange> changes;
+          changes.reserve(fmt_edits.size());
+          for (const auto& ed : fmt_edits) {
+            changes.push_back(DocumentChange{.range = ed.range, .text = ed.new_text});
+          }
+          (void)impl_->documents->UpdateDocumentText(canonical, std::move(formatted), std::move(changes), {});
+        }
+      } else if (impl_->workbench) {
+        impl_->workbench->AppendOutput(
+            "Save", "Skipped stale format-on-save result for " + doc->display_name + " (edited while formatting)",
+            false);
+      }
+    }
+  }
+
+  if (run_actions) {
+    const bool trim_ws = impl_->settings->GetBool("files.trimTrailingWhitespace", false);
+    const bool final_nl = impl_->settings->GetBool("files.insertFinalNewline", false);
+    if (trim_ws || final_nl) {
+      const auto live = detail::RuntimeInternal::ReadLiveEditorText(*this, canonical);
+      const std::string cur_text = live ? *live : doc->text;
+      auto cleanup_edits =
+          detail::RuntimeInternal::ComputeSaveCleanupEdits(cur_text, doc->line_ending, trim_ws, final_nl);
+      if (!cleanup_edits.empty()) {
+        std::string cleaned = detail::RuntimeInternal::ApplyTextEditsToUtf8(cur_text, cleanup_edits);
+        if (cleaned != cur_text) {
+          std::vector<DocumentChange> changes;
+          changes.reserve(cleanup_edits.size());
+          for (const auto& ed : cleanup_edits) {
+            changes.push_back(DocumentChange{.range = ed.range, .text = ed.new_text});
+          }
+          (void)impl_->documents->UpdateDocumentText(canonical, std::move(cleaned), std::move(changes), {});
+        }
+      }
+    }
+  }
+
+  auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*this, canonical);
+  auto res = co_await impl_->documents->SaveAsync(canonical, std::move(live_text));
+  if (!res.Succeeded()) {
+    co_return res;
+  }
+  if (options.refresh_git && IdeGitService::IsSupported()) {
+    (void)co_await impl_->git->RefreshStatusAsync();
+  }
+  co_return IoResult<void>::Success();
+}
+
+Task<std::size_t> IdeRuntime::SaveAllDocumentsAsync(SaveDocumentOptions options) {
+  std::size_t saved_count = 0;
+  SaveDocumentOptions per_file = options;
+  per_file.refresh_git = false;
+  for (const auto& doc : DirtyDocuments()) {
+    if (doc->is_untitled) {
+      continue;
+    }
+    auto res = co_await SaveDocumentAsync(doc->uri, per_file);
+    if (res.Succeeded()) {
+      ++saved_count;
+    }
+  }
+  if (saved_count > 0 && options.refresh_git && IdeGitService::IsSupported()) {
+    (void)co_await impl_->git->RefreshStatusAsync();
+  }
+  co_return saved_count;
 }
 
 Task<void> IdeRuntime::HandleActivationAsync(const ApplicationActivation& activation) {

@@ -406,16 +406,25 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   auto modified_only = UseState(false);
   auto selected_cat = UseState<std::string>(std::string(cat_req.category)); // empty = All Settings
   auto selected_sub = UseState<std::optional<StringVariant>>(std::nullopt);
-  auto collapsed_cats = UseState<std::set<std::string, std::less<>>>({});
+  auto expanded_cats = UseState<std::set<std::string, std::less<>>>([&] {
+    std::set<std::string, std::less<>> init;
+    if (!cat_req.category.empty()) {
+      init.insert(cat_req.category);
+    }
+    return init;
+  }());
   auto applied_cat_seq = UseState<std::uint64_t>(std::uint64_t{cat_req.seq});
 
   Lifecycle(
-      [cat_req, applied_cat_seq, selected_cat, selected_sub, query] {
+      [cat_req, applied_cat_seq, selected_cat, selected_sub, expanded_cats, query] {
         if (cat_req.seq != static_cast<std::uint64_t>(applied_cat_seq)) {
           applied_cat_seq = cat_req.seq;
           if (!cat_req.category.empty()) {
             selected_cat = cat_req.category;
             selected_sub = std::nullopt;
+            auto next_exp = static_cast<std::set<std::string, std::less<>>>(expanded_cats);
+            next_exp.insert(cat_req.category);
+            expanded_cats = std::move(next_exp);
             query = TextEditingValue{};
           }
         }
@@ -556,7 +565,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   }
 
   // Build hierarchical category tree for left sidebar using SDK TreeView.
-  const auto collapsed_set = static_cast<std::set<std::string, std::less<>>>(collapsed_cats);
+  const auto expanded_set = static_cast<std::set<std::string, std::less<>>>(expanded_cats);
   std::vector<std::shared_ptr<SettingsNavNode>> nav_roots;
   {
     auto all_node = std::make_shared<SettingsNavNode>();
@@ -740,40 +749,47 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
               const bool sel = (cur_cat == node->category && cur_sub == node->subcategory);
               return SettingsNavRow(node, sel).Key(node->key);
             },
-            [collapsed_set, cur_cat, cur_sub](const std::shared_ptr<SettingsNavNode>& node) {
+            [expanded_set, cur_cat, cur_sub](const std::shared_ptr<SettingsNavNode>& node) {
               const bool expandable = !node->children.empty();
               return TreeItemInfo{
                   .label = node->label,
                   .expandable = expandable,
-                  .expanded = expandable && !collapsed_set.contains(node->category),
+                  .expanded = expandable && expanded_set.contains(node->category),
                   .selected = (cur_cat == node->category && cur_sub == node->subcategory),
               };
             }
         )
             .Children([](const std::shared_ptr<SettingsNavNode>& node) { return node->children; })
-            .OnExpandedChanged([collapsed_cats, selected_cat, selected_sub](
+            .OnExpandedChanged([expanded_cats, selected_cat, selected_sub](
                 const std::shared_ptr<SettingsNavNode>& node, bool expanded) {
               if (!node || node->children.empty()) {
                 return;
               }
-              auto next = static_cast<std::set<std::string, std::less<>>>(collapsed_cats);
+              auto next = static_cast<std::set<std::string, std::less<>>>(expanded_cats);
               if (expanded) {
-                next.erase(node->category);
-              } else {
                 next.insert(node->category);
+              } else {
+                next.erase(node->category);
                 if (static_cast<std::string>(selected_cat) == node->category &&
                     static_cast<std::optional<StringVariant>>(selected_sub).has_value()) {
                   selected_sub = std::nullopt;
                 }
               }
-              collapsed_cats = std::move(next);
+              expanded_cats = std::move(next);
             })
-            .OnSelectionChanged([selected_cat, selected_sub](const std::shared_ptr<SettingsNavNode>& node, bool selected) {
+            .OnSelectionChanged([selected_cat, selected_sub, expanded_cats](
+                                    const std::shared_ptr<SettingsNavNode>& node, bool selected) {
               if (!node || !selected) {
                 return;
               }
               selected_cat = node->category;
               selected_sub = node->subcategory;
+              if (!node->children.empty()) {
+                auto next = static_cast<std::set<std::string, std::less<>>>(expanded_cats);
+                if (next.insert(node->category).second) {
+                  expanded_cats = std::move(next);
+                }
+              }
             })
             .ShowFocusIndicator(false)
             .ShowIndentGuides(false)

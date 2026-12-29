@@ -593,6 +593,17 @@ public:
   /// @param is_error `true` to style the message as an error/warning accent.
   void SetStatusMessage(StringVariant message, bool is_error = false);
 
+  /// @brief Posts a transient status message paired with an inline clickable action pill in the status bar.
+  ///
+  /// Cleared automatically when a subsequent status message is posted or once the action is invoked.
+  ///
+  /// @param message Status text rendered in the status bar.
+  /// @param action_label Concise button label shown beside `message` (for example `"Undo"`).
+  /// @param action Callback executed when the user clicks the inline status action.
+  /// @param is_error `true` to style the message as an error/warning accent.
+  void SetStatusMessageWithAction(StringVariant message, StringVariant action_label, std::function<void()> action,
+      bool is_error = false);
+
   // Find/Replace, Go-to-Line, Explorer Reveal & Output Log
 
   /// @brief Reports whether the floating in-editor Find / Replace bar is visible.
@@ -708,6 +719,8 @@ public:
   State<StringVariant> ObservableStatusMessage() const;
   /// @brief Observable error severity flag styling `ObservableStatusMessage()`.
   State<bool> ObservableStatusIsError() const;
+  /// @brief Observable inline action label paired with `ObservableStatusMessage()` (empty when no action is attached).
+  State<StringVariant> ObservableStatusActionLabel() const;
   /// @brief Observable revision counter incremented whenever any document's `DocumentViewMode` changes.
   State<std::uint64_t> ObservableViewModeRevision() const;
 

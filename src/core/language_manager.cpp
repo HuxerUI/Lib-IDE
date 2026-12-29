@@ -309,6 +309,38 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
   detail::ReactiveCell<std::uint64_t> diagnostics_rev_cell{0};
   detail::ReactiveCell<bool> inlay_hints_enabled_cell{true};
   detail::ReactiveCell<bool> semantic_highlighting_enabled_cell{true};
+  detail::ReactiveCell<bool> can_undo_workspace_edit_cell{false};
+
+  struct WorkspaceEditFileUndoRecord {
+    std::string uri;
+    std::string before_text;
+    std::string after_text;
+    bool was_open = false;
+    bool was_clean = false;
+    bool wrote_to_disk = false;
+    std::uint64_t saved_version_before = 0;
+  };
+
+  struct WorkspaceEditUndoEntry {
+    std::string description;
+    std::vector<WorkspaceEditFileUndoRecord> files;
+  };
+
+  static constexpr std::size_t kMaxWorkspaceEditUndoEntries = 10;
+  std::deque<WorkspaceEditUndoEntry> workspace_edit_undo_stack;
+  std::function<void(bool)> workspace_edit_undo_changed_cb;
+
+  void NotifyUndoStackChanged(bool can_undo) {
+    can_undo_workspace_edit_cell.Set(can_undo);
+    std::function<void(bool)> cb;
+    {
+      std::lock_guard lock(mutex);
+      cb = workspace_edit_undo_changed_cb;
+    }
+    if (cb) {
+      cb(can_undo);
+    }
+  }
 
   std::uint64_t next_diag_listener_id = 1;
   std::map<std::uint64_t, std::function<void(std::string_view)>> diag_listeners;
@@ -1667,10 +1699,12 @@ void LanguageManager::ResetForWorkspaceChange() {
     }
     impl_->workspace_envs.clear();
     impl_->diagnostic_buckets.clear();
+    impl_->workspace_edit_undo_stack.clear();
   }
   doomed_subs.clear();
   impl_->ScheduleLspShutdown(doomed_lsps);
   impl_->NotifyDiagnosticsChanged(std::string_view{});
+  impl_->NotifyUndoStackChanged(false);
 }
 
 Task<void> LanguageManager::RestartLanguageAsync(std::string language_id) {
@@ -2207,52 +2241,311 @@ Task<std::optional<sdk::SignatureHelp>> LanguageManager::SignatureHelpAsync(std:
   }
 }
 
-Task<std::vector<sdk::TextEdit>> LanguageManager::FormatDocumentAsync(std::string uri, std::optional<TextRange> range,
-    sdk::FormattingOptions options) {
+Task<std::vector<sdk::TextEdit>> detail::LanguageInternal::FormatDocumentWithTimeoutAsync(LanguageManager& manager,
+    std::string uri, std::optional<TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms) {
   const std::string canonical = VfsRegistry::NormalizeUri(uri);
-  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
-  if (!doc || doc->is_read_only || !impl_->IsSemanticDocumentUri(canonical)) {
+  const auto doc = manager.impl_->documents ? manager.impl_->documents->Find(canonical) : nullptr;
+  if (!doc || doc->is_read_only || !manager.impl_->IsSemanticDocumentUri(canonical)) {
     co_return std::vector<sdk::TextEdit>{};
   }
   std::string primary_id;
   std::shared_ptr<sdk::LanguageProvider> provider;
   {
-    std::lock_guard lock(impl_->mutex);
-    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
-    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+    std::lock_guard lock(manager.impl_->mutex);
+    primary_id = manager.impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = manager.impl_->providers.find(primary_id); it != manager.impl_->providers.end()) {
       provider = it->second->provider;
     }
   }
-  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+  if (!provider ||
+      !co_await LanguageManager::Impl::EnsureDocumentSyncedAsync(manager.impl_, primary_id, canonical, doc->language_id)) {
     co_return std::vector<sdk::TextEdit>{};
   }
   try {
+    if (auto lsp = std::dynamic_pointer_cast<LspLanguageAdapter>(provider)) {
+      co_return co_await TryAdapterFormatDocumentAsync(*lsp, canonical, range, options, timeout_ms);
+    }
     co_return co_await provider->FormatDocumentAsync(canonical, range, options);
   } catch (...) {
     co_return std::vector<sdk::TextEdit>{};
   }
 }
 
-Task<IoResult<std::size_t>> LanguageManager::ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits) {
-  std::size_t modified_files = 0;
+void detail::LanguageInternal::SetWorkspaceEditUndoChangedCallback(LanguageManager& manager,
+    std::function<void(bool can_undo)> callback) {
+  bool can_undo = false;
+  {
+    std::lock_guard lock(manager.impl_->mutex);
+    manager.impl_->workspace_edit_undo_changed_cb = std::move(callback);
+    can_undo = !manager.impl_->workspace_edit_undo_stack.empty();
+  }
+  manager.impl_->NotifyUndoStackChanged(can_undo);
+}
+
+std::string detail::RuntimeInternal::ApplyTextEditsToUtf8(std::string_view source,
+    const std::vector<sdk::TextEdit>& edits) {
+  return ::huxerui::ide::ApplyTextEditsToUtf8(source, edits);
+}
+
+Task<std::vector<sdk::TextEdit>> LanguageManager::FormatDocumentAsync(std::string uri, std::optional<TextRange> range,
+    sdk::FormattingOptions options) {
+  co_return co_await detail::LanguageInternal::FormatDocumentWithTimeoutAsync(
+      *this, std::move(uri), std::move(range), options, 0);
+}
+
+namespace {
+
+std::string DisplayPathForUri(const std::shared_ptr<WorkspaceService>& workspace, std::string_view canonical_uri) {
+  if (workspace) {
+    const WorkspaceSnapshot ws = workspace->Snapshot();
+    if (!ws.active_folder_uri.empty() && canonical_uri.starts_with(ws.active_folder_uri)) {
+      std::string_view rel = canonical_uri.substr(ws.active_folder_uri.size());
+      while (!rel.empty() && rel.front() == '/') {
+        rel.remove_prefix(1);
+      }
+      if (!rel.empty()) {
+        return std::string(rel);
+      }
+    }
+  }
+  if (const std::size_t slash = canonical_uri.find_last_of('/');
+      slash != std::string_view::npos && slash + 1 < canonical_uri.size()) {
+    return std::string(canonical_uri.substr(slash + 1));
+  }
+  return std::string(canonical_uri);
+}
+
+std::string TrimTrailingCrLf(std::string_view line) {
+  while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+    line.remove_suffix(1);
+  }
+  return std::string(line);
+}
+
+std::string TruncatePreviewLine(std::string text, std::size_t max_bytes = 180) {
+  if (text.size() <= max_bytes) {
+    return text;
+  }
+  std::size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  text.resize(cut);
+  text.append("…");
+  return text;
+}
+
+std::vector<sdk::FileTextEdits> MergeFileTextEditBatches(const std::vector<sdk::FileTextEdits>& file_edits) {
+  std::vector<sdk::FileTextEdits> merged;
+  std::map<std::string, std::size_t, std::less<>> index_by_uri;
   for (const auto& batch : file_edits) {
     if (batch.uri.empty() || batch.edits.empty()) {
       continue;
     }
     const std::string canonical = VfsRegistry::NormalizeUri(batch.uri);
+    auto [it, inserted] = index_by_uri.emplace(canonical, merged.size());
+    if (inserted) {
+      merged.push_back(sdk::FileTextEdits{.uri = canonical, .edits = batch.edits});
+    } else {
+      auto& dest = merged[it->second].edits;
+      dest.insert(dest.end(), batch.edits.begin(), batch.edits.end());
+    }
+  }
+  return merged;
+}
+
+std::vector<WorkspaceEditLinePreview> BuildLinePreviews(std::string_view source,
+    const std::vector<sdk::TextEdit>& edits, std::size_t max_hunks = 20) {
+  std::vector<WorkspaceEditLinePreview> out;
+  if (edits.empty()) {
+    return out;
+  }
+  const auto line_starts = ComputeLineStarts(source);
+  auto line_slice = [&](std::size_t line_idx) -> std::string_view {
+    if (line_starts.empty()) {
+      return {};
+    }
+    const std::size_t clamped = std::min<std::size_t>(line_idx, line_starts.size() - 1);
+    const std::size_t begin = line_starts[clamped];
+    const std::size_t end = (clamped + 1 < line_starts.size()) ? line_starts[clamped + 1] : source.size();
+    return source.substr(begin, end - begin);
+  };
+
+  std::vector<sdk::TextEdit> sorted = edits;
+  std::sort(sorted.begin(), sorted.end(), [](const sdk::TextEdit& a, const sdk::TextEdit& b) {
+    if (a.range.start.line != b.range.start.line) {
+      return a.range.start.line < b.range.start.line;
+    }
+    return a.range.start.column < b.range.start.column;
+  });
+
+  std::size_t idx = 0;
+  while (idx < sorted.size() && out.size() < max_hunks) {
+    const std::uint32_t group_start_line = sorted[idx].range.start.line;
+    std::uint32_t group_end_line = std::max(sorted[idx].range.start.line, sorted[idx].range.end.line);
+    std::size_t group_end_idx = idx + 1;
+    while (group_end_idx < sorted.size() && sorted[group_end_idx].range.start.line <= group_end_line) {
+      group_end_line = std::max(group_end_line,
+          std::max(sorted[group_end_idx].range.start.line, sorted[group_end_idx].range.end.line));
+      ++group_end_idx;
+    }
+
+    const std::size_t clamped_start =
+        line_starts.empty() ? 0 : std::min<std::size_t>(group_start_line, line_starts.size() - 1);
+    const std::size_t clamped_end =
+        line_starts.empty() ? 0 : std::min<std::size_t>(group_end_line, line_starts.size() - 1);
+    const std::size_t slice_begin = line_starts.empty() ? 0 : line_starts[clamped_start];
+    const std::size_t slice_end =
+        (clamped_end + 1 < line_starts.size()) ? line_starts[clamped_end + 1] : source.size();
+    const std::string_view region_before = source.substr(slice_begin, slice_end - slice_begin);
+
+    std::vector<sdk::TextEdit> relative_edits;
+    relative_edits.reserve(group_end_idx - idx);
+    for (std::size_t k = idx; k < group_end_idx; ++k) {
+      sdk::TextEdit rel = sorted[k];
+      rel.range.start.line =
+          rel.range.start.line >= clamped_start ? static_cast<std::uint32_t>(rel.range.start.line - clamped_start) : 0;
+      rel.range.end.line =
+          rel.range.end.line >= clamped_start ? static_cast<std::uint32_t>(rel.range.end.line - clamped_start) : 0;
+      relative_edits.push_back(std::move(rel));
+    }
+
+    const std::string region_after = ApplyTextEditsToUtf8(region_before, relative_edits);
+    std::string_view after_view(region_after);
+    if (!after_view.empty() && after_view.back() == '\n') {
+      after_view.remove_suffix(1);
+    }
+    if (!after_view.empty() && after_view.back() == '\r') {
+      after_view.remove_suffix(1);
+    }
+    const std::size_t first_nl = after_view.find('\n');
+    const std::string_view after_first =
+        first_nl == std::string_view::npos ? after_view : after_view.substr(0, first_nl);
+    std::uint32_t after_extra = 0;
+    if (first_nl != std::string_view::npos) {
+      for (std::size_t p = first_nl; p < after_view.size(); ++p) {
+        if (after_view[p] == '\n') {
+          ++after_extra;
+        }
+      }
+    }
+
+    out.push_back(WorkspaceEditLinePreview{
+        .line = static_cast<std::uint32_t>(clamped_start),
+        .before_text = TruncatePreviewLine(TrimTrailingCrLf(line_slice(clamped_start))),
+        .after_text = TruncatePreviewLine(TrimTrailingCrLf(after_first)),
+        .before_extra_lines =
+            clamped_end > clamped_start ? static_cast<std::uint32_t>(clamped_end - clamped_start) : 0U,
+        .after_extra_lines = after_extra,
+    });
+    idx = group_end_idx;
+  }
+  return out;
+}
+
+} // namespace
+
+Task<IoResult<WorkspaceEditPreview>> LanguageManager::PreviewWorkspaceEditsAsync(
+    const std::vector<sdk::FileTextEdits>& file_edits, std::string title) {
+  WorkspaceEditPreview preview;
+  preview.title = std::move(title);
+  const auto merged = MergeFileTextEditBatches(file_edits);
+  for (const auto& batch : merged) {
+    const std::string& canonical = batch.uri;
+    WorkspaceEditFilePreview file_prev;
+    file_prev.uri = canonical;
+    file_prev.display_path = DisplayPathForUri(impl_->workspace, canonical);
+    file_prev.edit_count = batch.edits.size();
+
+    std::string source_text;
+    if (impl_->documents) {
+      if (auto open_doc = impl_->documents->Find(canonical)) {
+        file_prev.is_open = true;
+        file_prev.is_read_only = open_doc->is_read_only || open_doc->is_large_file;
+        if (!file_prev.is_read_only) {
+          source_text = impl_->ReadDocumentText(canonical);
+        }
+      }
+    }
+    if (!file_prev.is_open && impl_->vfs) {
+      auto resolved = co_await impl_->vfs->ResolveAsync(canonical);
+      if (!resolved.Succeeded() || !resolved.Value()) {
+        co_return IoResult<WorkspaceEditPreview>::Failure(resolved.Error());
+      }
+      file_prev.is_read_only = !resolved.Value()->Capabilities().can_write;
+      if (!file_prev.is_read_only) {
+        auto read_res = co_await resolved.Value()->ReadTextAsync();
+        if (!read_res.Succeeded()) {
+          co_return IoResult<WorkspaceEditPreview>::Failure(read_res.Error());
+        }
+        source_text = std::move(read_res).Value();
+      }
+    }
+
+    if (!file_prev.is_read_only) {
+      file_prev.hunks = BuildLinePreviews(source_text, batch.edits);
+      preview.total_edits += file_prev.edit_count;
+      if (!file_prev.is_open) {
+        ++preview.closed_file_count;
+      }
+    }
+    preview.files.push_back(std::move(file_prev));
+  }
+  co_return IoResult<WorkspaceEditPreview>::Success(std::move(preview));
+}
+
+Task<IoResult<std::size_t>> LanguageManager::ApplyWorkspaceEditsAsync(std::vector<sdk::FileTextEdits> file_edits,
+    std::string description) {
+  const auto merged = MergeFileTextEditBatches(file_edits);
+  std::size_t modified_files = 0;
+  bool any_wrote_to_disk = false;
+  Impl::WorkspaceEditUndoEntry undo_entry;
+  undo_entry.description = std::move(description);
+
+  auto commit_undo_entry = [&]() {
+    if (undo_entry.files.size() > 1U || any_wrote_to_disk) {
+      bool can_undo = false;
+      {
+        std::lock_guard lock(impl_->mutex);
+        impl_->workspace_edit_undo_stack.push_back(std::move(undo_entry));
+        while (impl_->workspace_edit_undo_stack.size() > Impl::kMaxWorkspaceEditUndoEntries) {
+          impl_->workspace_edit_undo_stack.pop_front();
+        }
+        can_undo = !impl_->workspace_edit_undo_stack.empty();
+      }
+      impl_->NotifyUndoStackChanged(can_undo);
+    }
+  };
+
+  for (const auto& batch : merged) {
+    const std::string& canonical = batch.uri;
     if (impl_->documents) {
       if (auto open_doc = impl_->documents->Find(canonical)) {
         if (open_doc->is_read_only || open_doc->is_large_file) {
           continue;
         }
+        const bool was_clean = !open_doc->IsDirty();
+        const std::uint64_t saved_ver = open_doc->saved_version;
         const std::string current_text = impl_->ReadDocumentText(canonical);
         std::string updated_text = ApplyTextEditsToUtf8(current_text, batch.edits);
+        if (updated_text == current_text) {
+          continue;
+        }
         std::vector<DocumentChange> changes;
         changes.reserve(batch.edits.size());
         for (const auto& ed : batch.edits) {
           changes.push_back(DocumentChange{.range = ed.range, .text = ed.new_text});
         }
-        if (impl_->documents->UpdateDocumentText(canonical, std::move(updated_text), std::move(changes), {})) {
+        if (impl_->documents->UpdateDocumentText(canonical, updated_text, std::move(changes), {})) {
+          undo_entry.files.push_back(Impl::WorkspaceEditFileUndoRecord{
+              .uri = canonical,
+              .before_text = current_text,
+              .after_text = std::move(updated_text),
+              .was_open = true,
+              .was_clean = was_clean,
+              .wrote_to_disk = false,
+              .saved_version_before = saved_ver,
+          });
           ++modified_files;
         }
         continue;
@@ -2261,21 +2554,166 @@ Task<IoResult<std::size_t>> LanguageManager::ApplyWorkspaceEditsAsync(std::vecto
     if (impl_->vfs) {
       auto resolved = co_await impl_->vfs->ResolveAsync(canonical);
       if (!resolved.Succeeded() || !resolved.Value()) {
+        commit_undo_entry();
+        co_return IoResult<std::size_t>::Failure(resolved.Error());
+      }
+      if (!resolved.Value()->Capabilities().can_write) {
+        continue;
+      }
+      auto read_res = co_await resolved.Value()->ReadTextAsync();
+      if (!read_res.Succeeded()) {
+        commit_undo_entry();
+        co_return IoResult<std::size_t>::Failure(read_res.Error());
+      }
+      const std::string before_text = std::move(read_res).Value();
+      std::string updated = ApplyTextEditsToUtf8(before_text, batch.edits);
+      if (updated == before_text) {
+        continue;
+      }
+      auto write_res = co_await resolved.Value()->WriteTextAsync(updated);
+      if (!write_res.Succeeded()) {
+        commit_undo_entry();
+        co_return IoResult<std::size_t>::Failure(write_res.Error());
+      }
+      any_wrote_to_disk = true;
+      undo_entry.files.push_back(Impl::WorkspaceEditFileUndoRecord{
+          .uri = canonical,
+          .before_text = before_text,
+          .after_text = std::move(updated),
+          .was_open = false,
+          .was_clean = true,
+          .wrote_to_disk = true,
+          .saved_version_before = 0,
+      });
+      ++modified_files;
+    }
+  }
+
+  commit_undo_entry();
+
+  co_return IoResult<std::size_t>::Success(modified_files);
+}
+
+bool LanguageManager::CanUndoWorkspaceEdit() const {
+  std::lock_guard lock(impl_->mutex);
+  return !impl_->workspace_edit_undo_stack.empty();
+}
+
+std::string LanguageManager::LastWorkspaceEditDescription() const {
+  std::lock_guard lock(impl_->mutex);
+  if (impl_->workspace_edit_undo_stack.empty()) {
+    return {};
+  }
+  return impl_->workspace_edit_undo_stack.back().description;
+}
+
+State<bool> LanguageManager::ObservableCanUndoWorkspaceEdit() const {
+  return impl_->can_undo_workspace_edit_cell.Observable();
+}
+
+Task<IoResult<std::size_t>> LanguageManager::UndoLastWorkspaceEditAsync(bool force) {
+  Impl::WorkspaceEditUndoEntry entry;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->workspace_edit_undo_stack.empty()) {
+      co_return IoResult<std::size_t>::Failure({IoErrorCode::NotFound, "No multi-file edit to undo"});
+    }
+    entry = impl_->workspace_edit_undo_stack.back();
+  }
+
+  std::vector<bool> should_revert(entry.files.size(), false);
+  std::vector<std::string> conflicts;
+  for (std::size_t i = 0; i < entry.files.size(); ++i) {
+    const auto& rec = entry.files[i];
+    std::string current_text;
+    if (impl_->documents && impl_->documents->Find(rec.uri)) {
+      current_text = impl_->ReadDocumentText(rec.uri);
+    } else if (impl_->vfs) {
+      auto resolved = co_await impl_->vfs->ResolveAsync(rec.uri);
+      if (!resolved.Succeeded() || !resolved.Value()) {
         co_return IoResult<std::size_t>::Failure(resolved.Error());
       }
       auto read_res = co_await resolved.Value()->ReadTextAsync();
       if (!read_res.Succeeded()) {
         co_return IoResult<std::size_t>::Failure(read_res.Error());
       }
-      std::string updated = ApplyTextEditsToUtf8(read_res.Value(), batch.edits);
-      auto write_res = co_await resolved.Value()->WriteTextAsync(std::move(updated));
+      current_text = std::move(read_res).Value();
+    }
+
+    if (current_text == rec.before_text) {
+      should_revert[i] = false;
+    } else if (current_text == rec.after_text) {
+      should_revert[i] = true;
+    } else {
+      should_revert[i] = force;
+      conflicts.push_back(DisplayPathForUri(impl_->workspace, rec.uri));
+    }
+  }
+
+  if (!conflicts.empty() && !force) {
+    std::string summary;
+    const std::size_t limit = std::min<std::size_t>(conflicts.size(), 4U);
+    for (std::size_t i = 0; i < limit; ++i) {
+      if (i > 0) {
+        summary.append(", ");
+      }
+      summary.append(conflicts[i]);
+    }
+    if (conflicts.size() > limit) {
+      summary.append(" +");
+      summary.append(std::to_string(conflicts.size() - limit));
+    }
+    co_return IoResult<std::size_t>::Failure({IoErrorCode::AlreadyExists, std::move(summary)});
+  }
+
+  bool can_undo_after = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->workspace_edit_undo_stack.empty()) {
+      impl_->workspace_edit_undo_stack.pop_back();
+    }
+    can_undo_after = !impl_->workspace_edit_undo_stack.empty();
+  }
+  impl_->NotifyUndoStackChanged(can_undo_after);
+
+  std::size_t reverted = 0;
+  for (std::size_t i = 0; i < entry.files.size(); ++i) {
+    if (!should_revert[i]) {
+      continue;
+    }
+    const auto& rec = entry.files[i];
+    if (impl_->documents) {
+      if (auto open_doc = impl_->documents->Find(rec.uri)) {
+        if (open_doc->is_read_only || open_doc->is_large_file) {
+          continue;
+        }
+        const bool cur_clean = !open_doc->IsDirty();
+        const bool saved_unchanged = (open_doc->saved_version == rec.saved_version_before);
+        std::vector<DocumentChange> full_replace{DocumentChange{.range = std::nullopt, .text = rec.before_text}};
+        if (impl_->documents->UpdateDocumentText(rec.uri, rec.before_text, std::move(full_replace), {})) {
+          if (rec.wrote_to_disk && cur_clean) {
+            (void)co_await impl_->documents->SaveAsync(rec.uri, rec.before_text);
+          } else if (rec.was_open && rec.was_clean && saved_unchanged) {
+            impl_->documents->MarkClean(rec.uri);
+          }
+          ++reverted;
+        }
+        continue;
+      }
+    }
+    if (impl_->vfs) {
+      auto resolved = co_await impl_->vfs->ResolveAsync(rec.uri);
+      if (!resolved.Succeeded() || !resolved.Value()) {
+        co_return IoResult<std::size_t>::Failure(resolved.Error());
+      }
+      auto write_res = co_await resolved.Value()->WriteTextAsync(rec.before_text);
       if (!write_res.Succeeded()) {
         co_return IoResult<std::size_t>::Failure(write_res.Error());
       }
-      ++modified_files;
+      ++reverted;
     }
   }
-  co_return IoResult<std::size_t>::Success(modified_files);
+  co_return IoResult<std::size_t>::Success(reverted);
 }
 
 // Diagnostics & Reactive State

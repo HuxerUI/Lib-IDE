@@ -2517,11 +2517,11 @@ Task<std::optional<sdk::SignatureHelp>> LspLanguageAdapter::SignatureHelpAsync(s
 #endif
 }
 
-Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(std::string uri,
-    std::optional<sdk::TextRange> range, sdk::FormattingOptions options) {
+Task<std::vector<sdk::TextEdit>> detail::LanguageInternal::TryAdapterFormatDocumentAsync(LspLanguageAdapter& adapter,
+    std::string uri, std::optional<sdk::TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms) {
   std::vector<sdk::TextEdit> out;
 #if !defined(__EMSCRIPTEN__)
-  auto session = impl_->CurrentSession();
+  auto session = adapter.impl_->CurrentSession();
   if (!session) {
     co_return out;
   }
@@ -2551,7 +2551,7 @@ Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(std::st
     method = "textDocument/rangeFormatting";
     params["range"] = SerializeRange(*range);
   }
-  auto res = co_await session->SendRequestAsync(std::move(method), std::move(params));
+  auto res = co_await session->SendRequestAsync(std::move(method), std::move(params), timeout_ms);
   if (!res || !res->is_array()) {
     co_return out;
   }
@@ -2561,11 +2561,19 @@ Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(std::st
     }
   }
 #else
+  (void)adapter;
   (void)uri;
   (void)range;
   (void)options;
+  (void)timeout_ms;
 #endif
   co_return out;
+}
+
+Task<std::vector<sdk::TextEdit>> LspLanguageAdapter::FormatDocumentAsync(std::string uri,
+    std::optional<sdk::TextRange> range, sdk::FormattingOptions options) {
+  co_return co_await detail::LanguageInternal::TryAdapterFormatDocumentAsync(
+      *this, std::move(uri), std::move(range), options, 0);
 }
 
 } // namespace huxerui::ide

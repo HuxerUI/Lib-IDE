@@ -2140,16 +2140,20 @@ View EditorCodeActionsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<st
             PointerCursor(PointerCursorKind::Hand)
         )
             .Key("code-action-item-" + std::to_string(i))
-            .OnClick([runtime, tasks, act, on_close] {
+            .OnClick([runtime, act, on_close] {
               on_close();
-              tasks.Launch([runtime, act]() -> Task<void> {
-                auto res = co_await runtime->Languages()->ApplyWorkspaceEditsAsync(act.edits);
-                if (res.Succeeded()) {
-                  runtime->Workbench()->SetStatusMessage("Applied: " + act.title, false);
-                } else {
-                  runtime->Workbench()->SetStatusMessage("Quick Fix failed: " + res.Error().message, true);
-                }
-              });
+              namespace s = ::huxerui_ide::strings;
+              detail::RuntimeInternal::RequestApplyWorkspaceEditsInteractive(
+                  *runtime, act.edits, act.title, [runtime, title = act.title](std::size_t) {
+                    if (runtime->Languages()->CanUndoWorkspaceEdit()) {
+                      runtime->Workbench()->SetStatusMessageWithAction(
+                          StringVariant::Format(s::msg_quick_fix_applied_fmt, title), s::status_action_undo,
+                          [runtime] { detail::RuntimeInternal::RequestUndoWorkspaceEditInteractive(*runtime); }, false);
+                    } else {
+                      runtime->Workbench()->SetStatusMessage(
+                          StringVariant::Format(s::msg_quick_fix_applied_fmt, title), false);
+                    }
+                  });
             })
     );
   }
@@ -2206,18 +2210,29 @@ View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State
       return;
     }
     tasks.Launch([runtime, uri, pos, next_name]() -> Task<void> {
+      namespace s = ::huxerui_ide::strings;
       auto edits = co_await runtime->Languages()->RenameAsync(uri, pos, next_name);
       if (edits.empty()) {
-        runtime->Workbench()->SetStatusMessage("Rename returned no edits", true);
+        runtime->Workbench()->SetStatusMessage(s::msg_rename_no_edits, true);
         co_return;
       }
-      auto applied = co_await runtime->Languages()->ApplyWorkspaceEditsAsync(std::move(edits));
-      if (applied.Succeeded()) {
-        runtime->Workbench()->SetStatusMessage(
-            "Renamed symbol in " + std::to_string(applied.Value()) + " file(s)", false);
-      } else {
-        runtime->Workbench()->SetStatusMessage("Rename failed: " + applied.Error().message, true);
-      }
+      const std::string rename_title = GetIdeFormat(
+          runtime.get(), StringVariant::Format(s::workspace_edit_rename_title_fmt, next_name),
+          "Rename to " + next_name);
+      detail::RuntimeInternal::RequestApplyWorkspaceEditsInteractive(
+          *runtime, std::move(edits), rename_title, [runtime](std::size_t count) {
+            if (count == 0) {
+              runtime->Workbench()->SetStatusMessage(s::msg_rename_no_edits, true);
+              return;
+            }
+            if (runtime->Languages()->CanUndoWorkspaceEdit()) {
+              runtime->Workbench()->SetStatusMessageWithAction(
+                  StringVariant::Format(s::msg_rename_applied_fmt, count), s::status_action_undo,
+                  [runtime] { detail::RuntimeInternal::RequestUndoWorkspaceEditInteractive(*runtime); }, false);
+            } else {
+              runtime->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_rename_applied_fmt, count), false);
+            }
+          });
     });
   };
 

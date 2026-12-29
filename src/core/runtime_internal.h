@@ -301,6 +301,9 @@ struct LanguageInternal final {
   static bool HasActivePrimaryForUri(const LanguageManager& manager, std::string_view uri);
   static IdeSubscription SubscribeDecorationsRefresh(LanguageManager& manager,
       std::function<void(LanguageDecorationRefreshKind kind)> listener);
+  static Task<std::vector<sdk::TextEdit>> FormatDocumentWithTimeoutAsync(LanguageManager& manager, std::string uri,
+      std::optional<TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms);
+  static void SetWorkspaceEditUndoChangedCallback(LanguageManager& manager, std::function<void(bool can_undo)> callback);
 
   static Task<DetailedCompletionResult> TryAdapterCompleteDetailedAsync(LspLanguageAdapter& adapter, std::string uri,
       sdk::TextPosition position, int trigger_kind, std::optional<std::string> trigger_character);
@@ -312,6 +315,8 @@ struct LanguageInternal final {
       std::string uri, std::optional<sdk::TextRange> range);
   static Task<std::vector<sdk::WorkspaceSymbolEntry>> TryAdapterWorkspaceSymbolsAsync(LspLanguageAdapter& adapter,
       std::string query);
+  static Task<std::vector<sdk::TextEdit>> TryAdapterFormatDocumentAsync(LspLanguageAdapter& adapter, std::string uri,
+      std::optional<sdk::TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms);
   static void SetAdapterDecorationsRefreshCallback(LspLanguageAdapter& adapter,
       std::function<void(LanguageDecorationRefreshKind kind)> callback);
 };
@@ -334,10 +339,12 @@ struct SettingsCategoryRequest final {
   bool operator==(const SettingsCategoryRequest&) const = default;
 };
 
-/// Friend bridge exposing internal pin-state notifications on DocumentManager.
+/// Friend bridge exposing internal pin-state and URI-change notifications on DocumentManager.
 struct DocumentInternal final {
   static void SetPinnedObserver(DocumentManager& documents,
       std::function<void(std::string_view uri, bool pinned)> observer);
+  static void SetUriChangedObserver(DocumentManager& documents,
+      std::function<void(std::string_view old_uri, std::string_view new_uri)> observer);
 };
 
 /// Internal relative cycling direction for editor groups and tabs.
@@ -360,9 +367,19 @@ struct WorkbenchInternal final {
   static std::size_t CloseOtherTabsInGroup(WorkbenchController& controller, std::string_view keep_tab_id);
   static std::size_t CloseTabsToRightInGroup(WorkbenchController& controller, std::string_view anchor_tab_id);
   static std::size_t CloseSavedTabsInGroup(WorkbenchController& controller, std::size_t group_index);
+  /// Split-aware calculators returning only document URIs that would lose their LAST open tab.
+  static std::vector<std::string> CollectClosingUrisForTab(const WorkbenchController& controller,
+      std::string_view tab_id);
+  static std::vector<std::string> CollectClosingUrisForOtherTabs(const WorkbenchController& controller,
+      std::string_view keep_tab_id);
+  static std::vector<std::string> CollectClosingUrisForTabsToRight(const WorkbenchController& controller,
+      std::string_view anchor_tab_id);
+  static std::vector<std::string> CollectClosingUrisForGroup(const WorkbenchController& controller,
+      std::size_t group_index);
   static void OnDocumentOpened(WorkbenchController& controller, std::string_view uri);
   static void OnDocumentActivated(WorkbenchController& controller, std::string_view uri);
   static void OnDocumentClosed(WorkbenchController& controller, std::string_view uri);
+  static void OnDocumentUriChanged(WorkbenchController& controller, std::string_view old_uri, std::string_view new_uri);
   static std::optional<EditorLayoutNode> ExportEditorLayoutSession(const WorkbenchController& controller,
       const DocumentManager& documents);
   static void RestoreEditorLayoutSession(WorkbenchController& controller, const DocumentManager& documents,
@@ -378,6 +395,7 @@ struct WorkbenchInternal final {
   static void SetNavigationSuppress(WorkbenchController& controller, bool suppress);
   static void SetStatusTextResolver(WorkbenchController& controller,
       std::function<std::string(const StringVariant&)> resolver);
+  static void TriggerStatusAction(WorkbenchController& controller);
 };
 
 /// Friend bridge exposing internal keymap persistence, preset registration, and recorder suppression on CommandRegistry.
@@ -408,6 +426,43 @@ struct RuntimeInternal final {
   static std::optional<ActiveEditorHooks> GetActiveEditorHooks(const IdeRuntime& runtime);
   static std::optional<std::string> ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri);
   static std::optional<TaskScope> AppTaskScope(const IdeRuntime& runtime);
+
+  /// Pure helper computing minimal non-overlapping UTF-16 `sdk::TextEdit`s for save-time cleanup.
+  static std::vector<sdk::TextEdit> ComputeSaveCleanupEdits(std::string_view text, LineEnding eol,
+      bool trim_trailing_whitespace, bool insert_final_newline);
+  /// Applies UTF-16 `sdk::TextEdit`s onto a UTF-8 buffer without side effects.
+  static std::string ApplyTextEditsToUtf8(std::string_view source, const std::vector<sdk::TextEdit>& edits);
+
+  /// Interactive UI presenters registered by `AdaptiveWorkbenchRoot` (null in headless mode).
+  using DirtyClosePresenter =
+      std::function<void(std::vector<std::shared_ptr<DocumentModel>> dirty_docs, std::function<void()> on_proceed)>;
+  using SaveUntitledPresenter = std::function<void(std::string uri, std::function<void(bool saved)> on_done)>;
+  using WorkspaceEditPreviewPresenter = std::function<void(WorkspaceEditPreview preview,
+      std::vector<sdk::FileTextEdits> edits, std::string description,
+      std::function<void(std::size_t modified_files)> on_applied)>;
+  using WorkspaceEditUndoConflictPresenter =
+      std::function<void(std::string conflict_summary, std::function<void()> on_force_undo)>;
+
+  static void SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
+      SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
+      WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict);
+  static void ClearInteractivePresenters(IdeRuntime& runtime);
+
+  static void RequestCloseGuard(IdeRuntime& runtime, std::vector<std::string> closing_uris,
+      std::function<void()> on_proceed);
+  static void RequestCloseTab(IdeRuntime& runtime, std::string_view tab_id);
+  static void RequestCloseOtherTabs(IdeRuntime& runtime, std::string_view keep_tab_id);
+  static void RequestCloseTabsToRight(IdeRuntime& runtime, std::string_view anchor_tab_id);
+  static void RequestCloseEditorGroup(IdeRuntime& runtime, std::size_t group_index);
+  static void RequestCloseAllTabs(IdeRuntime& runtime);
+  static void RequestWorkspaceSwitchGuard(IdeRuntime& runtime, std::function<void()> on_proceed);
+  static void RequestSaveDocumentInteractive(IdeRuntime& runtime, std::string uri,
+      std::function<void(bool saved)> on_done = {});
+  static void RequestSaveAllInteractive(IdeRuntime& runtime, std::function<void(bool all_saved)> on_done = {});
+  static void RequestApplyWorkspaceEditsInteractive(IdeRuntime& runtime, std::vector<sdk::FileTextEdits> edits,
+      std::string title, std::function<void(std::size_t modified_files)> on_applied = {});
+  static void RequestUndoWorkspaceEditInteractive(IdeRuntime& runtime);
+  static void HandleWindowLifecycleInactive(IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,

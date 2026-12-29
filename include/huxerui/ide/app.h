@@ -188,6 +188,19 @@ struct IdeOptions {
   std::vector<IdeModuleCallback> modules;
 };
 
+/// @brief Options controlling `IdeRuntime::SaveDocumentAsync()` and `SaveAllDocumentsAsync()`.
+struct SaveDocumentOptions {
+  /// `true` when triggered by the automatic save engine (silently skips untitled drafts and save actions).
+  bool is_auto_save = false;
+  /// When `true` and `!is_auto_save`, applies configured save actions (`editor.formatOnSave`,
+  /// `files.trimTrailingWhitespace`, `files.insertFinalNewline`).
+  bool run_save_actions = true;
+  /// When `true`, refreshes Git working-tree status after saving (`SaveAllDocumentsAsync` refreshes once at the end).
+  bool refresh_git = true;
+
+  bool operator==(const SaveDocumentOptions&) const = default;
+};
+
 /// @brief Central IDE application runtime exposed as a frozen HuxerUI app service (`UseService<IdeRuntime>()`).
 ///
 /// Owns and coordinates all core IDE services: `VfsRegistry`, `WorkspaceService`, `DocumentManager`,
@@ -395,6 +408,30 @@ public:
   /// @brief Executes one Redo step on the currently active code editor surface.
   /// @return `true` if an active editor handled Redo, `false` otherwise.
   bool RedoActiveEditor();
+
+  /// @brief Reports whether any open editable non-synthetic document has unsaved edits.
+  /// @return `true` if at least one dirty document is open.
+  bool HasDirtyDocuments() const;
+
+  /// @brief Returns all open editable non-synthetic documents that currently have unsaved edits.
+  /// @return Ordered snapshot of dirty `DocumentModel` handles.
+  std::vector<std::shared_ptr<DocumentModel>> DirtyDocuments() const;
+
+  /// @brief Saves one open document through the unified save pipeline (live buffer read, optional save actions,
+  ///        atomic write, and optional Git status refresh).
+  ///
+  /// Pure core service API with no UI dialogs: returns `IoErrorCode::Unsupported` for untitled
+  /// (`memory://`) drafts unless `options.is_auto_save` is `true` (which succeeds as a silent no-op).
+  ///
+  /// @param uri Canonical document URI to save.
+  /// @param options Save pipeline flags controlling auto-save semantics, save actions, and Git refresh.
+  /// @return Lazy `Task` resolving to success or an `IoError`.
+  Task<IoResult<void>> SaveDocumentAsync(std::string uri, SaveDocumentOptions options = {});
+
+  /// @brief Saves all eligible dirty open documents through the unified save pipeline and refreshes Git once.
+  /// @param options Save pipeline flags applied to each document.
+  /// @return Lazy `Task` resolving to the number of documents persisted.
+  Task<std::size_t> SaveAllDocumentsAsync(SaveDocumentOptions options = {});
 
   // Activation & Session Persistence
 

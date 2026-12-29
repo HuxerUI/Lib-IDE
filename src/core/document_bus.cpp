@@ -111,6 +111,7 @@ struct DocumentManager::Impl final {
   State<std::vector<DocumentTabSummary>> tabs_state;
   State<std::string> active_uri_state;
   std::function<void(std::string_view, bool)> pinned_observer;
+  std::function<void(std::string_view, std::string_view)> uri_changed_observer;
 
   void SyncObservables() {
     if (tabs_state.IsValid()) {
@@ -611,6 +612,9 @@ bool DocumentManager::NotifyFileRenamed(std::string_view old_uri, std::shared_pt
     impl_->active_uri = norm_new;
   }
   impl_->SyncObservables();
+  if (norm_old != norm_new && impl_->uri_changed_observer) {
+    impl_->uri_changed_observer(norm_old, norm_new);
+  }
   impl_->bus.Publish(DocumentEvent{
       .kind = DocumentEventKind::DidClose,
       .uri = norm_old,
@@ -689,19 +693,14 @@ Task<IoResult<bool>> DocumentManager::ReloadFromDiskAsync(std::string uri, bool 
   co_return IoResult<bool>::Success(true);
 }
 
-Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<std::string> text_override) {
-  auto model = Find(uri);
-  if (!model || !model->file) {
-    co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Document is not open"});
-  }
-  if (model->is_read_only) {
-    co_return IoResult<void>::Failure({IoErrorCode::PermissionDenied, "Document is read-only"});
-  }
+namespace {
 
-  const std::string& payload = text_override ? *text_override : model->text;
-  if (const auto local = model->file->TryLocalFile()) {
-    // Write to a sibling temporary file and atomically replace target to avoid POSIX mmap SIGBUS
-    // and partial-write corruption.
+Task<IoResult<void>> WritePayloadToVirtualFileAsync(const std::shared_ptr<VirtualFile>& file,
+    const std::string& payload) {
+  if (!file) {
+    co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Target file is null"});
+  }
+  if (const auto local = file->TryLocalFile()) {
     const auto parent = local->Parent();
     if (parent) {
       const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -728,17 +727,27 @@ Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<s
         (void)co_await tmp.DeleteAsync();
         co_return IoResult<void>::Failure({IoErrorCode::Io, "Atomic replace failed while saving file"});
       }
-    } else {
-      auto direct = co_await model->file->WriteTextAsync(payload);
-      if (!direct.Succeeded()) {
-        co_return direct;
-      }
+      co_return IoResult<void>::Success();
     }
-  } else {
-    auto res = co_await model->file->WriteTextAsync(payload);
-    if (!res.Succeeded()) {
-      co_return res;
-    }
+  }
+  co_return co_await file->WriteTextAsync(payload);
+}
+
+} // namespace
+
+Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<std::string> text_override) {
+  auto model = Find(uri);
+  if (!model || !model->file) {
+    co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Document is not open"});
+  }
+  if (model->is_read_only) {
+    co_return IoResult<void>::Failure({IoErrorCode::PermissionDenied, "Document is read-only"});
+  }
+
+  const std::string& payload = text_override ? *text_override : model->text;
+  auto write_res = co_await WritePayloadToVirtualFileAsync(model->file, payload);
+  if (!write_res.Succeeded()) {
+    co_return write_res;
   }
 
   if (text_override && !model->is_large_file) {
@@ -764,21 +773,72 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(std:
   if (!model || !destination) {
     co_return IoResult<std::shared_ptr<DocumentModel>>::Failure({IoErrorCode::NotFound, "Source or destination missing"});
   }
+  const std::string& payload = text_override ? *text_override : model->text;
+  auto write_res = co_await WritePayloadToVirtualFileAsync(destination, payload);
+  if (!write_res.Succeeded()) {
+    co_return IoResult<std::shared_ptr<DocumentModel>>::Failure(write_res.Error());
+  }
+
   const std::string old_uri = model->uri;
+  const std::string new_uri = VfsRegistry::NormalizeUri(destination->GetUri());
+  if (old_uri != new_uri) {
+    if (auto existing_target = Find(new_uri); existing_target && existing_target != model) {
+      (void)Close(new_uri);
+    }
+  }
+
   model->file = std::move(destination);
-  model->uri = VfsRegistry::NormalizeUri(model->file->GetUri());
+  model->uri = new_uri;
   model->display_name = std::string(model->file->Name());
   model->language_id = DetectLanguageForPath(model->display_name);
   model->is_untitled = (model->file->Scheme() == "memory");
   model->is_read_only = !model->file->Capabilities().can_write;
+  if (text_override && !model->is_large_file) {
+    model->text = *text_override;
+  }
+  model->byte_size = static_cast<std::uint64_t>(payload.size());
+  model->saved_version = model->version;
 
   if (impl_->active_uri == old_uri) {
     impl_->active_uri = model->uri;
   }
-  auto saved = co_await SaveAsync(model->uri, std::move(text_override));
-  if (!saved.Succeeded()) {
-    co_return IoResult<std::shared_ptr<DocumentModel>>::Failure(saved.Error());
+  impl_->SyncObservables();
+
+  if (old_uri != model->uri) {
+    if (impl_->uri_changed_observer) {
+      impl_->uri_changed_observer(old_uri, model->uri);
+    }
+    impl_->bus.Publish(DocumentEvent{
+        .kind = DocumentEventKind::DidClose,
+        .uri = old_uri,
+        .version = model->version,
+        .language_id = model->language_id,
+        .is_large_file = model->is_large_file,
+    });
+    impl_->bus.Publish(DocumentEvent{
+        .kind = DocumentEventKind::DidOpen,
+        .uri = model->uri,
+        .version = model->version,
+        .language_id = model->language_id,
+        .is_large_file = model->is_large_file,
+    });
+    if (impl_->active_uri == model->uri) {
+      impl_->bus.Publish(DocumentEvent{
+          .kind = DocumentEventKind::DidActivate,
+          .uri = model->uri,
+          .version = model->version,
+          .language_id = model->language_id,
+          .is_large_file = model->is_large_file,
+      });
+    }
   }
+  impl_->bus.Publish(DocumentEvent{
+      .kind = DocumentEventKind::DidSave,
+      .uri = model->uri,
+      .version = model->version,
+      .language_id = model->language_id,
+      .is_large_file = model->is_large_file,
+  });
   co_return IoResult<std::shared_ptr<DocumentModel>>::Success(model);
 }
 
@@ -985,6 +1045,11 @@ namespace detail {
 void DocumentInternal::SetPinnedObserver(DocumentManager& documents,
     std::function<void(std::string_view uri, bool pinned)> observer) {
   documents.impl_->pinned_observer = std::move(observer);
+}
+
+void DocumentInternal::SetUriChangedObserver(DocumentManager& documents,
+    std::function<void(std::string_view old_uri, std::string_view new_uri)> observer) {
+  documents.impl_->uri_changed_observer = std::move(observer);
 }
 
 } // namespace detail
