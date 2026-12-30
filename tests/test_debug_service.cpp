@@ -351,7 +351,7 @@ public:
     snap.variants = {sdk::BuildVariant{.id = "debug", .name = "Debug", .target_platform = "macos"}};
     snap.active_variant_id = "debug";
     snap.tasks = {sdk::ProjectTask{.id = "build:demo", .name = "Build DemoApp", .category = "build"}};
-    snap.run_configs = {sdk::RunConfig{
+    snap.run_targets = {sdk::RunTarget{
         .id = "run:demo",
         .name = "DemoApp",
         .build_task_id = "build:demo",
@@ -374,26 +374,25 @@ public:
     co_return 0;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>) override {
+  Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    ++prepare_debug_count;
+    co_return sdk::LaunchPlan{
+        .mode = sdk::LaunchMode::LocalExecutable,
+        .program = "/tmp/demo",
+        .cwd = "/tmp",
+        .debug_adapter_id = "mock-dap",
+    };
+  }
+
+  Task<std::int32_t> RunTargetAsync(std::string, std::string, std::optional<std::string>,
+      sdk::RunTargetOptions, std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
   Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
     co_return std::vector<sdk::TargetDevice>{
         sdk::TargetDevice{.id = "host:desktop", .name = "This Host", .platform = "desktop", .online = true},
-    };
-  }
-
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    ++prepare_debug_count;
-    co_return sdk::DapLaunchSpec{
-        .adapter_id = "mock-dap",
-        .adapter_executable = {},
-        .adapter_arguments = {},
-        .remote_endpoint = std::nullopt,
-        .launch_arguments_json = R"({"program":"/tmp/demo","cwd":"/tmp"})",
     };
   }
 

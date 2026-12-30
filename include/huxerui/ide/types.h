@@ -671,22 +671,22 @@ struct BuildDiagnostic {
   bool operator==(const BuildDiagnostic&) const = default;
 };
 
-/// @brief Launchable run or debug configuration synthesized by a `ProjectSystem`.
-struct RunConfig {
-  /// Stable configuration identifier.
+/// @brief Runnable target discovered and synthesized by a `ProjectSystem`.
+struct RunTarget {
+  /// Stable target identifier within its project.
   std::string id;
-  /// User-facing launch configuration title.
+  /// User-facing target title.
   std::string name;
   /// Associated `ProjectModule::id`.
   std::string module_id;
-  /// Optional `ProjectTask::id` executed before launching.
+  /// Optional default `ProjectTask::id` executed by the host before launching.
   std::string build_task_id;
-  /// Configuration kind (`"app"`, `"test"`, `"service"`, or empty for default runnable).
+  /// Target kind (`"app"`, `"test"`, `"service"`, or empty for default runnable).
   std::string kind;
-  /// `true` when this configuration can produce a `DapLaunchSpec` via `PrepareDebugAsync()`.
+  /// `true` when this target can be debugged via `ResolveLaunchAsync()`.
   bool supports_debug = false;
 
-  bool operator==(const RunConfig&) const = default;
+  bool operator==(const RunTarget&) const = default;
 };
 
 /// @brief Target execution host, simulator, emulator, physical device, or remote companion.
@@ -719,6 +719,46 @@ struct DapLaunchSpec {
   bool operator==(const DapLaunchSpec&) const = default;
 };
 
+/// @brief Execution strategy resolved by `ProjectSystem::ResolveLaunchAsync()`.
+enum class LaunchMode : std::uint8_t {
+  /// Host launches `LaunchPlan::program` directly for Run and attaches a DAP adapter for Debug.
+  LocalExecutable = 0,
+  /// Execution is delegated to `ProjectSystem::RunTargetAsync()` (e.g. Android ADB, Web dev server, Makefile, CTest).
+  CustomRunner = 1,
+};
+
+/// @brief Unified launch plan returned by `ProjectSystem::ResolveLaunchAsync()` for both Run and Debug.
+struct LaunchPlan {
+  /// Whether the host runs a local binary directly or delegates to `ProjectSystem::RunTargetAsync()`.
+  LaunchMode mode = LaunchMode::LocalExecutable;
+  /// Local executable path (required when `mode == LaunchMode::LocalExecutable`).
+  std::string program;
+  /// Default target command-line arguments prepended before user-supplied arguments.
+  std::vector<std::string> args;
+  /// Default working directory path (local filesystem path).
+  std::string cwd;
+  /// Default environment variable overrides (user overrides take precedence).
+  std::map<std::string, std::string> env;
+  /// Optional DAP adapter family (for example `"lldb-dap"`). Empty uses the host's default `DebugProvider`.
+  std::string debug_adapter_id;
+  /// Optional explicit DAP launch specification for non-local debuggers (such as JDWP or remote adapters).
+  std::optional<DapLaunchSpec> custom_debug_spec;
+
+  bool operator==(const LaunchPlan&) const = default;
+};
+
+/// @brief User-supplied launch overrides forwarded to `ProjectSystem::RunTargetAsync()` for custom-runner targets.
+struct RunTargetOptions {
+  /// Command-line arguments (variable-expanded by the host).
+  std::vector<std::string> args;
+  /// Working directory override (local filesystem path; empty uses the project default).
+  std::string cwd;
+  /// Environment variable overrides merged on top of the inherited environment.
+  std::map<std::string, std::string> env;
+
+  bool operator==(const RunTargetOptions&) const = default;
+};
+
 /// @brief Complete synchronized project model returned by `ProjectSystem::SyncAsync()`.
 ///
 /// Multiple `ProjectSnapshot`s may coexist in a single L2 workspace (for example CMake + Android Gradle).
@@ -737,8 +777,8 @@ struct ProjectSnapshot {
   std::string active_variant_id;
   /// Executable build/test tasks.
   std::vector<ProjectTask> tasks;
-  /// Synthesized run/debug configurations.
-  std::vector<RunConfig> run_configs;
+  /// Discovered runnable/debuggable targets.
+  std::vector<RunTarget> run_targets;
   /// Language environment descriptors forwarded to matching `LanguageProvider`s.
   std::vector<LanguageWorkspaceEnv> language_envs;
 

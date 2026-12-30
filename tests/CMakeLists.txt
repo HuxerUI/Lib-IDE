@@ -74,6 +74,7 @@ huxerui_ide_add_test(ide_test_language_service test_language_service.cpp)
 huxerui_ide_add_test(ide_test_debug_service test_debug_service.cpp)
 huxerui_ide_add_test(ide_test_plugin_host test_plugin_host.cpp)
 huxerui_ide_add_test(ide_test_editing_safety test_editing_safety.cpp)
+huxerui_ide_add_test(ide_test_run_configs test_run_configs.cpp)
 
 if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
     set(_ide_test_bundled_root "${CMAKE_CURRENT_BINARY_DIR}/bundled-plugins/$<CONFIG>")

@@ -22,10 +22,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <huxerui/ide/contracts.h>
 #include <huxerui/ide/process.h>
+#include <huxerui/ide/storage.h>
 #include <huxerui/ide/subscription.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/workspace.h>
@@ -125,17 +127,152 @@ struct ProjectExecutionSummary {
   bool operator==(const ProjectExecutionSummary&) const = default;
 };
 
+/// @brief Provenance of a `RunConfiguration` in `ProjectServiceSnapshot::run_configs`.
+enum class RunConfigOrigin : std::uint8_t {
+  /// Synthesized directly from a detected `sdk::ProjectSystem` target with default parameters.
+  AutoDetected = 0,
+  /// Auto-detected project target customized in place by the user (preserves ID; resettable to defaults).
+  Modified = 1,
+  /// Standalone or duplicated configuration created by the user (removable via delete).
+  UserCreated = 2,
+};
+
+/// @brief Launch payload targeting a discovered `sdk::RunTarget` owned by a `sdk::ProjectSystem`.
+struct ProjectTargetLaunch {
+  /// Owning project key (`ProjectManager::MakeProjectKey(system_id, root_uri)`).
+  std::string project_key;
+  /// Underlying `sdk::RunTarget::id` within `project_key`.
+  std::string target_id;
+  /// Target classification inherited from `sdk::RunTarget::kind` (`"app"`, `"test"`, `"service"`).
+  std::string target_kind;
+  /// Default pre-launch `ProjectTask::id` reported by the `ProjectSystem` (refreshed on sync).
+  std::string default_build_task_id;
+
+  /// Command-line arguments appended to the target's launch arguments (variable-expanded at launch time).
+  std::vector<std::string> args;
+  /// Optional working directory override (variable-expanded at launch time; empty uses target default).
+  std::string cwd;
+  /// Environment variable overrides layered onto target/inherited environment (values variable-expanded).
+  std::map<std::string, std::string, std::less<>> env;
+  /// Pre-launch build task policy:
+  /// - `std::nullopt`: inherit `default_build_task_id`.
+  /// - `""`: explicitly skip pre-launch build.
+  /// - non-empty task ID: execute that `ProjectTask` in `project_key` before launch/debug.
+  std::optional<std::string> build_task_id;
+  /// When `true` in debug launches, requests DAP `stopOnEntry`.
+  bool stop_on_entry = false;
+
+  bool operator==(const ProjectTargetLaunch&) const = default;
+};
+
+/// @brief Launch payload for an arbitrary local executable (works with or without a detected `ProjectSystem`).
+struct ExecutableLaunch {
+  /// Executable path or command name (supports `${workspaceFolder}`, `${workspaceFolderBasename}`, `${env:NAME}`).
+  std::string program;
+  /// Command-line arguments (variable-expanded at launch time).
+  std::vector<std::string> args;
+  /// Optional working directory path (variable-expanded at launch time; empty defaults to workspace folder).
+  std::string cwd;
+  /// Environment variable overrides layered onto inherited environment (values variable-expanded).
+  std::map<std::string, std::string, std::less<>> env;
+  /// Optional project key supplying `build_task_id`.
+  std::string project_key;
+  /// Optional `ProjectTask::id` executed before launching (empty skips pre-launch build).
+  std::string build_task_id;
+  /// When `true` in debug launches, requests DAP `stopOnEntry`.
+  bool stop_on_entry = false;
+
+  bool operator==(const ExecutableLaunch&) const = default;
+};
+
+/// @brief Launch payload attaching a debug adapter to an already-running local process.
+struct AttachLaunch {
+  /// Optional numeric target process ID (`0` when unspecified).
+  std::int64_t pid = 0;
+  /// Optional process name or executable path (variable-expanded at attach time).
+  std::string process_name;
+  /// When `true`, instructs the debug adapter to wait for a process matching `process_name` to start.
+  bool wait_for_process = false;
+
+  bool operator==(const AttachLaunch&) const = default;
+};
+
+/// @brief Type-safe discriminated union of all supported run/debug launch payloads.
+using RunConfigLaunch = std::variant<ProjectTargetLaunch, ExecutableLaunch, AttachLaunch>;
+
+/// @brief Single unified run/debug configuration materialized and managed by `ProjectManager`.
+struct RunConfiguration {
+  /// Globally unique stable identifier:
+  /// - Auto-detected / in-place modified targets: `ProjectManager::MakeRunConfigId(project_key, target_id)` (never changes on edit).
+  /// - User-created or duplicated configurations: host-assigned `"user:<seq>"`.
+  std::string id;
+  /// User-facing display name shown in pickers, menus, and execution headers.
+  std::string name;
+  /// Provenance controlling badges and Reset vs Delete actions.
+  RunConfigOrigin origin = RunConfigOrigin::UserCreated;
+  /// Type-specific launch payload (`ProjectTargetLaunch`, `ExecutableLaunch`, or `AttachLaunch`).
+  RunConfigLaunch launch = ExecutableLaunch{};
+  /// `true` when this configuration can be launched under a debugger.
+  bool supports_debug = true;
+  /// Optional explicit DAP adapter family identifier (empty selects target default or highest-priority `DebugProvider`).
+  std::string debug_adapter_id;
+  /// Optional JSON object string shallow-merged into DAP launch/attach request arguments.
+  std::string extra_dap_json;
+
+  bool IsProjectTarget() const noexcept { return std::holds_alternative<ProjectTargetLaunch>(launch); }
+  bool IsExecutable() const noexcept { return std::holds_alternative<ExecutableLaunch>(launch); }
+  bool IsAttach() const noexcept { return std::holds_alternative<AttachLaunch>(launch); }
+
+  /// @brief Returns `true` when this configuration can be launched via Run (`false` for `AttachLaunch`).
+  bool SupportsRun() const noexcept { return !IsAttach(); }
+
+  /// @brief Returns the associated project key, if any.
+  std::string_view ProjectKey() const noexcept {
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&launch)) {
+      return t->project_key;
+    }
+    if (const auto* e = std::get_if<ExecutableLaunch>(&launch)) {
+      return e->project_key;
+    }
+    return {};
+  }
+
+  /// @brief Returns the effective pre-launch build task ID (empty when skipped or unavailable).
+  std::string_view EffectiveBuildTaskId() const noexcept {
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&launch)) {
+      return t->build_task_id.has_value() ? std::string_view(*t->build_task_id)
+                                          : std::string_view(t->default_build_task_id);
+    }
+    if (const auto* e = std::get_if<ExecutableLaunch>(&launch)) {
+      return e->build_task_id;
+    }
+    return {};
+  }
+
+  /// @brief Returns `true` when pre-launch build is explicitly skipped or not applicable.
+  bool SkipsBuild() const noexcept {
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&launch)) {
+      return t->build_task_id.has_value() && t->build_task_id->empty();
+    }
+    return IsAttach();
+  }
+
+  bool operator==(const RunConfiguration&) const = default;
+};
+
 /// @brief Immutable observable state published by `ProjectManager`.
 struct ProjectServiceSnapshot {
   /// Synchronized project models currently active in the workspace (`0..N`).
   std::vector<ProjectSnapshot> projects;
   /// Stable unique keys aligned 1:1 with `projects` (`system_id + "|" + root_uri`).
   std::vector<std::string> project_keys;
+  /// Unified materialized run and debug configurations (user-created, modified, and auto-detected targets).
+  std::vector<RunConfiguration> run_configs;
   /// Currently selected project key (empty when no projects are detected).
   std::string active_project_key;
   /// Currently selected `BuildVariant::id` within the active project.
   std::string active_variant_id;
-  /// Currently selected `RunConfig::id` within the active project.
+  /// Globally unique identifier of the currently selected `RunConfiguration` in `run_configs`.
   std::string active_run_config_id;
   /// Currently selected `TargetDevice::id` (empty for default local host).
   std::string active_device_id;
@@ -172,9 +309,60 @@ public:
   /// @return Stable key string.
   static std::string MakeProjectKey(std::string_view system_id, std::string_view root_uri);
 
+  /// @brief Forms the globally unique stable identifier for a project-target `RunConfiguration`
+  ///        (`"target|" + project_key + "|" + target_id`).
+  /// @param project_key Owning project key (`MakeProjectKey(system_id, root_uri)`).
+  /// @param target_id Underlying `sdk::RunTarget::id` within `project_key`.
+  /// @return Stable run configuration identifier.
+  static std::string MakeRunConfigId(std::string_view project_key, std::string_view target_id);
+
   /// @brief Binds the owning application `TaskScope` so background notifications marshal onto the UI thread.
   /// @param scope Active UI-thread `TaskScope`.
   void BindTaskScope(TaskScope scope);
+
+  /// @brief Attaches the persistent `IdeStateStore` used to save/restore workspace run/debug configurations.
+  /// @param store Shared persistent state store.
+  void AttachStateStore(std::shared_ptr<IdeStateStore> store);
+
+  /// @brief Loads persisted run/debug configurations and active selection for the current workspace.
+  /// @return Lazy `Task` completing once persistence load finishes.
+  Task<void> ReloadRunConfigsAsync();
+
+  /// @brief Immediately writes persisted run/debug configurations and active selection to `IdeStateStore`.
+  /// @return Lazy `Task` completing once the write finishes.
+  Task<void> SaveRunConfigsAsync();
+
+  /// @brief Returns the unified list of all run/debug configurations (user-created, modified, and auto-detected).
+  /// @return Ordered snapshot vector of `RunConfiguration`.
+  std::vector<RunConfiguration> RunConfigurations() const;
+
+  /// @brief Looks up a single `RunConfiguration` by its globally unique identifier.
+  /// @param config_id Configuration identifier.
+  /// @return Matching `RunConfiguration`, or `std::nullopt` when not found.
+  std::optional<RunConfiguration> FindRunConfiguration(std::string_view config_id) const;
+
+  /// @brief Returns the currently selected `RunConfiguration`, if any.
+  /// @return Active `RunConfiguration`, or `std::nullopt` when neither projects nor user configs exist.
+  std::optional<RunConfiguration> ActiveRunConfiguration() const;
+
+  /// @brief Saves a new user configuration, updates an existing user configuration, or customizes an
+  ///        auto-detected project target in place (preserving its stable ID and marking it `Modified`).
+  /// @param config Configuration payload (ID is assigned automatically when empty).
+  /// @return Stored `RunConfiguration` with normalized ID and origin.
+  RunConfiguration SaveRunConfiguration(RunConfiguration config);
+
+  /// @brief Deletes a `UserCreated` configuration or resets a `Modified` project target back to `AutoDetected`.
+  /// @param config_id Globally unique configuration identifier.
+  /// @return `true` if a saved user/modified entry was removed.
+  bool DeleteOrResetRunConfiguration(std::string_view config_id);
+
+  /// @brief Atomically replaces all saved (`Modified` / `UserCreated`) configurations for the current workspace.
+  /// @param configs Replacement configurations (entries with `RunConfigOrigin::AutoDetected` are ignored).
+  /// @param active_id Optional configuration identifier to activate after replacement.
+  void ReplaceRunConfigurations(
+      std::vector<RunConfiguration> configs,
+      std::optional<std::string> active_id = std::nullopt
+  );
 
   /// @brief Registers a `sdk::ProjectSystem` implementation. Replacing an existing `system_id` updates it in place.
   /// @param descriptor Static metadata (identifier, display name, icon, priority, optional plugin id).
@@ -226,10 +414,10 @@ public:
   /// @param variant_id Variant identifier within the active project.
   void SetActiveVariant(std::string variant_id);
 
-  /// @brief Selects the active run configuration (automatically switching `active_project_key` if needed).
-  /// @param project_key Project key owning `run_config_id` (empty uses current active project).
-  /// @param run_config_id Run configuration identifier.
-  void SetActiveRunConfig(std::string project_key, std::string run_config_id);
+  /// @brief Selects the active run configuration by its globally unique identifier
+  ///        (automatically aligning `active_project_key` when tied to a detected project).
+  /// @param config_id Globally unique `RunConfiguration::id`.
+  void SetActiveRunConfig(std::string config_id);
 
   /// @brief Selects the active target execution device.
   /// @param device_id Device identifier from `ProjectServiceSnapshot::devices`.
@@ -255,20 +443,18 @@ public:
   Task<IoResult<std::int32_t>> RunTaskAsync(std::string project_key, std::string task_id,
       std::optional<std::string> device_id = std::nullopt);
 
-  /// @brief Launches a specific `RunConfig` on a specific project and streams logs to the Build/Run panel.
-  /// @param project_key Target project key.
-  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
+  /// @brief Launches a specific `RunConfiguration` by its globally unique identifier and streams logs to the Build/Run panel.
+  /// @param config_id Globally unique `RunConfiguration::id`.
   /// @param device_id Optional override device identifier (defaults to `active_device_id`).
   /// @return Lazy `Task` resolving to the process exit code or an `IoError`.
-  Task<IoResult<std::int32_t>> RunConfigurationAsync(std::string project_key, std::string run_config_id,
+  Task<IoResult<std::int32_t>> RunConfigurationAsync(std::string config_id,
       std::optional<std::string> device_id = std::nullopt);
 
-  /// @brief Synthesizes a `sdk::DapLaunchSpec` for the specified run configuration via its owning `ProjectSystem`.
-  /// @param project_key Target project key (empty uses `active_project_key`).
-  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs` (empty uses `active_run_config_id`).
+  /// @brief Synthesizes a `sdk::DapLaunchSpec` for the specified run configuration.
+  /// @param config_id Globally unique `RunConfiguration::id` (empty uses `active_run_config_id`).
   /// @param device_id Optional target `TargetDevice::id` (omitted uses `active_device_id`).
   /// @return Lazy `Task` resolving to the synthesized `DapLaunchSpec`, or an `IoError` when unsupported.
-  Task<IoResult<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string project_key = {}, std::string run_config_id = {},
+  Task<IoResult<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string config_id = {},
       std::optional<std::string> device_id = std::nullopt);
 
   /// @brief Immediately requests cooperative cancellation of the currently running sync/build/run process tree.

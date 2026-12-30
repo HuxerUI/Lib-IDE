@@ -762,9 +762,13 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.active", .label = s::cmd_build_active, .command_id = "ide.project.build", .group = "1_build", .order = 10, .when = "hasProjects"});
     runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.clean", .label = s::cmd_clean_project, .command_id = "ide.project.clean", .group = "1_build", .order = 20, .when = "hasProjectCleanTask"});
     runtime.Menus()->RegisterItem("build", {.id = "ide.menu.build.sync", .label = s::cmd_sync_projects, .command_id = "ide.project.sync", .group = "1_build", .order = 30, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.active", .label = s::cmd_run_active, .command_id = "ide.project.run", .group = "1_run", .order = 10, .when = "hasProjects"});
-    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.stop", .label = s::cmd_stop_task, .command_id = "ide.project.stop", .group = "1_run", .order = 20, .when = "hasProjects"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.active", .label = s::cmd_run_active, .command_id = "ide.project.run", .group = "1_run", .order = 10, .when = "hasRunConfigs"});
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.stop", .label = s::cmd_stop_task, .command_id = "ide.project.stop", .group = "1_run", .order = 20, .when = "hasRunConfigs"});
     runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.devices", .label = s::cmd_refresh_devices, .command_id = "ide.project.refreshDevices", .group = "4_devices", .order = 10, .when = "hasProjects"});
+  }
+
+  if (features.build || features.debug) {
+    runtime.Menus()->RegisterItem("run", {.id = "ide.menu.run.editConfigs", .label = s::cmd_edit_run_configs, .command_id = "ide.run.editConfigurations", .group = "1_run", .order = 30});
   }
 
   // Output activity log panel (Bottom, alongside Terminal and Build).

@@ -404,7 +404,7 @@ public:
           .module_id = snap.modules.front().id,
           .category = "package",
       });
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = "huxerui:run:app",
           .name = proj_name,
           .module_id = snap.modules.front().id,
@@ -433,7 +433,7 @@ public:
             .module_id = "example:" + ex.dir_name,
             .category = "package",
         });
-        snap.run_configs.push_back(sdk::RunConfig{
+        snap.run_targets.push_back(sdk::RunTarget{
             .id = "huxerui:run:example:" + ex.dir_name,
             .name = ex.display_name,
             .module_id = "example:" + ex.dir_name,
@@ -513,7 +513,7 @@ public:
     if (output) {
       co_await output->OnOutputAsync(
           "Synced HuxerUI " + plan->kind + " project '" + proj_name + "' (" +
-              std::to_string(snap.run_configs.size()) + " run config(s), variant=" + active_variant + ")\n",
+              std::to_string(snap.run_targets.size()) + " run target(s), variant=" + active_variant + ")\n",
           false
       );
     }
@@ -576,8 +576,55 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return std::nullopt;
+    }
+    const std::string host_plat = HostDesktopPlatform();
+    const auto [platform, cli_device] = ResolveTargetPlatformAndDevice(device_id);
+    (void)cli_device;
+    if (host_plat.empty() || platform != host_plat) {
+      co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
+    }
+
+    const std::filesystem::path root(*local_opt);
+    std::filesystem::path project_dir = root;
+    std::string target_name;
+    if (target_id.starts_with("huxerui:run:example:")) {
+      const std::string ex_dir = target_id.substr(std::string_view("huxerui:run:example:").size());
+      project_dir = root / "examples" / ex_dir;
+      if (const auto ex_plan = ParseHuxerProjectRoot(project_dir)) {
+        target_name = ex_plan->target.empty() ? ex_dir : ex_plan->target;
+      } else {
+        target_name = ex_dir;
+      }
+    } else if (const auto root_plan = ParseHuxerProjectRoot(root)) {
+      target_name = root_plan->target.empty() ? root.filename().string() : root_plan->target;
+    }
+
+    const std::string variant = ActiveVariantFor(huxerui::ide::NormalizeUri(directory_uri));
+    const auto exe_path = LocateBuiltDesktopExecutable(project_dir, platform, variant, target_name);
+    if (!exe_path) {
+      co_return std::nullopt;
+    }
+
+    sdk::LaunchPlan plan{
+        .mode = sdk::LaunchMode::LocalExecutable,
+        .program = exe_path->string(),
+        .cwd = project_dir.string(),
+        .debug_adapter_id = "lldb-dap",
+    };
+    if (!custom_sdk_home_.empty()) {
+      plan.env["HUXERUI_HOME"] = custom_sdk_home_;
+    }
+    co_return plan;
+  }
+
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
       co_return 1;
@@ -585,16 +632,25 @@ public:
     const std::string variant = ActiveVariantFor(huxerui::ide::NormalizeUri(directory_uri));
     const auto [platform, cli_device] = ResolveTargetPlatformAndDevice(device_id);
 
+    if (!options.args.empty() && output) {
+      co_await output->OnOutputAsync(
+          "note: Custom program arguments are ignored when running via 'huxerui run' on platform '" + platform + "'.\n",
+          false);
+    }
+
     huxerui::process::ProcessOptions spec;
     spec.executable = ResolveCliExecutable();
-    spec.working_directory = *local_opt;
+    spec.working_directory = options.cwd.empty() ? *local_opt : options.cwd;
     if (!custom_sdk_home_.empty()) {
       spec.environment["HUXERUI_HOME"] = custom_sdk_home_;
     }
+    for (const auto& [k, v] : options.env) {
+      spec.environment[k] = v;
+    }
     spec.arguments = {"run", platform, "--config", variant};
 
-    if (run_config_id.starts_with("huxerui:run:example:")) {
-      const std::string ex = run_config_id.substr(std::string_view("huxerui:run:example:").size());
+    if (target_id.starts_with("huxerui:run:example:")) {
+      const std::string ex = target_id.substr(std::string_view("huxerui:run:example:").size());
       spec.arguments.push_back("-e");
       spec.arguments.push_back(ex);
     }
@@ -644,52 +700,6 @@ public:
       }
     }
     co_return devices;
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
-      std::string run_config_id, std::optional<std::string> device_id) override {
-    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
-    const std::string host_plat = HostDesktopPlatform();
-    if (!local_opt || host_plat.empty()) {
-      co_return std::nullopt;
-    }
-    const auto [platform, cli_device] = ResolveTargetPlatformAndDevice(device_id);
-    (void)cli_device;
-    if (platform != host_plat) {
-      co_return std::nullopt;
-    }
-
-    const std::filesystem::path root(*local_opt);
-    std::filesystem::path project_dir = root;
-    std::string target_name;
-    if (run_config_id.starts_with("huxerui:run:example:")) {
-      const std::string ex_dir = run_config_id.substr(std::string_view("huxerui:run:example:").size());
-      project_dir = root / "examples" / ex_dir;
-      if (const auto ex_plan = ParseHuxerProjectRoot(project_dir)) {
-        target_name = ex_plan->target.empty() ? ex_dir : ex_plan->target;
-      } else {
-        target_name = ex_dir;
-      }
-    } else if (const auto root_plan = ParseHuxerProjectRoot(root)) {
-      target_name = root_plan->target.empty() ? root.filename().string() : root_plan->target;
-    }
-
-    const std::string variant = ActiveVariantFor(huxerui::ide::NormalizeUri(directory_uri));
-    const auto exe_path = LocateBuiltDesktopExecutable(project_dir, platform, variant, target_name);
-    if (!exe_path) {
-      co_return std::nullopt;
-    }
-
-    co_return sdk::DapLaunchSpec{
-        .adapter_id = "lldb-dap",
-        .adapter_executable = {},
-        .adapter_arguments = {},
-        .remote_endpoint = std::nullopt,
-        .launch_arguments_json = nlohmann::json{
-            {"program", exe_path->string()},
-            {"cwd", project_dir.string()},
-        }.dump(),
-    };
   }
 
 private:

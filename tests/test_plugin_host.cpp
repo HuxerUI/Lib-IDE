@@ -114,18 +114,18 @@ public:
     co_return 0;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>) override {
+  Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    co_return std::nullopt;
+  }
+
+  Task<std::int32_t> RunTargetAsync(std::string, std::string, std::optional<std::string>,
+      sdk::RunTargetOptions, std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
   Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
     co_return std::vector<sdk::TargetDevice>{};
-  }
-
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    co_return std::nullopt;
   }
 };
 
@@ -407,8 +407,8 @@ int main() {
           EXPECT(gradle_proj->modules.size() == 1U);
           EXPECT(gradle_proj->modules[0].id == ":app");
           EXPECT(gradle_proj->variants.size() == 2U);
-          EXPECT(!gradle_proj->run_configs.empty());
-          EXPECT(gradle_proj->run_configs[0].id == "android:run::app");
+          EXPECT(!gradle_proj->run_targets.empty());
+          EXPECT(gradle_proj->run_targets[0].id == "android:run::app");
           EXPECT(!gradle_proj->language_envs.empty());
         }
 
@@ -534,23 +534,17 @@ int main() {
         auto opened = co_await runtime->OpenLocalDirectoryAsync(*mcpp_proj_env);
         EXPECT(opened.Succeeded());
         const auto ps = runtime->Projects()->Snapshot();
-        std::string mcpp_key;
-        std::string mcpp_rc;
-        for (std::size_t i = 0; i < ps.projects.size(); ++i) {
-          if (ps.projects[i].system_id == "mcpp" && !ps.projects[i].run_configs.empty()) {
-            mcpp_key = ps.project_keys[i];
-            for (const auto& rc : ps.projects[i].run_configs) {
-              if (rc.supports_debug) {
-                mcpp_rc = rc.id;
-                break;
-              }
-            }
+        std::string mcpp_cfg_id;
+        for (const auto& rc : ps.run_configs) {
+          if (const auto* tl = std::get_if<ProjectTargetLaunch>(&rc.launch);
+              tl && tl->project_key.starts_with("mcpp|") && rc.supports_debug) {
+            mcpp_cfg_id = rc.id;
             break;
           }
         }
-        EXPECT(!mcpp_key.empty() && !mcpp_rc.empty());
-        if (!mcpp_key.empty() && !mcpp_rc.empty()) {
-          auto prep = co_await runtime->Projects()->PrepareDebugAsync(mcpp_key, mcpp_rc, std::nullopt);
+        EXPECT(!mcpp_cfg_id.empty());
+        if (!mcpp_cfg_id.empty()) {
+          auto prep = co_await runtime->Projects()->PrepareDebugAsync(mcpp_cfg_id, std::nullopt);
           EXPECT(prep.Succeeded());
           if (prep.Succeeded()) {
             EXPECT(prep.Value().adapter_id == "lldb-dap");
@@ -670,8 +664,8 @@ int main() {
         if (!ps1.projects.empty()) {
           EXPECT(ps1.projects[0].system_id == "huxerui");
           EXPECT(ps1.projects[0].name == "pure_mod_app");
-          EXPECT(!ps1.projects[0].run_configs.empty());
-          EXPECT(ps1.projects[0].run_configs[0].id == "huxerui:run:app");
+          EXPECT(!ps1.projects[0].run_targets.empty());
+          EXPECT(ps1.projects[0].run_targets[0].id == "huxerui:run:app");
         }
 
         auto open_plain = co_await runtime->OpenLocalDirectoryAsync(plain_mcpp_ws.string());

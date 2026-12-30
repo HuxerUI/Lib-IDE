@@ -181,8 +181,8 @@ public:
             .category = "clean",
         },
     };
-    snap.run_configs = {
-        sdk::RunConfig{
+    snap.run_targets = {
+        sdk::RunTarget{
             .id = sys_id_ + ":run",
             .name = "Run " + proj_name_,
             .module_id = sys_id_ + ":app",
@@ -192,7 +192,7 @@ public:
         },
     };
     if (extra_targets_ > 0) {
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = sys_id_ + ":svc",
           .name = "SpringBootApi",
           .module_id = sys_id_ + ":app",
@@ -200,7 +200,7 @@ public:
           .kind = "service",
           .supports_debug = true,
       });
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = sys_id_ + ":suite",
           .name = "UnitSuite",
           .module_id = sys_id_ + ":app",
@@ -211,7 +211,7 @@ public:
     }
     for (std::size_t i = 0; i < extra_targets_; ++i) {
       const std::string suffix = (i < 10 ? "0" : "") + std::to_string(i);
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = sys_id_ + ":target_" + suffix,
           .name = "example_target_" + suffix,
           .module_id = sys_id_ + ":app",
@@ -251,6 +251,12 @@ public:
       }
       co_return 0;
     }
+    if (!fail_build_task) {
+      if (output) {
+        co_await output->OnOutputAsync("$ mock-build-ok " + task_id + "\n", false);
+      }
+      co_return 0;
+    }
     if (output) {
       co_await output->OnOutputAsync("$ mock-build " + task_id + "\n", false);
       co_await output->OnOutputAsync("\x1b[33msrc/demo.cpp:1:1: warning: unused value\x1b[0m\n", true);
@@ -269,12 +275,17 @@ public:
     co_return 1;
   }
 
-  Task<std::int32_t> RunConfigurationAsync(std::string, std::string run_config_id, std::optional<std::string> device_id,
-      std::shared_ptr<sdk::OutputSink> output) override {
-    last_run_config_id = run_config_id;
+  Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
+  }
+
+  Task<std::int32_t> RunTargetAsync(std::string, std::string target_id, std::optional<std::string> device_id,
+      sdk::RunTargetOptions, std::shared_ptr<sdk::OutputSink> output) override {
+    last_run_config_id = target_id;
     last_device_id = device_id.value_or(std::string{});
     if (output) {
-      co_await output->OnOutputAsync("$ mock-run " + run_config_id + "\n", false);
+      co_await output->OnOutputAsync("$ mock-run " + target_id + "\n", false);
       for (int i = 0; i < 40; ++i) {
         co_await output->OnOutputAsync("run-output-line-" + std::to_string(i) + "\n", false);
       }
@@ -287,10 +298,7 @@ public:
     co_return mock_devices_;
   }
 
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    co_return std::nullopt;
-  }
+  bool fail_build_task = true;
 
   std::string last_task_id;
   std::string last_run_config_id;
@@ -521,7 +529,8 @@ int main() {
   EXPECT(snap.projects.size() == 2U);
   EXPECT(snap.projects[0].system_id == "alpha");
   EXPECT(snap.projects[1].system_id == "beta");
-  EXPECT(snap.active_run_config_id == "alpha:run");
+  const std::string alpha_run_cid = ProjectManager::MakeRunConfigId(snap.project_keys[0], "alpha:run");
+  EXPECT(snap.active_run_config_id == alpha_run_cid);
   EXPECT(snap.devices.size() == 2U);
   EXPECT(runtime->Projects()->AllLanguageEnvs().size() == 2U);
   EXPECT(env_callback_count.load() >= 1);
@@ -592,6 +601,7 @@ int main() {
   }));
 
   // Trigger Run on selected device and verify auto-scroll follows streaming output to the bottom line.
+  alpha->fail_build_task = false;
   runtime->Projects()->SetActiveDevice("android:dev1");
   ui.Find(testing::UiSelector::Key("titlebar-project-run")).Tap();
   EXPECT(WaitForCondition(ui, [&] {
@@ -659,26 +669,30 @@ int main() {
   EXPECT(runtime->Projects()->Snapshot().active_device_id == "host:local");
   EXPECT(ui.Find(testing::UiSelector::Key("run-config-open-devices")).Exists());
 
-  // Verify explicit RunConfig::kind badges ("service" / "test") render without name heuristics.
-  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-beta:svc")).Exists());
+  // Verify explicit RunTarget::kind badges ("service" / "test") render without name heuristics.
+  const std::string beta_svc_cid = ProjectManager::MakeRunConfigId(snap.project_keys[1], "beta:svc");
+  const std::string beta_suite_cid = ProjectManager::MakeRunConfigId(snap.project_keys[1], "beta:suite");
+  const std::string beta_t22_cid = ProjectManager::MakeRunConfigId(snap.project_keys[1], "beta:target_22");
+  const std::string beta_t19_cid = ProjectManager::MakeRunConfigId(snap.project_keys[1], "beta:target_19");
+  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-" + beta_svc_cid)).Exists());
   EXPECT(ui.Find(testing::UiSelector::Text("service")).Exists());
-  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-beta:suite")).Exists());
+  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-" + beta_suite_cid)).Exists());
   EXPECT(ui.Find(testing::UiSelector::Text("test")).Exists());
 
   // Verify real mouse-wheel scrolling reaches targets far down the height-capped VirtualList.
   (void)ui.Find(testing::UiSelector::Key("picker-list"))
-      .ScrollUntil(testing::UiSelector::Key("rc-item-beta:target_22"));
-  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-beta:target_22")).Exists());
+      .ScrollUntil(testing::UiSelector::Key("rc-item-" + beta_t22_cid));
+  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-" + beta_t22_cid)).Exists());
 
   // Filter for a target far down the list (`example_target_19`) in `beta` and select it.
   ui.Find(testing::UiSelector::Key("picker-search-field")).EnterText("target_19");
   ui.Pump();
   ui.Pump();
-  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-beta:target_19")).Exists());
-  ui.Find(testing::UiSelector::Key("rc-item-beta:target_19")).Tap();
+  EXPECT(ui.Find(testing::UiSelector::Key("rc-item-" + beta_t19_cid)).Exists());
+  ui.Find(testing::UiSelector::Key("rc-item-" + beta_t19_cid)).Tap();
   ui.Pump(std::chrono::milliseconds{350});
   ui.Pump();
-  EXPECT(runtime->Projects()->Snapshot().active_run_config_id == "beta:target_19");
+  EXPECT(runtime->Projects()->Snapshot().active_run_config_id == beta_t19_cid);
   EXPECT(!ui.Find(testing::UiSelector::Key("run-config-popover")).Exists());
   // Switching active project to `beta` swaps dynamic task commands and Build menu items cleanly.
   EXPECT(!runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
@@ -716,7 +730,7 @@ int main() {
   EXPECT(!ui.Find(testing::UiSelector::Key("run-config-popover")).Exists());
 
   // Switching active target back to `alpha` restores `alpha`'s own saved variant ("Debug") and refreshes devices.
-  runtime->Projects()->SetActiveRunConfig(snap.project_keys[0], "alpha:run");
+  runtime->Projects()->SetActiveRunConfig(alpha_run_cid);
   EXPECT(runtime->Projects()->Snapshot().active_variant_id == "Debug");
   EXPECT(WaitForCondition(ui, [&] {
     const auto s = runtime->Projects()->Snapshot();

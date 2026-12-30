@@ -146,6 +146,10 @@ struct SettingsRegistry::Impl final {
   std::map<std::string, SettingDescriptor, std::less<>> descriptors;
   std::map<std::string, std::uint64_t, std::less<>> reg_seq;
   std::map<std::string, SettingValue, std::less<>> overrides;
+  std::map<std::string, std::uint64_t, std::less<>> key_generations;
+  std::map<std::string, std::string, std::less<>> pending_persists;
+  std::string persist_in_flight_key;
+  bool persist_draining = false;
   std::vector<ListenerEntry> listeners;
   std::uint64_t next_token = 1;
   std::uint64_t next_reg_seq = 1;
@@ -175,21 +179,50 @@ struct SettingsRegistry::Impl final {
     }
   }
 
-  void PersistAsync(const std::string& id, const SettingValue& value) {
+  static void EnqueuePersist(const std::shared_ptr<Impl>& self, const std::string& id, const SettingValue& value) {
     std::shared_ptr<IdeStateStore> st;
     std::optional<TaskScope> scope;
+    bool should_launch = false;
     {
-      std::lock_guard lock(mutex);
-      st = store;
-      scope = task_scope;
+      std::lock_guard lock(self->mutex);
+      st = self->store;
+      scope = self->task_scope;
+      if (!st || !scope) {
+        return;
+      }
+      self->pending_persists["setting." + id] = SerializeSettingValue(value);
+      if (!self->persist_draining) {
+        self->persist_draining = true;
+        should_launch = true;
+      }
     }
-    if (!st || !scope) {
+    if (!should_launch) {
       return;
     }
-    const std::string key = "setting." + id;
-    const std::string serialized = SerializeSettingValue(value);
-    scope->Launch([st, key, serialized]() -> Task<void> {
-      (void)co_await st->SetPreferenceAsync(key, serialized);
+    std::weak_ptr<Impl> weak_self = self;
+    scope->Launch([weak_self, st]() -> Task<void> {
+      for (;;) {
+        std::string next_key;
+        std::string next_val;
+        {
+          auto locked = weak_self.lock();
+          if (!locked) {
+            co_return;
+          }
+          std::lock_guard lock(locked->mutex);
+          if (locked->pending_persists.empty()) {
+            locked->persist_in_flight_key.clear();
+            locked->persist_draining = false;
+            co_return;
+          }
+          auto it = locked->pending_persists.begin();
+          next_key = it->first;
+          next_val = std::move(it->second);
+          locked->pending_persists.erase(it);
+          locked->persist_in_flight_key = next_key;
+        }
+        (void)co_await st->SetPreferenceAsync(next_key, next_val);
+      }
     });
   }
 };
@@ -562,6 +595,7 @@ bool SettingsRegistry::Set(std::string_view id, SettingValue value) {
     const SettingValue& current = (ov_it != impl_->overrides.end()) ? ov_it->second : desc_it->second.default_value;
     if (!ValuesEqual(current, normalized)) {
       changed = true;
+      ++impl_->key_generations[key];
       if (ValuesEqual(normalized, desc_it->second.default_value)) {
         impl_->overrides.erase(key);
       } else {
@@ -570,7 +604,7 @@ bool SettingsRegistry::Set(std::string_view id, SettingValue value) {
     }
   }
   if (changed) {
-    impl_->PersistAsync(key, normalized);
+    Impl::EnqueuePersist(impl_, key, normalized);
     impl_->BumpRevision();
     impl_->Notify(key, normalized);
   }
@@ -592,10 +626,13 @@ bool SettingsRegistry::Reset(std::string_view id) {
     if (const auto ov = impl_->overrides.find(key); ov != impl_->overrides.end()) {
       changed = !ValuesEqual(ov->second, default_val);
       impl_->overrides.erase(ov);
+      if (changed) {
+        ++impl_->key_generations[key];
+      }
     }
   }
   if (changed) {
-    impl_->PersistAsync(key, default_val);
+    Impl::EnqueuePersist(impl_, key, default_val);
     impl_->BumpRevision();
     impl_->Notify(key, default_val);
   }
@@ -670,9 +707,11 @@ void SettingsRegistry::AttachStore(std::shared_ptr<IdeStateStore> store, std::op
 Task<void> SettingsRegistry::LoadFromStoreAsync() {
   std::shared_ptr<IdeStateStore> st;
   std::vector<SettingDescriptor> descs;
+  std::map<std::string, std::uint64_t, std::less<>> start_generations;
   {
     std::lock_guard lock(impl_->mutex);
     st = impl_->store;
+    start_generations = impl_->key_generations;
     descs.reserve(impl_->descriptors.size());
     for (const auto& [_, d] : impl_->descriptors) {
       descs.push_back(d);
@@ -684,7 +723,19 @@ Task<void> SettingsRegistry::LoadFromStoreAsync() {
 
   std::vector<std::pair<std::string, SettingValue>> applied;
   for (const auto& desc : descs) {
-    auto res = co_await st->GetPreferenceAsync("setting." + desc.id);
+    const std::string pref_key = "setting." + desc.id;
+    const auto start_it = start_generations.find(desc.id);
+    const std::uint64_t start_gen = (start_it != start_generations.end()) ? start_it->second : 0U;
+    {
+      std::lock_guard lock(impl_->mutex);
+      const auto cur_it = impl_->key_generations.find(desc.id);
+      const std::uint64_t cur_gen = (cur_it != impl_->key_generations.end()) ? cur_it->second : 0U;
+      if (cur_gen != start_gen || impl_->pending_persists.contains(pref_key) ||
+          impl_->persist_in_flight_key == pref_key) {
+        continue;
+      }
+    }
+    auto res = co_await st->GetPreferenceAsync(pref_key);
     if (!res.Succeeded() || !res->has_value()) {
       continue;
     }
@@ -698,6 +749,12 @@ Task<void> SettingsRegistry::LoadFromStoreAsync() {
     }
     {
       std::lock_guard lock(impl_->mutex);
+      const auto cur_it = impl_->key_generations.find(desc.id);
+      const std::uint64_t cur_gen = (cur_it != impl_->key_generations.end()) ? cur_it->second : 0U;
+      if (cur_gen != start_gen || impl_->pending_persists.contains(pref_key) ||
+          impl_->persist_in_flight_key == pref_key) {
+        continue;
+      }
       impl_->overrides[desc.id] = *norm;
     }
     applied.emplace_back(desc.id, std::move(*norm));

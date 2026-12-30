@@ -221,27 +221,39 @@ public:
   virtual Task<std::int32_t> RunTaskAsync(std::string directory_uri, std::string task_id,
       std::optional<std::string> device_id, std::shared_ptr<OutputSink> output) = 0;
 
-  /// @brief Launches a synthesized run configuration (building prerequisites as needed) and streams output.
+  /// @brief Resolves how to launch or debug a discovered target on the selected device.
+  ///
+  /// Returning `LaunchMode::LocalExecutable` lets the host run and debug the built binary directly
+  /// with uniform variable expansion and user argument/environment merging. Returning
+  /// `LaunchMode::CustomRunner` delegates execution to `RunTargetAsync()` (for example Android ADB,
+  /// Web dev server, Makefile, or CTest).
+  ///
   /// @param directory_uri Canonical URI of the project root directory.
-  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
-  /// @param device_id Optional target `TargetDevice::id` for local, simulator, emulator, or device launch.
-  /// @param output Receiver streaming build/launch stdout, stderr, and progress updates.
+  /// @param target_id Identifier from `ProjectSnapshot::run_targets`.
+  /// @param device_id Optional target `TargetDevice::id`.
+  /// @return Resolved `LaunchPlan`, or `std::nullopt` when the target cannot be resolved.
+  IDE_CONCURRENT virtual Task<std::optional<LaunchPlan>> ResolveLaunchAsync(std::string directory_uri,
+      std::string target_id, std::optional<std::string> device_id) = 0;
+
+  /// @brief Executes a custom-runner target (`LaunchMode::CustomRunner`) and streams output.
+  ///
+  /// Pre-launch build tasks (`RunTarget::build_task_id`) are orchestrated by the host before
+  /// calling `RunTargetAsync()`.
+  ///
+  /// @param directory_uri Canonical URI of the project root directory.
+  /// @param target_id Identifier from `ProjectSnapshot::run_targets`.
+  /// @param device_id Optional target `TargetDevice::id`.
+  /// @param options Host-expanded user arguments, working directory, and environment overrides.
+  /// @param output Receiver streaming launch stdout, stderr, and progress updates.
   /// @return Process exit code (`0` on normal exit).
-  virtual Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<OutputSink> output) = 0;
+  virtual Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, RunTargetOptions options,
+      std::shared_ptr<OutputSink> output) = 0;
 
   /// @brief Lists target execution devices currently visible to this project system.
   /// @param directory_uri Canonical URI of the project root directory.
   /// @return Snapshot of local, simulator, emulator, or remote target devices.
   IDE_CONCURRENT virtual Task<std::vector<TargetDevice>> ListDevicesAsync(std::string directory_uri) = 0;
-
-  /// @brief Synthesizes a DAP launch specification for debugging a run configuration.
-  /// @param directory_uri Canonical URI of the project root directory.
-  /// @param run_config_id Identifier from `ProjectSnapshot::run_configs`.
-  /// @param device_id Optional target `TargetDevice::id`.
-  /// @return Launch specification, or `std::nullopt` when debugging is unsupported for this target.
-  IDE_CONCURRENT virtual Task<std::optional<DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
-      std::string run_config_id, std::optional<std::string> device_id) = 0;
 };
 
 /// @brief Extension point identifier for registering `ProjectSystem` contributions.

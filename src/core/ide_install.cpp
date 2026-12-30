@@ -211,6 +211,7 @@ struct IdeRuntime::Impl final {
   detail::RuntimeInternal::SaveUntitledPresenter save_untitled_presenter;
   detail::RuntimeInternal::WorkspaceEditPreviewPresenter workspace_edit_preview_presenter;
   detail::RuntimeInternal::WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict_presenter;
+  detail::RuntimeInternal::RunConfigEditorPresenter run_config_editor_presenter;
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   std::map<std::string, std::shared_ptr<detail::CachedEditorDocument>, std::less<>> editor_cache;
 #endif
@@ -417,12 +418,14 @@ std::vector<sdk::TextEdit> RuntimeInternal::ComputeSaveCleanupEdits(std::string_
 
 void RuntimeInternal::SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
     SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
-    WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict) {
+    WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict,
+    RunConfigEditorPresenter run_config_editor) {
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   runtime.impl_->dirty_close_presenter = std::move(dirty_close);
   runtime.impl_->save_untitled_presenter = std::move(save_untitled);
   runtime.impl_->workspace_edit_preview_presenter = std::move(workspace_edit_preview);
   runtime.impl_->workspace_edit_undo_conflict_presenter = std::move(workspace_edit_undo_conflict);
+  runtime.impl_->run_config_editor_presenter = std::move(run_config_editor);
 }
 
 void RuntimeInternal::ClearInteractivePresenters(IdeRuntime& runtime) {
@@ -431,6 +434,18 @@ void RuntimeInternal::ClearInteractivePresenters(IdeRuntime& runtime) {
   runtime.impl_->save_untitled_presenter = nullptr;
   runtime.impl_->workspace_edit_preview_presenter = nullptr;
   runtime.impl_->workspace_edit_undo_conflict_presenter = nullptr;
+  runtime.impl_->run_config_editor_presenter = nullptr;
+}
+
+void RuntimeInternal::RequestOpenRunConfigEditor(IdeRuntime& runtime, std::string initial_config_id) {
+  RunConfigEditorPresenter presenter;
+  {
+    std::lock_guard lock(runtime.impl_->runtime_mutex);
+    presenter = runtime.impl_->run_config_editor_presenter;
+  }
+  if (presenter) {
+    presenter(std::move(initial_config_id));
+  }
 }
 
 void RuntimeInternal::RequestCloseGuard(IdeRuntime& runtime, std::vector<std::string> closing_uris,
@@ -1127,6 +1142,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   impl_->commands->SetContext("hasLocalGit", impl_->capabilities.local_git);
   impl_->commands->SetContext("hasWorkspace", false);
   impl_->commands->SetContext("hasProjects", false);
+  impl_->commands->SetContext("hasRunConfigs", false);
   impl_->commands->SetContext("hasActiveDocument", !impl_->documents->ActiveUri().empty());
 
   // Register built-in JetBrains (default), VS Code, Xcode, and Sublime Text keymap presets.
@@ -1740,6 +1756,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   });
   if (impl_->state_store) {
     impl_->debug->AttachStateStore(impl_->state_store);
+    impl_->projects->AttachStateStore(impl_->state_store);
   }
 
   // Bind DocumentManager into WorkbenchController so split groups stay in lockstep with open documents.
@@ -1948,14 +1965,15 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
 
     const bool has_projects = (active_proj != nullptr);
+    const bool has_run_configs = has_projects || !snap.run_configs.empty();
     std::string active_build_task_id;
     std::string primary_clean_task_id;
     std::vector<sdk::ProjectTask> active_tasks;
     if (active_proj) {
       active_tasks = active_proj->tasks;
-      for (const auto& rc : active_proj->run_configs) {
-        if (rc.id == snap.active_run_config_id && !rc.build_task_id.empty()) {
-          active_build_task_id = rc.build_task_id;
+      for (const auto& rc : snap.run_configs) {
+        if (rc.id == snap.active_run_config_id && rc.ProjectKey() == snap.active_project_key) {
+          active_build_task_id = std::string(rc.EffectiveBuildTaskId());
           break;
         }
       }
@@ -1968,6 +1986,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     }
 
     impl->commands->SetContext("hasProjects", has_projects);
+    impl->commands->SetContext("hasRunConfigs", has_run_configs);
     impl->commands->SetContext("hasProjectCleanTask", !primary_clean_task_id.empty());
 
     std::lock_guard sync_lock(impl->project_task_sync_mutex);
@@ -2194,8 +2213,10 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
   if (impl_->state_store) {
     impl_->settings->AttachStore(impl_->state_store, scope);
     impl_->debug->AttachStateStore(impl_->state_store);
+    impl_->projects->AttachStateStore(impl_->state_store);
     auto settings = impl_->settings;
     auto debug = impl_->debug;
+    auto projects = impl_->projects;
     auto workspace = impl_->workspace;
     auto plugins = impl_->plugins;
     auto workbench = impl_->workbench;
@@ -2264,7 +2285,7 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
         }
     );
 
-    scope.Launch([weak_impl, settings, commands, debug, workspace, plugins, workbench, languages, state_store]() -> Task<void> {
+    scope.Launch([weak_impl, settings, commands, debug, projects, workspace, plugins, workbench, languages, state_store]() -> Task<void> {
       co_await settings->LoadFromStoreAsync();
       if (const std::string saved_km = settings->GetString("keymap.preset", "jetbrains"); !saved_km.empty()) {
         (void)commands->SetActiveKeymap(saved_km);
@@ -2327,10 +2348,13 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
           workbench->AppendOutput("Plugins", "Plugin host startup warning: " + started.Error().message, true);
         }
       }
-      if (workspace->Snapshot().active_folder_uri.empty() &&
-          debug->Snapshot().status == DebugSessionStatus::Idle &&
-          debug->AllBreakpoints().empty()) {
-        co_await debug->ResetAndRestoreForWorkspaceAsync();
+      if (workspace->Snapshot().active_folder_uri.empty()) {
+        if (debug->Snapshot().status == DebugSessionStatus::Idle && debug->AllBreakpoints().empty()) {
+          co_await debug->ResetAndRestoreForWorkspaceAsync();
+        }
+        if (projects->RunConfigurations().empty()) {
+          co_await projects->ReloadRunConfigsAsync();
+        }
       }
     });
   } else if (impl_->plugins && IdePluginManager::IsSupported() && !impl_->plugins->ProfileDirectory().empty()) {
@@ -3202,7 +3226,7 @@ void IdeRuntime::RegisterCoreCommands() {
           .id = "ide.project.run",
           .title = s::cmd_run_active,
           .category = s::cat_run,
-          .when = "hasProjects",
+          .when = "hasRunConfigs",
           .default_shortcut = KeyChord{Key::R, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
@@ -3233,13 +3257,26 @@ void IdeRuntime::RegisterCoreCommands() {
           .id = "ide.project.stop",
           .title = s::cmd_stop_task,
           .category = s::cat_run,
-          .when = "hasProjects",
+          .when = "hasRunConfigs",
           .default_shortcut = KeyChord{Key::Period, CommandRegistry::PrimaryModifier()},
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
           self->Projects()->StopActive();
           self->Workbench()->SetStatusMessage(s::msg_stopping_task, false);
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.run.editConfigurations",
+          .title = s::cmd_edit_run_configs,
+          .category = s::cat_run,
+      },
+      [weak_self](std::string_view args) {
+        if (auto self = weak_self.lock()) {
+          detail::RuntimeInternal::RequestOpenRunConfigEditor(*self, std::string(args));
         }
       }
   );
@@ -3736,6 +3773,8 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   }
   auto detected_projects = co_await impl_->projects->ProbeAndSyncWorkspaceAsync();
   impl_->commands->SetContext("hasProjects", !detected_projects.empty());
+  impl_->commands->SetContext("hasRunConfigs",
+      !detected_projects.empty() || !impl_->projects->RunConfigurations().empty());
   if (impl_->state_store) {
     (void)co_await impl_->state_store->RecordRecentAsync(RecentEntry{
         .uri = opened->active_folder_uri,

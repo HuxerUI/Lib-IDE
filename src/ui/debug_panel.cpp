@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -256,6 +257,7 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
   const auto out_icon = ResolveIdeIcon("debug_step_out", 14.0F);
   const auto restart_icon = ResolveIdeIcon("refresh", 13.0F);
   const auto stop_icon = ResolveIdeIcon("stop", 12.0F);
+  const auto config_icon = ResolveIdeIcon("sliders", 13.0F);
   const auto chev_icon = ResolveIdeIcon("chevron_down", 11.0F);
   const auto clear_icon = ResolveIdeIcon("eraser", 12.5F);
   const auto check_icon = ResolveIdeIcon("check", 12.5F);
@@ -326,6 +328,7 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
   const std::string restart_tip = with_shortcut(UseIdeString(s::cmd_debug_restart, "Restart Debugging"), "ide.debug.restart");
   const std::string stop_label = UseIdeString(s::common_stop, "Stop");
   const std::string stop_tip = with_shortcut(UseIdeString(s::cmd_debug_stop, "Stop Debugging"), "ide.debug.stop");
+  const std::string edit_cfg_label = UseIdeString(s::cmd_edit_run_configs, "Edit Configurations...");
 
   View tabs_control;
   if (!narrow_layout) {
@@ -494,6 +497,14 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
                    .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.debug.stop"); })
                    .Key("debug-panel-stop"))
         : View{},
+    config_icon
+        ? View(IconButton(*config_icon, edit_cfg_label)
+                   .With(Foreground(pal.muted_text), Tooltip(edit_cfg_label))
+                   .OnClick([runtime] {
+                     detail::RuntimeInternal::RequestOpenRunConfigEditor(*runtime);
+                   })
+                   .Key("debug-panel-edit-configs"))
+        : View{},
     Spacer().With(Grow()),
     std::move(tabs_control),
     std::move(trailing_action),
@@ -589,6 +600,18 @@ View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
             .Style(TextStyle{.font = Font::System(11.5F), .foreground = pal.muted_text})
             .With(Padding(EdgeInsets::Symmetric(10.0F, 10.0F)))
     );
+    if (snap.status == DebugSessionStatus::Idle) {
+      namespace s = ::huxerui_ide::strings;
+      rows.push_back(
+          Row {
+            Button(UseIdeString(s::cmd_edit_run_configs, "Edit Configurations..."))
+                .With(Frame{.height = 26.0F}, CornerRadius(5.0F))
+                .OnClick([runtime] { detail::RuntimeInternal::RequestOpenRunConfigEditor(*runtime); })
+                .Key("debug-idle-edit-configs"),
+            Spacer().With(Grow()),
+          }.With(Padding(EdgeInsets{.right = 10.0F, .bottom = 6.0F, .left = 10.0F}))
+      );
+    }
   } else {
     rows.reserve(snap.frames.size());
     for (const auto& frame : snap.frames) {

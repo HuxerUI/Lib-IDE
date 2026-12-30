@@ -1,6 +1,7 @@
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/vfs.h>
 
+#include "core/run_config_internal.h"
 #include "core/runtime_internal.h"
 
 #include <algorithm>
@@ -29,8 +30,34 @@ std::int64_t NowMs() {
 }
 
 std::string ExtractFilename(std::string_view uri) {
-  const std::size_t slash = uri.find_last_of('/');
+  const std::size_t slash = uri.find_last_of("/\\");
   return slash == std::string_view::npos ? std::string(uri) : std::string(uri.substr(slash + 1));
+}
+
+std::string WorkspaceRunConfigsKey(const std::shared_ptr<WorkspaceService>& workspace) {
+  if (!workspace) {
+    return "run.configs.global";
+  }
+  const std::string root = workspace->Snapshot().active_folder_uri;
+  return root.empty() ? std::string("run.configs.global")
+                      : ("run.configs." + VfsRegistry::NormalizeUri(root));
+}
+
+std::string ResolveWorkspaceDir(const std::shared_ptr<WorkspaceService>& workspace, std::string_view project_root_uri) {
+  if (!project_root_uri.empty()) {
+    if (auto local = VfsRegistry::UriToLocalPath(project_root_uri); local && !local->empty()) {
+      return *local;
+    }
+  }
+  if (workspace) {
+    const std::string ws_uri = workspace->Snapshot().active_folder_uri;
+    if (!ws_uri.empty()) {
+      if (auto local = VfsRegistry::UriToLocalPath(ws_uri); local && !local->empty()) {
+        return *local;
+      }
+    }
+  }
+  return {};
 }
 
 bool MatchSimpleGlob(std::string_view text, std::string_view pattern) {
@@ -155,8 +182,15 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   std::shared_ptr<WorkspaceService> workspace;
   mutable std::mutex mutex;
   std::optional<TaskScope> task_scope;
+  std::shared_ptr<IdeStateStore> state_store;
   std::map<std::string, RegisteredProjectSystem, std::less<>> systems;
   std::vector<DetectedProjectEntry> detected;
+  std::vector<RunConfiguration> saved_run_configs;
+  std::uint64_t next_user_config_seq = 1;
+  std::uint64_t config_load_epoch = 0;
+  std::string loaded_configs_key;
+  std::map<std::string, std::string, std::less<>> pending_config_persists;
+  bool config_persist_draining = false;
   std::map<std::string, sdk::Subscription<>, std::less<>> event_subscriptions;
   std::set<std::string, std::less<>> stale_keys;
   std::vector<sdk::TargetDevice> devices;
@@ -190,30 +224,167 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
 
   explicit Impl(std::shared_ptr<WorkspaceService> ws) : workspace(std::move(ws)) {}
 
+  const sdk::RunTarget* FindTargetLocked(std::string_view project_key, std::string_view target_id) const {
+    for (const auto& entry : detected) {
+      if (entry.project_key != project_key) {
+        continue;
+      }
+      for (const auto& target : entry.snapshot.run_targets) {
+        if (target.id == target_id) {
+          return &target;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  void NormalizeSavedConfigLocked(RunConfiguration& cfg) {
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&cfg.launch)) {
+      if (!t->project_key.empty() && !t->target_id.empty()) {
+        const std::string target_cid = ProjectManager::MakeRunConfigId(t->project_key, t->target_id);
+        if (cfg.id == target_cid) {
+          cfg.origin = RunConfigOrigin::Modified;
+          return;
+        }
+      }
+    }
+    cfg.origin = RunConfigOrigin::UserCreated;
+    if (cfg.id.empty()) {
+      cfg.id = "user:" + std::to_string(next_user_config_seq++);
+    } else if (const std::uint64_t seq = detail::ParseUserRunConfigSeq(cfg.id); seq >= next_user_config_seq) {
+      next_user_config_seq = seq + 1;
+    }
+  }
+
+  std::vector<RunConfiguration> MaterializeRunConfigsLocked() const {
+    std::vector<RunConfiguration> out;
+    out.reserve(saved_run_configs.size() + detected.size() * 2);
+
+    // User-created standalone and duplicated configurations first.
+    for (const auto& saved : saved_run_configs) {
+      if (saved.origin != RunConfigOrigin::UserCreated) {
+        continue;
+      }
+      RunConfiguration cfg = saved;
+      if (auto* t = std::get_if<ProjectTargetLaunch>(&cfg.launch)) {
+        if (const sdk::RunTarget* base = FindTargetLocked(t->project_key, t->target_id)) {
+          t->target_kind = base->kind;
+          t->default_build_task_id = base->build_task_id;
+          cfg.supports_debug = base->supports_debug;
+          if (cfg.name.empty()) {
+            cfg.name = base->name;
+          }
+        } else if (cfg.name.empty()) {
+          cfg.name = t->target_id;
+        }
+      } else if (const auto* e = std::get_if<ExecutableLaunch>(&cfg.launch)) {
+        cfg.supports_debug = true;
+        if (cfg.name.empty()) {
+          cfg.name = !e->program.empty() ? ExtractFilename(e->program) : std::string("Executable");
+        }
+      } else if (std::holds_alternative<AttachLaunch>(cfg.launch)) {
+        cfg.supports_debug = true;
+        if (cfg.name.empty()) {
+          cfg.name = "Attach";
+        }
+      }
+      out.push_back(std::move(cfg));
+    }
+
+    // Auto-detected project targets (merged in place with any Modified overlay keeping the same ID).
+    for (const auto& entry : detected) {
+      for (const auto& target : entry.snapshot.run_targets) {
+        const std::string cid = ProjectManager::MakeRunConfigId(entry.project_key, target.id);
+        const RunConfiguration* mod = nullptr;
+        for (const auto& saved : saved_run_configs) {
+          if (saved.origin == RunConfigOrigin::Modified && saved.id == cid) {
+            mod = &saved;
+            break;
+          }
+        }
+        if (mod && std::holds_alternative<ProjectTargetLaunch>(mod->launch)) {
+          RunConfiguration cfg = *mod;
+          cfg.id = cid;
+          cfg.origin = RunConfigOrigin::Modified;
+          cfg.supports_debug = target.supports_debug;
+          if (cfg.name.empty()) {
+            cfg.name = target.name;
+          }
+          auto& tl = std::get<ProjectTargetLaunch>(cfg.launch);
+          tl.project_key = entry.project_key;
+          tl.target_id = target.id;
+          tl.target_kind = target.kind;
+          tl.default_build_task_id = target.build_task_id;
+          out.push_back(std::move(cfg));
+        } else {
+          out.push_back(RunConfiguration{
+              .id = cid,
+              .name = target.name,
+              .origin = RunConfigOrigin::AutoDetected,
+              .launch = ProjectTargetLaunch{
+                  .project_key = entry.project_key,
+                  .target_id = target.id,
+                  .target_kind = target.kind,
+                  .default_build_task_id = target.build_task_id,
+              },
+              .supports_debug = target.supports_debug,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  std::optional<RunConfiguration> FindMaterializedConfigLocked(std::string_view config_id) const {
+    if (config_id.empty()) {
+      return std::nullopt;
+    }
+    for (auto& cfg : MaterializeRunConfigsLocked()) {
+      if (cfg.id == config_id) {
+        return cfg;
+      }
+    }
+    return std::nullopt;
+  }
+
   void EnsureValidSelectionsLocked() {
+    const auto all_configs = MaterializeRunConfigsLocked();
+    const RunConfiguration* active_cfg = nullptr;
+    for (const auto& cfg : all_configs) {
+      if (cfg.id == active_run_config_id) {
+        active_cfg = &cfg;
+        break;
+      }
+    }
+
     if (detected.empty()) {
       active_project_key.clear();
       active_variant_id.clear();
-      active_run_config_id.clear();
+      if (!active_cfg) {
+        active_run_config_id = all_configs.empty() ? std::string{} : all_configs.front().id;
+      }
       return;
     }
 
-    auto find_active = [&]() -> const DetectedProjectEntry* {
+    auto find_project = [&](std::string_view key) -> const DetectedProjectEntry* {
       for (const auto& entry : detected) {
-        if (entry.project_key == active_project_key) {
+        if (entry.project_key == key) {
           return &entry;
         }
       }
       return nullptr;
     };
 
-    const DetectedProjectEntry* active = find_active();
+    if (active_cfg && !active_cfg->ProjectKey().empty() && find_project(active_cfg->ProjectKey()) != nullptr) {
+      active_project_key = std::string(active_cfg->ProjectKey());
+    }
+
+    const DetectedProjectEntry* active = find_project(active_project_key);
     if (!active) {
       active_project_key = detected.front().project_key;
       active = &detected.front();
     }
 
-    // Align active_variant_id.
     bool variant_ok = false;
     for (const auto& v : active->snapshot.variants) {
       if (v.id == active_variant_id) {
@@ -231,21 +402,19 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
       }
     }
 
-    // Align active_run_config_id.
-    bool rc_ok = false;
-    for (const auto& rc : active->snapshot.run_configs) {
-      if (rc.id == active_run_config_id) {
-        rc_ok = true;
-        break;
+    if (!active_cfg) {
+      active_run_config_id.clear();
+      for (const auto& cfg : all_configs) {
+        if (cfg.ProjectKey() == active->project_key && cfg.origin != RunConfigOrigin::UserCreated) {
+          active_run_config_id = cfg.id;
+          break;
+        }
+      }
+      if (active_run_config_id.empty() && !all_configs.empty()) {
+        active_run_config_id = all_configs.front().id;
       }
     }
-    if (!rc_ok) {
-      active_run_config_id = active->snapshot.run_configs.empty()
-                                 ? std::string{}
-                                 : active->snapshot.run_configs.front().id;
-    }
 
-    // Align active_device_id.
     if (!devices.empty()) {
       bool dev_ok = false;
       for (const auto& d : devices) {
@@ -255,7 +424,6 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
         }
       }
       if (!dev_ok) {
-        // Prefer first online device.
         active_device_id = devices.front().id;
         for (const auto& d : devices) {
           if (d.online) {
@@ -275,6 +443,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
       snap.projects.push_back(entry.snapshot);
       snap.project_keys.push_back(entry.project_key);
     }
+    snap.run_configs = MaterializeRunConfigsLocked();
     snap.active_project_key = active_project_key;
     snap.active_variant_id = active_variant_id;
     snap.active_run_config_id = active_run_config_id;
@@ -284,6 +453,59 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     snap.activity = activity;
     snap.execution = execution;
     return snap;
+  }
+
+  void SchedulePersistRunConfigs() {
+    std::shared_ptr<IdeStateStore> store;
+    std::optional<TaskScope> scope;
+    bool should_launch = false;
+    {
+      std::lock_guard lock(mutex);
+      store = state_store;
+      scope = task_scope;
+      if (!store || !scope) {
+        return;
+      }
+      const std::string key = WorkspaceRunConfigsKey(workspace);
+      loaded_configs_key = key;
+      pending_config_persists[key] = detail::SerializeSavedRunConfigs(saved_run_configs, active_run_config_id);
+      if (!config_persist_draining) {
+        config_persist_draining = true;
+        should_launch = true;
+      }
+    }
+    if (!should_launch) {
+      return;
+    }
+    std::weak_ptr<Impl> weak_self = weak_from_this();
+    try {
+      scope->Launch([weak_self, store = std::move(store)]() -> Task<void> {
+        for (;;) {
+          std::string next_key;
+          std::string next_payload;
+          {
+            auto self = weak_self.lock();
+            if (!self) {
+              co_return;
+            }
+            std::lock_guard lock(self->mutex);
+            if (self->pending_config_persists.empty()) {
+              self->config_persist_draining = false;
+              co_return;
+            }
+            auto it = self->pending_config_persists.begin();
+            next_key = it->first;
+            next_payload = std::move(it->second);
+            self->pending_config_persists.erase(it);
+          }
+          (void)co_await store->SetPreferenceAsync(next_key, next_payload);
+        }
+      });
+    } catch (const std::logic_error&) {
+      // Application TaskScope is already closed during shutdown.
+      std::lock_guard lock(mutex);
+      config_persist_draining = false;
+    }
   }
 
   void PublishSnapshot(bool sync_workspace_projects = false) {
@@ -791,6 +1013,173 @@ void ProjectManager::BindTaskScope(TaskScope scope) {
   impl_->task_scope = std::move(scope);
 }
 
+void ProjectManager::AttachStateStore(std::shared_ptr<IdeStateStore> store) {
+  std::lock_guard lock(impl_->mutex);
+  impl_->state_store = std::move(store);
+}
+
+Task<void> ProjectManager::ReloadRunConfigsAsync() {
+  std::shared_ptr<IdeStateStore> store;
+  std::string key;
+  std::uint64_t epoch = 0;
+  bool switched_workspace = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    store = impl_->state_store;
+    if (!store) {
+      co_return;
+    }
+    key = WorkspaceRunConfigsKey(impl_->workspace);
+    epoch = ++impl_->config_load_epoch;
+    if (impl_->loaded_configs_key != key) {
+      impl_->saved_run_configs.clear();
+      impl_->loaded_configs_key = key;
+      switched_workspace = true;
+    }
+  }
+
+  auto raw = co_await store->GetPreferenceAsync(key);
+  bool changed = switched_workspace;
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->config_load_epoch != epoch || WorkspaceRunConfigsKey(impl_->workspace) != key) {
+      co_return;
+    }
+    if (raw.Succeeded() && raw.Value().has_value()) {
+      std::vector<RunConfiguration> parsed;
+      std::string parsed_active;
+      if (detail::ParseSavedRunConfigs(*raw.Value(), parsed, parsed_active)) {
+        for (auto& cfg : parsed) {
+          impl_->NormalizeSavedConfigLocked(cfg);
+        }
+        impl_->saved_run_configs = std::move(parsed);
+        if (!parsed_active.empty()) {
+          impl_->active_run_config_id = std::move(parsed_active);
+        }
+        changed = true;
+      }
+    }
+    impl_->EnsureValidSelectionsLocked();
+  }
+  if (changed) {
+    impl_->PublishSnapshot(false);
+  }
+}
+
+Task<void> ProjectManager::SaveRunConfigsAsync() {
+  std::shared_ptr<IdeStateStore> store;
+  std::string key;
+  std::string payload;
+  {
+    std::lock_guard lock(impl_->mutex);
+    store = impl_->state_store;
+    if (!store) {
+      co_return;
+    }
+    key = WorkspaceRunConfigsKey(impl_->workspace);
+    impl_->loaded_configs_key = key;
+    impl_->pending_config_persists.erase(key);
+    payload = detail::SerializeSavedRunConfigs(impl_->saved_run_configs, impl_->active_run_config_id);
+  }
+  (void)co_await store->SetPreferenceAsync(key, payload);
+}
+
+std::vector<RunConfiguration> ProjectManager::RunConfigurations() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->MaterializeRunConfigsLocked();
+}
+
+std::optional<RunConfiguration> ProjectManager::FindRunConfiguration(std::string_view config_id) const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->FindMaterializedConfigLocked(config_id);
+}
+
+std::optional<RunConfiguration> ProjectManager::ActiveRunConfiguration() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->FindMaterializedConfigLocked(impl_->active_run_config_id);
+}
+
+RunConfiguration ProjectManager::SaveRunConfiguration(RunConfiguration config) {
+  RunConfiguration stored;
+  {
+    std::lock_guard lock(impl_->mutex);
+    ++impl_->config_load_epoch;
+    impl_->NormalizeSavedConfigLocked(config);
+    const std::string id = config.id;
+    bool replaced = false;
+    for (auto& existing : impl_->saved_run_configs) {
+      if (existing.id == id) {
+        existing = std::move(config);
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      impl_->saved_run_configs.push_back(std::move(config));
+    }
+    impl_->EnsureValidSelectionsLocked();
+    if (auto materialized = impl_->FindMaterializedConfigLocked(id)) {
+      stored = std::move(*materialized);
+    }
+  }
+  impl_->SchedulePersistRunConfigs();
+  impl_->PublishSnapshot(false);
+  return stored;
+}
+
+bool ProjectManager::DeleteOrResetRunConfiguration(std::string_view config_id) {
+  bool removed = false;
+  {
+    std::lock_guard lock(impl_->mutex);
+    for (auto it = impl_->saved_run_configs.begin(); it != impl_->saved_run_configs.end(); ++it) {
+      if (it->id == config_id) {
+        impl_->saved_run_configs.erase(it);
+        ++impl_->config_load_epoch;
+        impl_->EnsureValidSelectionsLocked();
+        removed = true;
+        break;
+      }
+    }
+  }
+  if (removed) {
+    impl_->SchedulePersistRunConfigs();
+    impl_->PublishSnapshot(false);
+  }
+  return removed;
+}
+
+void ProjectManager::ReplaceRunConfigurations(
+    std::vector<RunConfiguration> configs,
+    std::optional<std::string> active_id
+) {
+  {
+    std::lock_guard lock(impl_->mutex);
+    ++impl_->config_load_epoch;
+    std::set<std::string, std::less<>> seen_ids;
+    std::vector<RunConfiguration> next_saved;
+    next_saved.reserve(configs.size());
+    for (auto& cfg : configs) {
+      if (cfg.origin == RunConfigOrigin::AutoDetected) {
+        continue;
+      }
+      impl_->NormalizeSavedConfigLocked(cfg);
+      if (!seen_ids.insert(cfg.id).second) {
+        cfg.origin = RunConfigOrigin::UserCreated;
+        cfg.id = "user:" + std::to_string(impl_->next_user_config_seq++);
+        seen_ids.insert(cfg.id);
+      }
+      next_saved.push_back(std::move(cfg));
+    }
+    impl_->saved_run_configs = std::move(next_saved);
+    if (active_id && !active_id->empty()) {
+      impl_->active_run_config_id = *active_id;
+    }
+    impl_->EnsureValidSelectionsLocked();
+  }
+  impl_->SchedulePersistRunConfigs();
+  impl_->PublishSnapshot(false);
+}
+
 void ProjectManager::RegisterSystem(ProjectSystemDescriptor descriptor, std::shared_ptr<sdk::ProjectSystem> system) {
   if (!system || descriptor.system_id.empty()) {
     return;
@@ -903,8 +1292,13 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
   const WorkspaceSnapshot ws = impl_->workspace->Snapshot();
   if (ws.mode == WorkspaceMode::L0_SingleFile || ws.folders.empty()) {
     ResetForWorkspaceChange();
+    co_await ReloadRunConfigsAsync();
     co_return std::vector<ProjectSnapshot>{};
   }
+
+  // Restore persisted user/modified configurations before probing so standalone configs
+  // work seamlessly even in folders with zero detected build systems.
+  co_await ReloadRunConfigsAsync();
 
   std::vector<RegisteredProjectSystem> registered;
   {
@@ -1222,14 +1616,19 @@ void ProjectManager::SetActiveVariant(std::string variant_id) {
   }
 }
 
-void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run_config_id) {
+void ProjectManager::SetActiveRunConfig(std::string config_id) {
   bool changed = false;
   bool active_project_changed = false;
   bool should_refresh_devices = false;
   std::optional<TaskScope> scope;
   {
     std::lock_guard lock(impl_->mutex);
-    if (!project_key.empty() && project_key != impl_->active_project_key) {
+    const auto cfg = impl_->FindMaterializedConfigLocked(config_id);
+    if (!cfg) {
+      return;
+    }
+    const std::string target_project(cfg->ProjectKey());
+    if (!target_project.empty() && target_project != impl_->active_project_key) {
       std::string prev_system_id;
       for (const auto& entry : impl_->detected) {
         if (entry.project_key == impl_->active_project_key) {
@@ -1238,9 +1637,9 @@ void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run
         }
       }
       for (const auto& entry : impl_->detected) {
-        if (entry.project_key == project_key) {
+        if (entry.project_key == target_project) {
           const bool system_switched = (!prev_system_id.empty() && prev_system_id != entry.system_id);
-          impl_->active_project_key = std::move(project_key);
+          impl_->active_project_key = target_project;
           impl_->active_variant_id = entry.snapshot.active_variant_id;
           if (system_switched) {
             ++impl_->device_refresh_gen;
@@ -1256,13 +1655,17 @@ void ProjectManager::SetActiveRunConfig(std::string project_key, std::string run
         }
       }
     }
-    if (impl_->active_run_config_id != run_config_id) {
-      impl_->active_run_config_id = std::move(run_config_id);
+    if (impl_->active_run_config_id != config_id) {
+      impl_->active_run_config_id = std::move(config_id);
       changed = true;
+    }
+    if (changed) {
+      ++impl_->config_load_epoch;
     }
     impl_->EnsureValidSelectionsLocked();
   }
   if (changed) {
+    impl_->SchedulePersistRunConfigs();
     impl_->PublishSnapshot(false);
     if (active_project_changed) {
       impl_->NotifyLanguageEnvsChanged();
@@ -1298,15 +1701,17 @@ Task<IoResult<std::int32_t>> ProjectManager::BuildActiveAsync() {
     if (!impl_->active_device_id.empty()) {
       device_id = impl_->active_device_id;
     }
+    if (const auto active = impl_->FindMaterializedConfigLocked(impl_->active_run_config_id)) {
+      if (!active->ProjectKey().empty()) {
+        project_key = std::string(active->ProjectKey());
+      }
+      if (!active->EffectiveBuildTaskId().empty()) {
+        task_id = std::string(active->EffectiveBuildTaskId());
+      }
+    }
     for (const auto& entry : impl_->detected) {
       if (entry.project_key != project_key) {
         continue;
-      }
-      for (const auto& rc : entry.snapshot.run_configs) {
-        if (rc.id == impl_->active_run_config_id && !rc.build_task_id.empty()) {
-          task_id = rc.build_task_id;
-          break;
-        }
       }
       if (task_id.empty()) {
         for (const auto& t : entry.snapshot.tasks) {
@@ -1358,21 +1763,19 @@ Task<IoResult<std::int32_t>> ProjectManager::CleanActiveAsync() {
 }
 
 Task<IoResult<std::int32_t>> ProjectManager::RunActiveAsync() {
-  std::string project_key;
-  std::string run_config_id;
+  std::string config_id;
   std::optional<std::string> device_id;
   {
     std::lock_guard lock(impl_->mutex);
-    project_key = impl_->active_project_key;
-    run_config_id = impl_->active_run_config_id;
+    config_id = impl_->active_run_config_id;
     if (!impl_->active_device_id.empty()) {
       device_id = impl_->active_device_id;
     }
   }
-  if (project_key.empty() || run_config_id.empty()) {
+  if (config_id.empty()) {
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "No active run configuration available"});
   }
-  co_return co_await RunConfigurationAsync(std::move(project_key), std::move(run_config_id), std::move(device_id));
+  co_return co_await RunConfigurationAsync(std::move(config_id), std::move(device_id));
 }
 
 Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(std::string project_key, std::string task_id,
@@ -1480,40 +1883,80 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(std::string project_ke
   co_return IoResult<std::int32_t>::Success(exit_code);
 }
 
-Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string project_key, std::string run_config_id,
+Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string config_id,
     std::optional<std::string> device_id) {
+  std::optional<RunConfiguration> config;
   std::shared_ptr<sdk::ProjectSystem> system;
+  std::string project_key;
   std::string root_uri;
-  std::string run_name = run_config_id;
   {
     std::lock_guard lock(impl_->mutex);
     if (impl_->active_cancel) {
       impl_->active_cancel->Cancel();
     }
-    for (const auto& entry : impl_->detected) {
-      if (entry.project_key == project_key) {
-        root_uri = entry.root_uri;
-        if (const auto it = impl_->systems.find(entry.system_id); it != impl_->systems.end()) {
-          system = it->second.system;
-        }
-        for (const auto& rc : entry.snapshot.run_configs) {
-          if (rc.id == run_config_id) {
-            run_name = rc.name;
-            break;
+    config = impl_->FindMaterializedConfigLocked(config_id);
+    if (!config) {
+      co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "Run configuration not found: " + config_id});
+    }
+    project_key = std::string(config->ProjectKey());
+    if (!device_id && !impl_->active_device_id.empty()) {
+      device_id = impl_->active_device_id;
+    }
+    if (!project_key.empty()) {
+      for (const auto& entry : impl_->detected) {
+        if (entry.project_key == project_key) {
+          root_uri = entry.root_uri;
+          if (const auto it = impl_->systems.find(entry.system_id); it != impl_->systems.end()) {
+            system = it->second.system;
           }
+          break;
         }
-        if (!device_id && !impl_->active_device_id.empty()) {
-          device_id = impl_->active_device_id;
-        }
-        break;
       }
     }
   }
-  if (!system) {
-    co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "Project system unavailable"});
+
+  if (!config->SupportsRun()) {
+    co_return IoResult<std::int32_t>::Failure(
+        {IoErrorCode::Unsupported, "Attach configuration only supports debugging"});
   }
 
-  const std::string base_dir = VfsRegistry::UriToLocalPath(root_uri).value_or(std::string{});
+  // Uniform host-orchestrated pre-launch build for both ProjectTarget and Executable configs.
+  const std::string build_task(config->EffectiveBuildTaskId());
+  if (!config->SkipsBuild() && !build_task.empty() && !project_key.empty()) {
+    auto build_res = co_await RunTaskAsync(project_key, build_task, device_id);
+    if (!build_res.Succeeded() || build_res.Value() != 0) {
+      co_return build_res;
+    }
+  }
+
+  const std::string workspace_dir = ResolveWorkspaceDir(impl_->workspace, root_uri);
+  std::optional<sdk::LaunchPlan> target_plan;
+  const auto* target_launch = std::get_if<ProjectTargetLaunch>(&config->launch);
+  if (target_launch) {
+    if (!system || root_uri.empty()) {
+      co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "Project system unavailable"});
+    }
+    try {
+      target_plan = co_await system->ResolveLaunchAsync(root_uri, target_launch->target_id, device_id);
+    } catch (const std::exception& ex) {
+      co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, ex.what()});
+    } catch (...) {
+      co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, "Failed to resolve launch plan"});
+    }
+  }
+
+  const bool use_custom_runner = target_launch && (!target_plan || target_plan->mode == sdk::LaunchMode::CustomRunner);
+  IdeProcessSpec local_spec;
+  if (!use_custom_runner) {
+    auto built = detail::BuildLocalRunProcessSpec(*config, target_plan, workspace_dir);
+    if (!built.Succeeded()) {
+      co_return IoResult<std::int32_t>::Failure(built.Error());
+    }
+    local_spec = std::move(built).Value();
+  }
+
+  const std::string base_dir =
+      (!use_custom_runner && local_spec.working_directory) ? *local_spec.working_directory : workspace_dir;
   auto cancel = std::make_shared<IdeProcessCancelToken>();
   const std::uint64_t exec_id = impl_->next_exec_id.fetch_add(1, std::memory_order_relaxed);
   {
@@ -1526,7 +1969,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string p
     impl_->execution = ProjectExecutionSummary{
         .id = exec_id,
         .project_key = project_key,
-        .title = "Run · " + run_name,
+        .title = "Run · " + config->name,
         .kind = ProjectExecutionKind::Run,
         .status = ProjectExecutionStatus::Running,
         .exit_code = 0,
@@ -1538,21 +1981,30 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string p
   impl_->PublishSnapshot(false);
 
   auto sink = std::make_shared<Impl::StreamingOutputSink>(impl_, base_dir);
-  std::int32_t exit_code = 1;
-  bool threw = false;
-  std::string err_msg;
-  try {
-    exit_code = co_await system->RunConfigurationAsync(root_uri, run_config_id, device_id, sink);
-  } catch (const std::exception& ex) {
-    threw = true;
-    err_msg = ex.what();
-  } catch (...) {
-    threw = true;
-    err_msg = "Run configuration failed";
+  IoResult<std::int32_t> final_res = IoResult<std::int32_t>::Success(0);
+  if (use_custom_runner) {
+    const auto opts = detail::BuildCustomRunTargetOptions(*target_launch, workspace_dir);
+    try {
+      const std::int32_t rc =
+          co_await system->RunTargetAsync(root_uri, target_launch->target_id, device_id, opts, sink);
+      final_res = IoResult<std::int32_t>::Success(rc);
+    } catch (const std::exception& ex) {
+      final_res = IoResult<std::int32_t>::Failure({IoErrorCode::Io, ex.what()});
+    } catch (...) {
+      final_res = IoResult<std::int32_t>::Failure({IoErrorCode::Io, "Run target failed"});
+    }
+  } else {
+    std::string banner = "$ " + local_spec.executable;
+    if (!local_spec.arguments.empty()) {
+      banner += " " + detail::JoinShellArguments(local_spec.arguments);
+    }
+    impl_->AppendInfoLine(std::move(banner), BuildLogSeverity::Command);
+    final_res = co_await RunProcessStreamingAsync(std::move(local_spec), sink, cancel);
   }
 
   impl_->FlushPartialOutput(base_dir);
   const bool stopped = cancel->IsCancelled();
+  const std::int32_t exit_code = final_res.Succeeded() ? final_res.Value() : 1;
   {
     std::lock_guard lock(impl_->mutex);
     if (impl_->active_cancel == cancel) {
@@ -1564,68 +2016,73 @@ Task<IoResult<std::int32_t>> ProjectManager::RunConfigurationAsync(std::string p
     impl_->execution.exit_code = exit_code;
     if (stopped) {
       impl_->execution.status = ProjectExecutionStatus::Stopped;
-    } else if (threw || exit_code != 0) {
+    } else if (!final_res.Succeeded() || exit_code != 0) {
       impl_->execution.status = ProjectExecutionStatus::Failed;
     } else {
       impl_->execution.status = ProjectExecutionStatus::Succeeded;
     }
   }
-  if (threw && !err_msg.empty()) {
-    impl_->AppendInfoLine(err_msg, BuildLogSeverity::Error);
+  if (!final_res.Succeeded() && !final_res.Error().message.empty()) {
+    impl_->AppendInfoLine(final_res.Error().message, BuildLogSeverity::Error);
   } else if (stopped) {
     impl_->AppendInfoLine("Stopped by user.", BuildLogSeverity::Warning);
   }
   impl_->PublishSnapshot(false);
-  if (!threw && !stopped && exit_code == 0) {
+  if (final_res.Succeeded() && !stopped && exit_code == 0 && !project_key.empty()) {
     co_await Impl::RefreshProjectSnapshotSilentlyImpl(impl_, project_key);
   }
-  if (threw) {
-    co_return IoResult<std::int32_t>::Failure({IoErrorCode::Io, err_msg});
-  }
-  co_return IoResult<std::int32_t>::Success(exit_code);
+  co_return final_res;
 }
 
-Task<IoResult<sdk::DapLaunchSpec>> ProjectManager::PrepareDebugAsync(std::string project_key, std::string run_config_id,
+Task<IoResult<sdk::DapLaunchSpec>> ProjectManager::PrepareDebugAsync(std::string config_id,
     std::optional<std::string> device_id) {
+  std::optional<RunConfiguration> config;
   std::shared_ptr<sdk::ProjectSystem> system;
   std::string root_uri;
   {
     std::lock_guard lock(impl_->mutex);
-    if (project_key.empty()) {
-      project_key = impl_->active_project_key;
-    }
-    if (run_config_id.empty()) {
-      run_config_id = impl_->active_run_config_id;
+    if (config_id.empty()) {
+      config_id = impl_->active_run_config_id;
     }
     if (!device_id && !impl_->active_device_id.empty()) {
       device_id = impl_->active_device_id;
     }
-    for (const auto& entry : impl_->detected) {
-      if (entry.project_key == project_key) {
-        root_uri = entry.root_uri;
-        if (const auto it = impl_->systems.find(entry.system_id); it != impl_->systems.end()) {
-          system = it->second.system;
+    config = impl_->FindMaterializedConfigLocked(config_id);
+    if (!config) {
+      co_return IoResult<sdk::DapLaunchSpec>::Failure(
+          {IoErrorCode::NotFound, "No active run configuration available for debugging"});
+    }
+    const std::string_view proj_key = config->ProjectKey();
+    if (!proj_key.empty()) {
+      for (const auto& entry : impl_->detected) {
+        if (entry.project_key == proj_key) {
+          root_uri = entry.root_uri;
+          if (const auto it = impl_->systems.find(entry.system_id); it != impl_->systems.end()) {
+            system = it->second.system;
+          }
+          break;
         }
-        break;
       }
     }
   }
-  if (!system || root_uri.empty() || run_config_id.empty()) {
-    co_return IoResult<sdk::DapLaunchSpec>::Failure(
-        {IoErrorCode::NotFound, "No active project run configuration available for debugging"});
-  }
-  try {
-    auto spec = co_await system->PrepareDebugAsync(root_uri, run_config_id, device_id);
-    if (!spec) {
+
+  const std::string workspace_dir = ResolveWorkspaceDir(impl_->workspace, root_uri);
+  std::optional<sdk::LaunchPlan> target_plan;
+  if (const auto* target = std::get_if<ProjectTargetLaunch>(&config->launch)) {
+    if (!system || root_uri.empty()) {
       co_return IoResult<sdk::DapLaunchSpec>::Failure(
-          {IoErrorCode::Unsupported, "Selected run configuration does not support debugging on this target"});
+          {IoErrorCode::NotFound, "Owning project system is unavailable for debugging"});
     }
-    co_return IoResult<sdk::DapLaunchSpec>::Success(std::move(*spec));
-  } catch (const std::exception& ex) {
-    co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, ex.what()});
-  } catch (...) {
-    co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, "Failed to prepare debug launch specification"});
+    try {
+      target_plan = co_await system->ResolveLaunchAsync(root_uri, target->target_id, device_id);
+    } catch (const std::exception& ex) {
+      co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, ex.what()});
+    } catch (...) {
+      co_return IoResult<sdk::DapLaunchSpec>::Failure({IoErrorCode::Io, "Failed to resolve debug launch plan"});
+    }
   }
+
+  co_return detail::BuildDapLaunchSpec(*config, target_plan, workspace_dir);
 }
 
 void ProjectManager::StopActive() {
@@ -1687,6 +2144,9 @@ void ProjectManager::ResetForWorkspaceChange() {
     doomed_subs = std::move(impl_->event_subscriptions);
     impl_->event_subscriptions.clear();
     impl_->detected.clear();
+    impl_->saved_run_configs.clear();
+    impl_->loaded_configs_key.clear();
+    ++impl_->config_load_epoch;
     impl_->stale_keys.clear();
     impl_->devices.clear();
     impl_->devices_project_key.clear();

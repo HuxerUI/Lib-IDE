@@ -914,11 +914,15 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
       runtime
   );
 
+  auto run_config_editor_presenter = [runtime, dialog](std::string initial_config_id) {
+    ShowRunConfigurationsDialog(dialog, runtime, std::move(initial_config_id));
+  };
+
   Lifecycle(
       [runtime, dirty_close_presenter, save_untitled_presenter, workspace_edit_preview_presenter,
-       workspace_edit_undo_conflict_presenter] {
+       workspace_edit_undo_conflict_presenter, run_config_editor_presenter] {
         detail::RuntimeInternal::SetInteractivePresenters(*runtime, dirty_close_presenter, save_untitled_presenter,
-            workspace_edit_preview_presenter, workspace_edit_undo_conflict_presenter);
+            workspace_edit_preview_presenter, workspace_edit_undo_conflict_presenter, run_config_editor_presenter);
         return [runtime] { detail::RuntimeInternal::ClearInteractivePresenters(*runtime); };
       },
       runtime

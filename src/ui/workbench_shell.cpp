@@ -3951,7 +3951,7 @@ View ThemeSwitcherButton(std::shared_ptr<IdeRuntime> runtime, float icon_size = 
 View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_trailing_divider = false) {
   const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
   const DebugServiceSnapshot dbg_snap = runtime->Debug()->ObservableSnapshot();
-  if (snap.projects.empty()) {
+  if (snap.projects.empty() && snap.run_configs.empty()) {
     return View{};
   }
   const auto hovered = UseState(false);
@@ -3968,6 +3968,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
   const bool dbg_active = (dbg_snap.status != DebugSessionStatus::Idle);
   const bool is_stale = !snap.stale_project_keys.empty();
   const bool can_spawn = runtime->Capabilities().local_process;
+  const bool has_projects = !snap.projects.empty();
 
   const ProjectSnapshot* active_proj = nullptr;
   for (std::size_t i = 0; i < snap.projects.size() && i < snap.project_keys.size(); ++i) {
@@ -3980,31 +3981,42 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
     active_proj = &snap.projects.front();
   }
 
-  std::string active_label = active_proj ? active_proj->name : std::string("Project");
-  bool active_supports_debug = false;
-  if (active_proj) {
-    for (const auto& rc : active_proj->run_configs) {
-      if (rc.id == snap.active_run_config_id) {
-        active_label = rc.name;
-        active_supports_debug = rc.supports_debug;
-        break;
-      }
+  const RunConfiguration* active_rc = nullptr;
+  for (const auto& rc : snap.run_configs) {
+    if (rc.id == snap.active_run_config_id) {
+      active_rc = &rc;
+      break;
     }
   }
+  if (!active_rc && !snap.run_configs.empty()) {
+    active_rc = &snap.run_configs.front();
+  }
+
+  std::string active_label =
+      active_rc ? active_rc->name : (active_proj ? active_proj->name : std::string("Project"));
+  const bool active_supports_run = active_rc ? active_rc->SupportsRun() : has_projects;
+  const bool active_supports_debug = active_rc ? active_rc->supports_debug : false;
+  const bool active_has_build = has_projects;
 
   std::string device_icon_id = "layers";
   std::string active_device_name;
-  for (const auto& dev : snap.devices) {
-    if (dev.id == snap.active_device_id) {
-      active_device_name = dev.name;
-      if (dev.platform == "android" || dev.platform == "ios") {
-        device_icon_id = "smartphone";
-      } else if (dev.platform == "web") {
-        device_icon_id = "globe";
-      } else {
-        device_icon_id = "laptop";
+  if (active_rc && active_rc->IsAttach()) {
+    device_icon_id = "bug";
+  } else if (active_rc && active_rc->IsExecutable()) {
+    device_icon_id = "terminal";
+  } else {
+    for (const auto& dev : snap.devices) {
+      if (dev.id == snap.active_device_id) {
+        active_device_name = dev.name;
+        if (dev.platform == "android" || dev.platform == "ios") {
+          device_icon_id = "smartphone";
+        } else if (dev.platform == "web") {
+          device_icon_id = "globe";
+        } else {
+          device_icon_id = "laptop";
+        }
+        break;
       }
-      break;
     }
   }
 
@@ -4101,6 +4113,8 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
       ui::UseIdeString(s::msg_local_build_unavailable, "Local build is unavailable on this platform");
   const std::string run_unavail_tip =
       ui::UseIdeString(s::msg_local_run_unavailable, "Local run is unavailable on this platform");
+  const std::string run_unsupported_tip =
+      ui::UseIdeString(s::titlebar_run_not_supported, "Run is not applicable to Attach configurations (use Debug)");
 
   const std::uint64_t run_cmd_rev = runtime->Commands()->ObservableRevision();
   (void)run_cmd_rev;
@@ -4111,7 +4125,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
 
   return Row {
     std::move(selector_pill),
-    build_icon
+    active_has_build && build_icon
         ? View(IconButton(*build_icon, build_label)
                    .With(Enabled(can_spawn && !is_busy),
                          Tooltip(can_spawn ? WithShortcutSuffix(build_tip, build_sc) : build_unavail_tip))
@@ -4128,9 +4142,13 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                : View{})
         : (play_icon
                ? View(IconButton(*play_icon, run_label)
-                          .With(Enabled(can_spawn && !dbg_active),
-                                Foreground((can_spawn && !dbg_active) ? pal.git_added : pal.muted_text),
-                                Tooltip(can_spawn ? WithShortcutSuffix(run_tip, run_sc) : run_unavail_tip))
+                          .With(Enabled(can_spawn && !dbg_active && active_supports_run),
+                                Foreground((can_spawn && !dbg_active && active_supports_run) ? pal.git_added
+                                                                                              : pal.muted_text),
+                                Tooltip(!can_spawn
+                                            ? run_unavail_tip
+                                            : (active_supports_run ? WithShortcutSuffix(run_tip, run_sc)
+                                                                   : run_unsupported_tip)))
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
                           .Key("titlebar-project-run"))
                : View{}),
@@ -4155,7 +4173,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                    })
                    .Key("titlebar-project-debug"))
         : View{},
-    sync_icon
+    has_projects && sync_icon
         ? View(IconButton(*sync_icon, sync_tip)
                    .With(Enabled(!is_busy),
                          Foreground(is_stale ? theme.colors.primary : theme.colors.on_surface_variant),

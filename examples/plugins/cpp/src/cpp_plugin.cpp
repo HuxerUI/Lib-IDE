@@ -470,49 +470,65 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string>) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
-      co_return 1;
+      co_return std::nullopt;
     }
-    if (run_config_id == "cmake:run:ctest") {
-      const std::int32_t build_rc = co_await RunTaskAsync(directory_uri, "cmake:build_all", device_id, output);
-      if (build_rc != 0) {
-        co_return build_rc;
-      }
-      co_return co_await RunTaskAsync(directory_uri, "cmake:ctest", device_id, std::move(output));
+    if (target_id == "cmake:run:ctest") {
+      co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
     }
-
     const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
-    std::string target_name;
     std::filesystem::path artifact_path;
     {
       std::lock_guard lock(mutex_);
-      if (const auto it = target_artifacts_.find(norm_uri + "|" + run_config_id); it != target_artifacts_.end()) {
-        target_name = it->second.target_name;
+      if (const auto it = target_artifacts_.find(norm_uri + "|" + target_id); it != target_artifacts_.end()) {
         artifact_path = it->second.artifact_path;
       }
     }
-    if (!target_name.empty()) {
-      const std::int32_t build_rc =
-          co_await RunTaskAsync(directory_uri, "cmake:build:" + target_name, device_id, output);
-      if (build_rc != 0) {
-        co_return build_rc;
-      }
+    if (artifact_path.empty()) {
+      co_return std::nullopt;
     }
-    std::error_code ec;
-    if (artifact_path.empty() || !std::filesystem::is_regular_file(artifact_path, ec)) {
-      if (output) {
-        co_await output->OnOutputAsync(
-            "error: Executable artifact not found. Run Sync Projects to refresh CMake File API targets.\n", true);
+    co_return sdk::LaunchPlan{
+        .mode = sdk::LaunchMode::LocalExecutable,
+        .program = artifact_path.string(),
+        .cwd = *local_opt,
+        .debug_adapter_id = "lldb-dap",
+    };
+  }
+
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    if (target_id == "cmake:run:ctest") {
+      if (options.args.empty() && options.cwd.empty() && options.env.empty()) {
+        co_return co_await RunTaskAsync(std::move(directory_uri), "cmake:ctest", std::move(device_id),
+            std::move(output));
       }
-      co_return 1;
+      const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+      if (!local_opt) {
+        co_return 1;
+      }
+      const std::filesystem::path root(*local_opt);
+      const std::filesystem::path build_dir = ResolveBuildDir(root, ActiveVariantFor(huxerui::ide::NormalizeUri(directory_uri)));
+      huxerui::process::ProcessOptions spec;
+      spec.executable = ResolveCtestExecutable();
+      spec.working_directory = options.cwd.empty() ? *local_opt : options.cwd;
+      spec.arguments = {"--test-dir", build_dir.string(), "--output-on-failure"};
+      for (const auto& a : options.args) {
+        spec.arguments.push_back(a);
+      }
+      for (const auto& [k, v] : options.env) {
+        spec.environment[k] = v;
+      }
+      co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
     }
-    huxerui::process::ProcessOptions run_spec;
-    run_spec.executable = artifact_path.string();
-    run_spec.working_directory = *local_opt;
-    co_return co_await EmitCommandAndRunAsync(std::move(run_spec), std::move(output));
+    if (output) {
+      co_await output->OnOutputAsync(
+          "error: Executable artifact not found. Run Sync Projects to refresh CMake File API targets.\n", true);
+    }
+    co_return 1;
   }
 
   huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
@@ -527,35 +543,6 @@ public:
             .platform = host_plat,
             .online = true,
         },
-    };
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
-      std::string run_config_id, std::optional<std::string>) override {
-    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
-    if (!local_opt) {
-      co_return std::nullopt;
-    }
-    const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
-    std::filesystem::path artifact_path;
-    {
-      std::lock_guard lock(mutex_);
-      if (const auto it = target_artifacts_.find(norm_uri + "|" + run_config_id); it != target_artifacts_.end()) {
-        artifact_path = it->second.artifact_path;
-      }
-    }
-    if (artifact_path.empty()) {
-      co_return std::nullopt;
-    }
-    co_return sdk::DapLaunchSpec{
-        .adapter_id = "lldb-dap",
-        .adapter_executable = {},
-        .adapter_arguments = {},
-        .remote_endpoint = std::nullopt,
-        .launch_arguments_json = nlohmann::json{
-            {"program", artifact_path.string()},
-            {"cwd", *local_opt},
-        }.dump(),
     };
   }
 
@@ -762,7 +749,7 @@ private:
           .name = "Run Tests (CTest)",
           .category = "test",
       });
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = "cmake:run:ctest",
           .name = "All Tests (CTest)",
           .build_task_id = "cmake:build_all",
@@ -797,7 +784,7 @@ private:
               .module_id = t.id,
               .category = "build",
           });
-          snap.run_configs.push_back(sdk::RunConfig{
+          snap.run_targets.push_back(sdk::RunTarget{
               .id = run_id,
               .name = t.name,
               .module_id = t.id,
@@ -932,29 +919,26 @@ public:
       });
     }
     if (has_run) {
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = "make:run",
           .name = "make run",
           .module_id = name,
-          .build_task_id = "make:" + targets.front(),
           .kind = "app",
           .supports_debug = false,
       });
     } else if (has_test) {
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = "make:test",
           .name = "make test",
           .module_id = name,
-          .build_task_id = "make:" + targets.front(),
           .kind = "test",
           .supports_debug = false,
       });
     } else {
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = snap.tasks.front().id,
           .name = snap.tasks.front().name,
           .module_id = name,
-          .build_task_id = snap.tasks.front().id,
           .kind = "app",
           .supports_debug = false,
       });
@@ -986,10 +970,38 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
-    co_return co_await RunTaskAsync(std::move(directory_uri), std::move(run_config_id), std::move(device_id),
-        std::move(output));
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
+  }
+
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    if (options.args.empty() && options.cwd.empty() && options.env.empty()) {
+      co_return co_await RunTaskAsync(std::move(directory_uri), std::move(target_id), std::move(device_id),
+          std::move(output));
+    }
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return 1;
+    }
+    huxerui::process::ProcessOptions spec;
+    spec.executable = custom_make_path_.empty() ? std::string("make") : custom_make_path_;
+    spec.working_directory = options.cwd.empty() ? *local_opt : options.cwd;
+    if (target_id.starts_with("make:")) {
+      const std::string tgt = target_id.substr(5);
+      if (!tgt.empty()) {
+        spec.arguments.push_back(tgt);
+      }
+    }
+    for (const auto& a : options.args) {
+      spec.arguments.push_back(a);
+    }
+    for (const auto& [k, v] : options.env) {
+      spec.environment[k] = v;
+    }
+    co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
   huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
@@ -1005,11 +1017,6 @@ public:
             .online = true,
         },
     };
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    co_return std::nullopt;
   }
 
 private:

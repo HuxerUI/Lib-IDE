@@ -442,11 +442,15 @@ struct RuntimeInternal final {
       std::function<void(std::size_t modified_files)> on_applied)>;
   using WorkspaceEditUndoConflictPresenter =
       std::function<void(std::string conflict_summary, std::function<void()> on_force_undo)>;
+  using RunConfigEditorPresenter = std::function<void(std::string initial_config_id)>;
 
   static void SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
       SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
-      WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict);
+      WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict,
+      RunConfigEditorPresenter run_config_editor = {});
   static void ClearInteractivePresenters(IdeRuntime& runtime);
+
+  static void RequestOpenRunConfigEditor(IdeRuntime& runtime, std::string initial_config_id = {});
 
   static void RequestCloseGuard(IdeRuntime& runtime, std::vector<std::string> closing_uris,
       std::function<void()> on_proceed);

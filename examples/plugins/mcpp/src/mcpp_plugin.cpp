@@ -905,70 +905,24 @@ public:
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string>) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
     if (!local_opt) {
-      co_return 1;
-    }
-    if (run_config_id == "mcpp:run:tests") {
-      co_return co_await RunTaskAsync(directory_uri, "mcpp:test", device_id, std::move(output));
-    }
-    if (run_config_id.starts_with("mcpp:run:test:")) {
-      const std::string rest = run_config_id.substr(std::string_view("mcpp:run:test:").size());
-      co_return co_await RunTaskAsync(directory_uri, "mcpp:test:" + rest, device_id, std::move(output));
-    }
-
-    const std::filesystem::path root(*local_opt);
-    const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
-    const std::string variant = ActiveVariantFor(norm_uri);
-
-    auto spec = MakeBaseProcessOptions(root);
-    spec.arguments = {"run"};
-    AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
-    if (run_config_id.starts_with("mcpp:run:bin:")) {
-      const auto [member, bin_name] = SplitQualifiedId(run_config_id.substr(std::string_view("mcpp:run:bin:").size()));
-      if (!member.empty()) {
-        spec.arguments.push_back("-p");
-        spec.arguments.push_back(member);
-      }
-      if (!bin_name.empty()) {
-        spec.arguments.push_back(bin_name);
-      }
-    }
-    co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
-  }
-
-  huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
-    const std::string host_plat = HostDesktopPlatform();
-    if (host_plat.empty()) {
-      co_return std::vector<sdk::TargetDevice>{};
-    }
-    co_return std::vector<sdk::TargetDevice>{
-        sdk::TargetDevice{
-            .id = "host:" + host_plat,
-            .name = HostDesktopDisplayName(),
-            .platform = host_plat,
-            .online = true,
-        },
-    };
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri,
-      std::string run_config_id, std::optional<std::string>) override {
-    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
-    if (!local_opt || run_config_id == "mcpp:run:tests") {
       co_return std::nullopt;
     }
+    if (target_id == "mcpp:run:tests") {
+      co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
+    }
 
     const std::filesystem::path root(*local_opt);
     const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
     const std::string variant = ActiveVariantFor(norm_uri);
 
     auto spec = MakeBaseProcessOptions(root);
-    if (run_config_id.starts_with("mcpp:run:test:")) {
+    if (target_id.starts_with("mcpp:run:test:")) {
       const auto [member, test_name] =
-          SplitQualifiedId(run_config_id.substr(std::string_view("mcpp:run:test:").size()));
+          SplitQualifiedId(target_id.substr(std::string_view("mcpp:run:test:").size()));
       spec.arguments = {"test"};
       AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
       if (!member.empty()) {
@@ -980,9 +934,9 @@ public:
     } else {
       spec.arguments = {"run"};
       AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
-      if (run_config_id.starts_with("mcpp:run:bin:")) {
+      if (target_id.starts_with("mcpp:run:bin:")) {
         const auto [member, bin_name] =
-            SplitQualifiedId(run_config_id.substr(std::string_view("mcpp:run:bin:").size()));
+            SplitQualifiedId(target_id.substr(std::string_view("mcpp:run:bin:").size()));
         if (!member.empty()) {
           spec.arguments.push_back("-p");
           spec.arguments.push_back(member);
@@ -1000,7 +954,6 @@ public:
       co_return std::nullopt;
     }
 
-    // Parse the `mcpp.launch` JSON envelope from stdout (either single JSON document or final NDJSON line).
     nlohmann::json envelope = nlohmann::json::parse(res->stdout_text, nullptr, false);
     if (!envelope.is_object() || envelope.value("kind", std::string{}) != "mcpp.launch") {
       std::istringstream iss(res->stdout_text);
@@ -1021,65 +974,96 @@ public:
     }
 
     const auto& data = envelope["data"];
-    std::string program;
-    nlohmann::json args = nlohmann::json::array();
+    sdk::LaunchPlan plan{
+        .mode = sdk::LaunchMode::LocalExecutable,
+        .cwd = root.string(),
+        .debug_adapter_id = "lldb-dap",
+    };
     if (const auto argv_it = data.find("argv"); argv_it != data.end() && argv_it->is_array() && !argv_it->empty()) {
       if (argv_it->front().is_string()) {
-        program = argv_it->front().get<std::string>();
+        plan.program = argv_it->front().get<std::string>();
       }
       for (std::size_t i = 1; i < argv_it->size(); ++i) {
         if ((*argv_it)[i].is_string()) {
-          args.push_back((*argv_it)[i].get<std::string>());
+          plan.args.push_back((*argv_it)[i].get<std::string>());
         }
       }
     }
-    if (program.empty()) {
+    if (plan.program.empty()) {
       if (const auto prog_it = data.find("program"); prog_it != data.end() && prog_it->is_string()) {
-        program = prog_it->get<std::string>();
+        plan.program = prog_it->get<std::string>();
       }
     }
-    if (program.empty()) {
+    if (plan.program.empty()) {
       co_return std::nullopt;
     }
-
-    std::string cwd = root.string();
     if (const auto cwd_it = data.find("cwd");
         cwd_it != data.end() && cwd_it->is_string() && !cwd_it->get_ref<const std::string&>().empty()) {
-      cwd = cwd_it->get<std::string>();
-    }
-
-    nlohmann::json launch_args = {
-        {"program", program},
-        {"cwd", cwd},
-    };
-    if (!args.empty()) {
-      launch_args["args"] = std::move(args);
+      plan.cwd = cwd_it->get<std::string>();
     }
     if (const auto env_it = data.find("env"); env_it != data.end() && !env_it->is_null()) {
-      if (env_it->is_object() && !env_it->empty()) {
-        launch_args["env"] = *env_it;
-      } else if (env_it->is_array() && !env_it->empty()) {
-        nlohmann::json env_obj = nlohmann::json::object();
+      if (env_it->is_object()) {
+        for (const auto& [k, v] : env_it->items()) {
+          if (v.is_string()) {
+            plan.env[k] = v.get<std::string>();
+          }
+        }
+      } else if (env_it->is_array()) {
         for (const auto& entry : *env_it) {
           if (entry.is_string()) {
             const std::string& kv = entry.get_ref<const std::string&>();
             if (const std::size_t eq = kv.find('='); eq != std::string::npos) {
-              env_obj[kv.substr(0, eq)] = kv.substr(eq + 1);
+              plan.env[kv.substr(0, eq)] = kv.substr(eq + 1);
             }
           }
         }
-        if (!env_obj.empty()) {
-          launch_args["env"] = std::move(env_obj);
-        }
       }
     }
+    co_return plan;
+  }
 
-    co_return sdk::DapLaunchSpec{
-        .adapter_id = "lldb-dap",
-        .adapter_executable = {},
-        .adapter_arguments = {},
-        .remote_endpoint = std::nullopt,
-        .launch_arguments_json = launch_args.dump(),
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    if (target_id == "mcpp:run:tests") {
+      if (options.args.empty() && options.cwd.empty() && options.env.empty()) {
+        co_return co_await RunTaskAsync(std::move(directory_uri), "mcpp:test", std::move(device_id), std::move(output));
+      }
+      const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+      if (!local_opt) {
+        co_return 1;
+      }
+      const std::filesystem::path root(*local_opt);
+      const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
+      auto spec = MakeBaseProcessOptions(root);
+      if (!options.cwd.empty()) {
+        spec.working_directory = options.cwd;
+      }
+      for (const auto& [k, v] : options.env) {
+        spec.environment[k] = v;
+      }
+      spec.arguments = {"test"};
+      AppendProfileAndCommonFlags(spec.arguments, ActiveVariantFor(norm_uri), IsWorkspaceRoot(norm_uri, root), true);
+      for (const auto& a : options.args) {
+        spec.arguments.push_back(a);
+      }
+      co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
+    }
+    co_return 1;
+  }
+
+  huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
+    const std::string host_plat = HostDesktopPlatform();
+    if (host_plat.empty()) {
+      co_return std::vector<sdk::TargetDevice>{};
+    }
+    co_return std::vector<sdk::TargetDevice>{
+        sdk::TargetDevice{
+            .id = "host:" + host_plat,
+            .name = HostDesktopDisplayName(),
+            .platform = host_plat,
+            .online = true,
+        },
     };
   }
 
@@ -1272,7 +1256,7 @@ private:
                                 : ("mcpp:run:bin:" + pkg.member_flag + "|" + bin);
         const std::string label =
             (!pkg.member_flag.empty() && bin != pkg.member_flag) ? (pkg.member_flag + " · " + bin) : bin;
-        snap.run_configs.push_back(sdk::RunConfig{
+        snap.run_targets.push_back(sdk::RunTarget{
             .id = run_id,
             .name = label,
             .module_id = pkg_name,
@@ -1289,10 +1273,9 @@ private:
           .name = "Run All Tests (" + std::to_string(tests.size()) + ")",
           .category = "test",
       });
-      snap.run_configs.push_back(sdk::RunConfig{
+      snap.run_targets.push_back(sdk::RunTarget{
           .id = "mcpp:run:tests",
           .name = "All Tests (mcpp test)",
-          .build_task_id = "mcpp:build",
           .kind = "test",
           .supports_debug = false,
       });
@@ -1311,7 +1294,7 @@ private:
             .category = "test",
         });
         if (i < kMaxIndividualTestConfigs) {
-          snap.run_configs.push_back(sdk::RunConfig{
+          snap.run_targets.push_back(sdk::RunTarget{
               .id = "mcpp:run:test:" + qual,
               .name = "Test: " + label,
               .module_id = t.member,

@@ -420,25 +420,26 @@ public:
     co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
   }
 
-  Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+  Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id) override {
+    co_return co_await box_->Acquire().ResolveLaunchAsync(
+        std::move(directory_uri), std::move(target_id), std::move(device_id));
+  }
+
+  Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
     std::shared_ptr<IdeProcessCancelToken> cancel;
     if (auto pm = projects_.lock()) {
       cancel = pm->ActiveCancelToken();
     }
-    auto task = box_->Acquire().RunConfigurationAsync(
-        std::move(directory_uri), std::move(run_config_id), std::move(device_id), std::move(output));
+    auto task = box_->Acquire().RunTargetAsync(std::move(directory_uri), std::move(target_id),
+        std::move(device_id), std::move(options), std::move(output));
     co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
   }
 
   Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string directory_uri) override {
     co_return co_await box_->Acquire().ListDevicesAsync(std::move(directory_uri));
-  }
-
-  Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id) override {
-    co_return co_await box_->Acquire().PrepareDebugAsync(
-        std::move(directory_uri), std::move(run_config_id), std::move(device_id));
   }
 
 private:

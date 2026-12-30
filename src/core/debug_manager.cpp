@@ -1057,48 +1057,23 @@ bool DebugManager::CanDebugActiveProject() const {
   if (!IsSubprocessSupported() || !impl_->projects) {
     return false;
   }
-  const ProjectServiceSnapshot ps = impl_->projects->Snapshot();
-  if (ps.projects.empty()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < ps.projects.size() && i < ps.project_keys.size(); ++i) {
-    if (ps.project_keys[i] != ps.active_project_key) {
-      continue;
-    }
-    for (const auto& rc : ps.projects[i].run_configs) {
-      if (rc.id == ps.active_run_config_id) {
-        return rc.supports_debug;
-      }
-    }
-  }
-  return false;
+  const auto active = impl_->projects->ActiveRunConfiguration();
+  return active.has_value() && active->supports_debug;
 }
 
 Task<IoResult<void>> DebugManager::StartActiveProjectAsync() {
   if (!impl_->projects) {
     co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "Project service unavailable"});
   }
-  const ProjectServiceSnapshot ps = impl_->projects->Snapshot();
-  std::string run_name;
-  std::string build_task_id;
-  bool supports_debug = false;
-  for (std::size_t i = 0; i < ps.projects.size() && i < ps.project_keys.size(); ++i) {
-    if (ps.project_keys[i] != ps.active_project_key) {
-      continue;
-    }
-    for (const auto& rc : ps.projects[i].run_configs) {
-      if (rc.id == ps.active_run_config_id) {
-        run_name = rc.name;
-        build_task_id = rc.build_task_id;
-        supports_debug = rc.supports_debug;
-        break;
-      }
-    }
-  }
-  if (!supports_debug) {
+  const auto active = impl_->projects->ActiveRunConfiguration();
+  if (!active || !active->supports_debug) {
     co_return IoResult<void>::Failure(
         {IoErrorCode::Unsupported, "Active run configuration does not support debugging"});
   }
+  const ProjectServiceSnapshot ps = impl_->projects->Snapshot();
+  std::string run_name = active->name;
+  const std::string build_task_id(active->EffectiveBuildTaskId());
+  const std::string build_project_key(active->ProjectKey());
 
   bool do_build = true;
   {
@@ -1106,7 +1081,7 @@ Task<IoResult<void>> DebugManager::StartActiveProjectAsync() {
     do_build = impl_->build_before_launch;
   }
 
-  if (do_build && !build_task_id.empty()) {
+  if (do_build && !active->SkipsBuild() && !build_task_id.empty() && !build_project_key.empty()) {
     {
       std::lock_guard lock(impl_->mutex);
       impl_->status = DebugSessionStatus::Building;
@@ -1117,7 +1092,7 @@ Task<IoResult<void>> DebugManager::StartActiveProjectAsync() {
     impl_->PublishSnapshot();
 
     auto build_res = co_await impl_->projects->RunTaskAsync(
-        ps.active_project_key,
+        build_project_key,
         build_task_id,
         ps.active_device_id.empty() ? std::nullopt : std::optional<std::string>(ps.active_device_id)
     );
@@ -1137,8 +1112,7 @@ Task<IoResult<void>> DebugManager::StartActiveProjectAsync() {
   }
 
   auto prepared = co_await impl_->projects->PrepareDebugAsync(
-      ps.active_project_key,
-      ps.active_run_config_id,
+      active->id,
       ps.active_device_id.empty() ? std::nullopt : std::optional<std::string>(ps.active_device_id)
   );
   if (!prepared.Succeeded()) {
@@ -1179,14 +1153,18 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
     needs_provider_resolve = true;
   }
 
-  if (needs_provider_resolve && !spec.adapter_id.empty()) {
+  if (needs_provider_resolve) {
     std::vector<RegisteredDebugProvider> matching;
     {
       std::lock_guard lock(impl_->mutex);
       for (const auto& [_, entry] : impl_->providers) {
-        const auto& ids = entry.descriptor.adapter_ids;
-        if (ids.empty() || std::find(ids.begin(), ids.end(), spec.adapter_id) != ids.end()) {
+        if (spec.adapter_id.empty()) {
           matching.push_back(entry);
+        } else {
+          const auto& ids = entry.descriptor.adapter_ids;
+          if (ids.empty() || std::find(ids.begin(), ids.end(), spec.adapter_id) != ids.end()) {
+            matching.push_back(entry);
+          }
         }
       }
     }
@@ -1202,8 +1180,15 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
       if (!cand.provider) {
         continue;
       }
-      auto resolved = co_await cand.provider->ResolveLaunchSpecAsync(spec.adapter_id, ws_root, std::nullopt);
+      const std::string req_adapter_id =
+          !spec.adapter_id.empty()
+              ? spec.adapter_id
+              : (cand.descriptor.adapter_ids.empty() ? std::string{} : cand.descriptor.adapter_ids.front());
+      auto resolved = co_await cand.provider->ResolveLaunchSpecAsync(req_adapter_id, ws_root, std::nullopt);
       if (resolved && !resolved->adapter_executable.empty()) {
+        if (spec.adapter_id.empty()) {
+          spec.adapter_id = !resolved->adapter_id.empty() ? resolved->adapter_id : req_adapter_id;
+        }
         spec.adapter_executable = resolved->adapter_executable;
         if (spec.adapter_arguments.empty()) {
           spec.adapter_arguments = resolved->adapter_arguments;

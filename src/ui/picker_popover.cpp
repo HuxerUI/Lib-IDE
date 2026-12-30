@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -936,9 +937,64 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     );
   }
 
-  // Main View: Targets / Tasks
+  // Main View: Targets / Tasks (built directly from unified `snap.run_configs`)
+  const std::string lbl_badge_custom = UseIdeString(s::run_cfg_badge_custom, "Custom");
+  const std::string lbl_badge_modified = UseIdeString(s::run_cfg_badge_modified, "Modified");
+  const std::string lbl_badge_attach = UseIdeString(s::run_cfg_badge_attach, "Attach");
+  const std::string lbl_edit_configs = UseIdeString(s::cmd_edit_run_configs, "Edit Configurations...");
+
+  auto icon_for_cfg = [](const RunConfiguration& cfg) -> const char* {
+    if (cfg.IsAttach()) return "bug";
+    if (cfg.IsExecutable()) return "terminal";
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&cfg.launch)) {
+      const std::string kind_lower = ToLowerAscii(t->target_kind);
+      if (kind_lower == "test") return "circle_check";
+      if (kind_lower == "service") return "globe";
+    }
+    return "play";
+  };
+
+  auto badge_for_cfg = [&](const RunConfiguration& cfg) -> std::string {
+    if (cfg.IsAttach()) return lbl_badge_attach;
+    if (cfg.origin == RunConfigOrigin::UserCreated) return lbl_badge_custom;
+    if (cfg.origin == RunConfigOrigin::Modified) return lbl_badge_modified;
+    if (const auto* t = std::get_if<ProjectTargetLaunch>(&cfg.launch)) {
+      const std::string kind_lower = ToLowerAscii(t->target_kind);
+      if (!kind_lower.empty() && kind_lower != "app") {
+        return kind_lower;
+      }
+    }
+    return {};
+  };
+
   std::vector<PickerItem> target_items;
-  const bool multi_project = snap.projects.size() > 1;
+  std::vector<const RunConfiguration*> user_configs;
+  for (const auto& rc : snap.run_configs) {
+    if (rc.origin == RunConfigOrigin::UserCreated) {
+      user_configs.push_back(&rc);
+    }
+  }
+  if (!user_configs.empty()) {
+    if (!snap.projects.empty()) {
+      target_items.push_back(PickerItem{
+          .label = lbl_badge_custom,
+          .is_section_header = true,
+      });
+    }
+    for (const RunConfiguration* rc : user_configs) {
+      const std::string rc_id = rc->id;
+      target_items.push_back(PickerItem{
+          .key = "rc-item-" + rc_id,
+          .label = rc->name,
+          .secondary = badge_for_cfg(*rc),
+          .icon_id = icon_for_cfg(*rc),
+          .selected = (rc_id == snap.active_run_config_id),
+          .on_select = [runtime, rc_id] { runtime->Projects()->SetActiveRunConfig(rc_id); },
+      });
+    }
+  }
+
+  const bool multi_project = snap.projects.size() > 1 || (!user_configs.empty() && !snap.projects.empty());
   for (std::size_t p_idx = 0; p_idx < snap.projects.size() && p_idx < snap.project_keys.size(); ++p_idx) {
     const auto& proj = snap.projects[p_idx];
     const std::string& p_key = snap.project_keys[p_idx];
@@ -949,7 +1005,23 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
           .is_section_header = true,
       });
     }
-    if (proj.run_configs.empty()) {
+    bool has_proj_configs = false;
+    for (const auto& rc : snap.run_configs) {
+      if (rc.origin == RunConfigOrigin::UserCreated || rc.ProjectKey() != p_key) {
+        continue;
+      }
+      has_proj_configs = true;
+      const std::string rc_id = rc.id;
+      target_items.push_back(PickerItem{
+          .key = "rc-item-" + rc_id,
+          .label = rc.name,
+          .secondary = badge_for_cfg(rc),
+          .icon_id = icon_for_cfg(rc),
+          .selected = (rc_id == snap.active_run_config_id),
+          .on_select = [runtime, rc_id] { runtime->Projects()->SetActiveRunConfig(rc_id); },
+      });
+    }
+    if (!has_proj_configs) {
       target_items.push_back(PickerItem{
           .key = "rc-proj-" + p_key,
           .label = proj.name,
@@ -958,23 +1030,6 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
           .selected = (p_key == snap.active_project_key),
           .on_select = [runtime, p_key] { runtime->Projects()->SetActiveProject(p_key); },
       });
-    } else {
-      for (const auto& rc : proj.run_configs) {
-        const std::string rc_id = rc.id;
-        const std::string kind_lower = ToLowerAscii(rc.kind);
-        const bool is_test = (kind_lower == "test");
-        const bool is_service = (kind_lower == "service");
-        const char* rc_icon = is_test ? "circle_check" : (is_service ? "globe" : "play");
-        const std::string rc_badge = (kind_lower.empty() || kind_lower == "app") ? std::string{} : kind_lower;
-        target_items.push_back(PickerItem{
-            .key = "rc-item-" + rc_id,
-            .label = rc.name,
-            .secondary = rc_badge,
-            .icon_id = rc_icon,
-            .selected = (p_key == snap.active_project_key && rc.id == snap.active_run_config_id),
-            .on_select = [runtime, p_key, rc_id] { runtime->Projects()->SetActiveRunConfig(p_key, rc_id); },
-        });
-      }
     }
   }
 
@@ -1159,36 +1214,53 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
     );
   }
 
-  const bool is_stale = !snap.stale_project_keys.empty();
-  const std::string proj_meta =
-      sel_proj ? (sel_proj->name + " · " + sel_proj->system_id) : UseIdeString(s::common_workspace, "Workspace");
   footer_rows.push_back(Divider());
   footer_rows.push_back(
-      Row {
-        Text(proj_meta)
-            .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text})
-            .LineLimit(1)
-            .Overflow(TextOverflow::Ellipsis)
-            .With(Grow()),
-        CompactActionPill(
-            UseIdeString(s::common_sync, "Sync"),
-            "refresh",
-            is_stale,
-            UseIdeString(s::cmd_sync_projects, "Sync Projects"),
-            [runtime, ctx] {
-              (void)ctx.Dismiss();
-              (void)runtime->Commands()->Execute("ide.project.sync");
-            },
-            "run-config-sync-btn"
-        ),
-      }.With(
-          Frame{.height = 32.0F},
-          Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
-          Spacing(8.0F),
-          CrossAlign(CrossAxisAlignment::Center),
-          Background{pal.chrome_bg}
+      PickerFooterActionRow(
+          PickerFooterAction{
+              .icon_id = "sliders",
+              .label = lbl_edit_configs,
+              .on_click =
+                  [runtime, active_id = snap.active_run_config_id] {
+                    detail::RuntimeInternal::RequestOpenRunConfigEditor(*runtime, active_id);
+                  },
+          },
+          ctx,
+          "run-config-edit-btn"
       )
   );
+
+  if (sel_proj) {
+    const bool is_stale = !snap.stale_project_keys.empty();
+    const std::string proj_meta = sel_proj->name + " · " + sel_proj->system_id;
+    footer_rows.push_back(Divider());
+    footer_rows.push_back(
+        Row {
+          Text(proj_meta)
+              .Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text})
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .With(Grow()),
+          CompactActionPill(
+              UseIdeString(s::common_sync, "Sync"),
+              "refresh",
+              is_stale,
+              UseIdeString(s::cmd_sync_projects, "Sync Projects"),
+              [runtime, ctx] {
+                (void)ctx.Dismiss();
+                (void)runtime->Commands()->Execute("ide.project.sync");
+              },
+              "run-config-sync-btn"
+          ),
+        }.With(
+            Frame{.height = 32.0F},
+            Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+            Spacing(8.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background{pal.chrome_bg}
+        )
+    );
+  }
 
   View footer_view = Column(std::move(footer_rows)).With(CrossAlign(CrossAxisAlignment::Stretch));
 

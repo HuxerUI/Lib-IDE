@@ -282,7 +282,7 @@ public:
               .module_id = mod.gradle_path,
               .category = "package",
           });
-          snap.run_configs.push_back(sdk::RunConfig{
+          snap.run_targets.push_back(sdk::RunTarget{
               .id = "android:run:" + mod.gradle_path,
               .name = mod.name + " (" + cap_variant + ")",
               .module_id = mod.gradle_path,
@@ -445,8 +445,14 @@ public:
     co_return co_await RunStreamingWithDiagnosticsAsync(std::move(spec), *gradle_root, std::move(output));
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string directory_uri, std::string run_config_id,
-      std::optional<std::string> device_id, std::shared_ptr<sdk::OutputSink> output) override {
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
+  }
+
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
+      std::optional<std::string> device_id, sdk::RunTargetOptions options,
+      std::shared_ptr<sdk::OutputSink> output) override {
     const auto gradle_root = ResolveGradleRoot(directory_uri);
     if (!gradle_root) {
       if (output) co_await output->OnOutputAsync("error: Android Gradle project root not found.\n", true);
@@ -454,8 +460,8 @@ public:
     }
 
     std::string module_path = ":app";
-    if (run_config_id.starts_with("android:run:")) {
-      module_path = run_config_id.substr(12);
+    if (target_id.starts_with("android:run:")) {
+      module_path = target_id.substr(12);
     }
 
     std::string variant = "debug";
@@ -475,14 +481,12 @@ public:
       mod_info = InspectGradleModule(*gradle_root, module_path);
     }
 
-    // Step 1: Assemble APK.
-    const std::string assemble_task = "gradle:" + module_path + ":assemble" + CapitalizeFirst(variant);
-    const std::int32_t build_rc = co_await RunTaskAsync(directory_uri, assemble_task, device_id, output);
-    if (build_rc != 0) {
-      co_return build_rc;
+    if (!options.args.empty() && output) {
+      co_await output->OnOutputAsync(
+          "note: Local CLI arguments are not applied when launching an Android Activity via adb.\n", false);
     }
 
-    // Step 2: Locate built APK.
+    // Locate built APK (pre-launch build is orchestrated by the host).
     const auto apk_opt = FindBuiltApk(mod_info.directory, variant);
     if (!apk_opt) {
       if (output) {
@@ -493,7 +497,7 @@ public:
       co_return 1;
     }
 
-    // Step 3: Resolve adb + target device.
+    // Resolve adb + target device.
     const auto adb_opt = ResolveAdbExecutable(config_, *gradle_root);
     if (!adb_opt) {
       if (output) {
@@ -521,21 +525,23 @@ public:
       co_return 1;
     }
 
-    // Step 4: Install APK via adb.
+    // Install APK via adb.
     ProcessSpec install_spec;
     install_spec.executable = *adb_opt;
     install_spec.working_directory = gradle_root->string();
+    install_spec.env_overrides = options.env;
     install_spec.arguments = {"-s", target_serial, "install", "-r", apk_opt->string()};
     const std::int32_t install_rc = co_await RunStreamingWithDiagnosticsAsync(std::move(install_spec), *gradle_root, output);
     if (install_rc != 0) {
       co_return install_rc;
     }
 
-    // Step 5: Launch application activity on device.
+    // Launch application activity on device.
     if (!mod_info.application_id.empty()) {
       ProcessSpec launch_spec;
       launch_spec.executable = *adb_opt;
       launch_spec.working_directory = gradle_root->string();
+      launch_spec.env_overrides = options.env;
       if (!mod_info.launcher_activity.empty()) {
         launch_spec.arguments = {
             "-s", target_serial, "shell", "am", "start", "-n",
@@ -568,11 +574,6 @@ public:
       co_return std::vector<sdk::TargetDevice>{};
     }
     co_return ParseAdbDevicesOutput(res.stdout_text);
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    co_return std::nullopt;
   }
 
 private:

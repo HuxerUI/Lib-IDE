@@ -85,18 +85,18 @@ public:
     co_return 0;
   }
 
-  huxerui::Task<std::int32_t> RunConfigurationAsync(std::string, std::string, std::optional<std::string>,
-      std::shared_ptr<sdk::OutputSink>) override {
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string, std::string,
+      std::optional<std::string>) override {
+    co_return std::nullopt;
+  }
+
+  huxerui::Task<std::int32_t> RunTargetAsync(std::string, std::string, std::optional<std::string>,
+      sdk::RunTargetOptions, std::shared_ptr<sdk::OutputSink>) override {
     co_return 0;
   }
 
   huxerui::Task<std::vector<sdk::TargetDevice>> ListDevicesAsync(std::string) override {
     co_return std::vector<sdk::TargetDevice>{};
-  }
-
-  huxerui::Task<std::optional<sdk::DapLaunchSpec>> PrepareDebugAsync(std::string, std::string,
-      std::optional<std::string>) override {
-    co_return std::nullopt;
   }
 
 private:
