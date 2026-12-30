@@ -12,7 +12,10 @@
 /// @see huxerui/ide/vfs.h
 /// @see huxerui/ide/workbench.h
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +25,48 @@
 #include <huxerui/task.h>
 
 namespace huxerui::ide {
+
+namespace detail {
+struct GitInternal;
+}
+
+/// @brief Strategy used by `IdeGitService::PullAsync()` when integrating fetched upstream commits.
+enum class GitPullMode : std::uint8_t {
+  /// Merge fetched commits into `HEAD` (fast-forwards when possible).
+  Merge = 0,
+  /// Rebase local commits onto the fetched upstream commit.
+  Rebase,
+  /// Fast-forward only; rejects divergent histories without creating a merge commit.
+  FastForwardOnly,
+};
+
+/// @brief Persisted multi-step Git repository operation currently in progress.
+enum class GitOperationKind : std::uint8_t {
+  /// No multi-step Git operation is active.
+  None = 0,
+  /// A merge operation is paused waiting for conflict resolution or completion.
+  Merge,
+  /// A rebase operation is paused waiting for conflict resolution or continuation.
+  Rebase,
+  /// A cherry-pick operation is paused waiting for conflict resolution.
+  CherryPick,
+  /// A revert operation is paused waiting for conflict resolution.
+  Revert,
+  /// Another Git sequencer operation is active.
+  Other,
+};
+
+/// @brief Resolution strategy applied by `IdeGitService::ResolveConflictAsync()`.
+enum class GitConflictResolution : std::uint8_t {
+  /// Keep the current branch's (`HEAD` / ours) version of the conflicted file.
+  Ours = 0,
+  /// Keep the incoming (`theirs`) version of the conflicted file.
+  Theirs,
+  /// Stage the current working-tree file contents as the resolved version.
+  Worktree,
+  /// Remove the conflicted path from both the index and working tree.
+  Remove,
+};
 
 /// @brief Working-tree and index status flags for a single repository-relative file path.
 struct GitFileChange {
@@ -53,10 +98,40 @@ struct GitRepositorySummary {
   std::string branch_name;
   /// `true` when `HEAD` points directly to a commit instead of a local branch.
   bool detached = false;
+  /// Configured upstream tracking shorthand (for example `"origin/main"`), empty when none.
+  std::string upstream_name;
+  /// Number of local commits ahead of `upstream_name` (`0` when no upstream is configured).
+  std::size_t ahead = 0;
+  /// Number of upstream commits behind `upstream_name` (`0` when no upstream is configured).
+  std::size_t behind = 0;
+  /// `true` when at least one Git remote (such as `"origin"`) is configured.
+  bool has_remote = false;
+  /// Active paused multi-step Git operation (`None` when idle).
+  GitOperationKind active_operation = GitOperationKind::None;
+  /// `true` when the active paused operation can be continued once conflicts are resolved.
+  bool can_continue_operation = false;
+  /// `true` when the active paused operation can be aborted cleanly.
+  bool can_abort_operation = false;
+  /// `true` when the active paused operation supports skipping the current step (for example rebase).
+  bool can_skip_operation = false;
+  /// Number of currently conflicted paths in `changes` or the active operation index.
+  std::size_t conflict_count = 0;
   /// Ordered list of staged, unstaged, untracked, and conflicted repository paths.
   std::vector<GitFileChange> changes;
 
   bool operator==(const GitRepositorySummary&) const = default;
+};
+
+/// @brief Outcome of a history-integrating Git operation (`PullAsync`, `MergeBranchAsync`, `ContinueOperationAsync`, `SkipOperationAsync`).
+struct GitIntegrationResult {
+  /// Updated repository summary after the operation completed or paused on conflicts.
+  GitRepositorySummary summary;
+  /// `true` when the operation paused with unresolved merge or rebase conflicts.
+  bool has_conflicts = false;
+  /// Short diagnostic summary describing the outcome.
+  std::string message;
+
+  bool operator==(const GitIntegrationResult&) const = default;
 };
 
 /// @brief Local or remote-tracking Git branch metadata returned by `IdeGitService::ListBranchesAsync()`.
@@ -130,7 +205,8 @@ class IdeGitService final {
 public:
   /// @brief Constructs the Git service and registers the `git://` scheme on `vfs`.
   /// @param vfs Shared VFS registry onto which the read-only `git://` scheme is installed.
-  explicit IdeGitService(std::shared_ptr<VfsRegistry> vfs);
+  /// @param task_scope Optional application `TaskScope` used to observe remote transfer progress and authentication prompts.
+  explicit IdeGitService(std::shared_ptr<VfsRegistry> vfs, std::optional<TaskScope> task_scope = std::nullopt);
   IdeGitService(const IdeGitService&) = delete;
   IdeGitService& operator=(const IdeGitService&) = delete;
   ~IdeGitService();
@@ -209,6 +285,80 @@ public:
   /// @return Lazy `Task` resolving to the updated `GitRepositorySummary`, or an `IoError`.
   Task<IoResult<GitRepositorySummary>> CreateBranchAsync(std::string branch_name, bool checkout = true);
 
+  /// @brief Checks out a remote-tracking branch (for example `"origin/feat"`).
+  ///
+  /// If a local branch with the matching short name already exists, switches to it directly;
+  /// otherwise creates a local tracking branch pointing at the remote tip, configures its
+  /// upstream, and switches to it.
+  ///
+  /// @param remote_branch Remote-tracking branch shorthand (`"origin/feat"`) or full ref.
+  /// @return Lazy `Task` resolving to the updated `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> CheckoutRemoteBranchAsync(std::string remote_branch);
+
+  /// @brief Deletes a non-current local branch and refreshes status.
+  /// @param branch_name Local branch name (must not be the currently checked-out branch).
+  /// @return Lazy `Task` resolving to the updated `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> DeleteBranchAsync(std::string branch_name);
+
+  /// @brief Merges the specified branch or revision into the currently checked-out branch.
+  ///
+  /// When merge conflicts occur, returns a succeeded `GitIntegrationResult` with
+  /// `has_conflicts == true` and the refreshed repository summary showing conflicted files
+  /// and active merge state.
+  ///
+  /// @param branch_name Local branch, remote-tracking branch, or revision expression to merge.
+  /// @return Lazy `Task` resolving to `GitIntegrationResult`, or an `IoError`.
+  Task<IoResult<GitIntegrationResult>> MergeBranchAsync(std::string branch_name);
+
+  /// @brief Fetches objects and remote-tracking refs from `remote` (or the branch's upstream / `"origin"`).
+  /// @param remote Optional remote name; empty resolves the upstream remote or `"origin"`.
+  /// @param prune When `true`, prunes stale local remote-tracking refs deleted on the remote.
+  /// @return Lazy `Task` resolving to the refreshed `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> FetchAsync(std::string remote = {}, bool prune = false);
+
+  /// @brief Fetches and integrates the active branch's upstream using `mode`.
+  ///
+  /// When integration pauses due to merge or rebase conflicts, returns a succeeded
+  /// `GitIntegrationResult` with `has_conflicts == true`.
+  ///
+  /// @param mode Integration strategy (`Merge`, `Rebase`, or `FastForwardOnly`).
+  /// @return Lazy `Task` resolving to `GitIntegrationResult`, or an `IoError`.
+  Task<IoResult<GitIntegrationResult>> PullAsync(GitPullMode mode = GitPullMode::Merge);
+
+  /// @brief Pushes the currently checked-out branch to `remote` (or upstream / `"origin"`).
+  ///
+  /// Also updates the local remote-tracking ref and, when `set_upstream_if_missing` is `true`
+  /// and no upstream is configured yet, sets the branch's upstream tracking ref automatically.
+  ///
+  /// @param remote Optional remote name; empty resolves the upstream remote or `"origin"`.
+  /// @param set_upstream_if_missing When `true`, sets upstream tracking when publishing a new branch.
+  /// @return Lazy `Task` resolving to the refreshed `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> PushAsync(std::string remote = {}, bool set_upstream_if_missing = true);
+
+  /// @brief Requests cooperative cancellation of the currently running Fetch, Pull, or Push transfer.
+  /// @return `true` if a live transfer accepted the stop request; `false` when idle.
+  bool CancelActiveTransfer();
+
+  /// @brief Resolves one conflicted path during an active merge, rebase, cherry-pick, or revert operation.
+  /// @param repo_relative_path Repository-relative POSIX path of the conflicted file.
+  /// @param resolution Resolution strategy (`Ours`, `Theirs`, `Worktree`, or `Remove`).
+  /// @return Lazy `Task` resolving to the refreshed `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> ResolveConflictAsync(std::string repo_relative_path,
+      GitConflictResolution resolution);
+
+  /// @brief Continues the active merge, rebase, cherry-pick, or revert operation once conflicts are resolved.
+  /// @param commit_message Optional commit message override for the resulting commit.
+  /// @return Lazy `Task` resolving to `GitIntegrationResult`, or an `IoError`.
+  Task<IoResult<GitIntegrationResult>> ContinueOperationAsync(std::optional<std::string> commit_message = std::nullopt);
+
+  /// @brief Aborts the active merge, rebase, cherry-pick, or revert operation and restores the previous state.
+  /// @return Lazy `Task` resolving to the refreshed `GitRepositorySummary`, or an `IoError`.
+  Task<IoResult<GitRepositorySummary>> AbortOperationAsync();
+
+  /// @brief Skips the current step of an active rebase operation and advances to the next commit.
+  /// @return Lazy `Task` resolving to `GitIntegrationResult`, or an `IoError`.
+  Task<IoResult<GitIntegrationResult>> SkipOperationAsync();
+
   /// @brief Reads up to `limit` most recent commits reachable from `HEAD`.
   /// @param limit Maximum number of commits to return (default `25`).
   /// @return Lazy `Task` resolving to ordered `GitCommitEntry` items, or an `IoError`.
@@ -272,6 +422,7 @@ public:
   State<bool> ObservableBusy() const;
 
 private:
+  friend struct detail::GitInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

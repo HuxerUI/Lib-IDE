@@ -258,9 +258,10 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
 
 [[huxerui::composable]]
 View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime, State<std::string> branch_state,
-    State<bool> busy_state) {
+    State<bool> busy_state, State<detail::GitTransferStatus> transfer_state) {
   const std::string branch = branch_state;
   const bool busy = busy_state;
+  const detail::GitTransferStatus transfer = transfer_state;
   if (branch.empty() && !busy) {
     return View{};
   }
@@ -270,7 +271,7 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime, State<std::string
   auto tasks = UseTaskScope();
 
   std::optional<View> spinner;
-  if (busy) {
+  if (busy && !transfer.active) {
     ThemeDefinition spinner_theme;
     spinner_theme.Set(ProgressCircleStyle{
         .size = 11.0F,
@@ -330,6 +331,157 @@ View StatusGitBranchBadge(std::shared_ptr<IdeRuntime> runtime, State<std::string
       anchor,
       std::move(spinner)
   );
+}
+
+[[huxerui::composable]]
+View StatusGitSyncBadge(std::shared_ptr<IdeRuntime> runtime, State<GitRepositorySummary> git_state,
+    State<detail::GitTransferStatus> transfer_state) {
+  const GitRepositorySummary summary = git_state;
+  const detail::GitTransferStatus transfer = transfer_state;
+  if (!summary.is_repository) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const auto menu = UseMenu();
+  const auto anchor = UseViewHandle();
+  namespace s = ::huxerui_ide::strings;
+
+  View conflict_badge;
+  if (summary.conflict_count > 0) {
+    conflict_badge = StatusActionItem(
+                         std::to_string(summary.conflict_count),
+                         ui::ResolveIdeIcon("warning", 11.5F),
+                         theme.colors.error,
+                         ui::UseIdeFormat(
+                             StringVariant::Format(s::git_op_conflicts_remaining_fmt, summary.conflict_count),
+                             std::to_string(summary.conflict_count) + " unresolved conflict(s)"),
+                         [runtime] { runtime->Workbench()->ShowPanel("ide.git", false); },
+                         true
+                     )
+                         .Key("status-git-conflicts");
+  }
+
+  View sync_badge;
+  if (summary.has_remote) {
+    const std::string lbl_fetch = ui::UseIdeString(s::git_fetch, "Fetch");
+    const std::string lbl_pull = ui::UseIdeString(s::git_pull, "Pull");
+    const std::string lbl_pull_rebase = ui::UseIdeString(s::git_pull_rebase, "Pull (Rebase)");
+    const std::string lbl_push = ui::UseIdeString(s::git_push, "Push");
+    const std::string lbl_publish = ui::UseIdeString(s::git_publish_branch, "Publish Branch");
+    const std::string lbl_cancel = ui::UseIdeString(s::git_cancel_transfer, "Cancel Transfer");
+    const std::string tip_sync = ui::UseIdeString(s::git_sync_actions_tooltip, "Git Remote Sync Actions");
+
+    if (transfer.active) {
+      std::string active_label;
+      if (transfer.authenticating) {
+        active_label = ui::UseIdeString(s::git_auth_title, "Git Authentication");
+      } else {
+        switch (transfer.kind) {
+          case detail::GitTransferKind::Fetch:
+            active_label = ui::UseIdeString(s::msg_git_fetching, "Fetching...");
+            break;
+          case detail::GitTransferKind::Pull:
+            active_label = ui::UseIdeString(s::msg_git_pulling, "Pulling...");
+            break;
+          case detail::GitTransferKind::Push:
+            active_label = ui::UseIdeString(s::msg_git_pushing, "Pushing...");
+            break;
+          default:
+            active_label = lbl_fetch;
+            break;
+        }
+        if (transfer.total > 0) {
+          active_label += " (" + std::to_string(transfer.completed) + "/" + std::to_string(transfer.total) + ")";
+        }
+      }
+      ThemeDefinition spinner_theme;
+      spinner_theme.Set(ProgressCircleStyle{
+          .size = 11.0F,
+          .stroke_width = 1.6F,
+          .track_color = Color::Transparent(),
+          .indeterminate_track_color = Color::Transparent(),
+          .indicator_color = theme.colors.primary,
+          .animation_duration = 0.85,
+      });
+      std::optional<View> spinner = View(Theme(std::move(spinner_theme), ProgressCircle()));
+      sync_badge = StatusActionItem(
+                       std::move(active_label),
+                       std::nullopt,
+                       theme.colors.primary,
+                       lbl_cancel,
+                       [runtime, menu, anchor, lbl_cancel] {
+                         std::vector<MenuEntry> entries;
+                         entries.push_back(ui::MakeIdeMenuItem("close", lbl_cancel, [runtime] {
+                           if (runtime->Git()->CancelActiveTransfer()) {
+                             runtime->Workbench()->SetStatusMessage(s::msg_git_transfer_cancelled, false);
+                           }
+                         }));
+                         menu.Show(anchor, std::move(entries),
+                                   MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::Start}});
+                       },
+                       false,
+                       anchor,
+                       std::move(spinner)
+                   )
+                       .Key("status-git-sync");
+    } else {
+      const bool has_upstream = !summary.upstream_name.empty();
+      const bool has_delta = has_upstream && (summary.ahead > 0 || summary.behind > 0);
+      std::string label;
+      std::optional<VectorAsset> icon;
+      if (!has_upstream && !summary.detached) {
+        label = ui::UseIdeString(s::git_publish_short, "Publish");
+        icon = ui::ResolveIdeIcon("cloud_upload", 12.0F);
+      } else {
+        label = "↓" + std::to_string(summary.behind) + " ↑" + std::to_string(summary.ahead);
+        icon = ui::ResolveIdeIcon("refresh", 11.5F);
+      }
+      const Color tint = has_delta ? theme.colors.primary : theme.colors.on_surface_variant;
+      sync_badge = StatusActionItem(
+                       std::move(label),
+                       std::move(icon),
+                       tint,
+                       tip_sync,
+                       [runtime, menu, anchor, has_upstream, detached = summary.detached, lbl_fetch, lbl_pull,
+                        lbl_pull_rebase, lbl_push, lbl_publish] {
+                         std::vector<MenuEntry> entries;
+                         entries.push_back(ui::MakeIdeMenuItem("download", lbl_fetch, [runtime] {
+                           (void)runtime->Commands()->Execute("ide.git.fetch");
+                         }));
+                         if (has_upstream) {
+                           entries.push_back(MenuSection{});
+                           entries.push_back(ui::MakeIdeMenuItem("arrow_down", lbl_pull, [runtime] {
+                             (void)runtime->Commands()->Execute("ide.git.pull");
+                           }));
+                           entries.push_back(ui::MakeIdeMenuItem("git_merge", lbl_pull_rebase, [runtime] {
+                             (void)runtime->Commands()->Execute("ide.git.pullRebase");
+                           }));
+                           entries.push_back(ui::MakeIdeMenuItem("arrow_up", lbl_push, [runtime] {
+                             (void)runtime->Commands()->Execute("ide.git.push");
+                           }));
+                         } else if (!detached) {
+                           entries.push_back(MenuSection{});
+                           entries.push_back(ui::MakeIdeMenuItem("cloud_upload", lbl_publish, [runtime] {
+                             (void)runtime->Commands()->Execute("ide.git.publishBranch");
+                           }));
+                         }
+                         menu.Show(anchor, std::move(entries),
+                                   MenuOptions{.placement = AnchorPlacement{AnchorSide::Above, AnchorAlignment::Start}});
+                       },
+                       true,
+                       anchor
+                   )
+                       .Key("status-git-sync");
+    }
+  }
+
+  if (summary.conflict_count == 0 && !summary.has_remote) {
+    return View{};
+  }
+  return Row {
+    std::move(sync_badge),
+    std::move(conflict_badge),
+  }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
 }
 
 [[huxerui::composable]]
@@ -810,7 +962,10 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
 
   View bar = Row {
     StatusWorkspaceBadge(runtime, runtime->Workspace()->ObservableSnapshot()),
-    StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy()),
+    StatusGitBranchBadge(runtime, runtime->Git()->ObservableBranch(), runtime->Git()->ObservableBusy(),
+                         detail::GitInternal::ObservableTransferStatus(*runtime->Git())),
+    StatusGitSyncBadge(runtime, runtime->Git()->ObservableStatus(),
+                       detail::GitInternal::ObservableTransferStatus(*runtime->Git())),
     compact ? View{} : StatusProjectBadge(runtime),
     StatusProblemsBadge(runtime),
     compact ? View{} : StatusDebugBadge(runtime),

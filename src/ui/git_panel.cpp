@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -140,6 +141,7 @@ enum class GitScmItemKind : std::uint8_t {
   Section,
   Folder,
   ChangeFile,
+  ConflictFile,
   EmptyHint,
   Commit,
   CommitFolder,
@@ -166,7 +168,8 @@ struct GitScmItem final {
 
 [[huxerui::composable]]
 View GitSectionRow(std::string title, std::size_t count, bool show_count, bool staged_section,
-    std::function<void()> on_stage_all, std::function<void()> on_discard_all) {
+    std::function<void()> on_stage_all, std::function<void()> on_discard_all,
+    std::optional<Color> title_color_override = std::nullopt) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto plus_icon = ResolveIdeIcon("plus", 13.0F);
@@ -182,7 +185,7 @@ View GitSectionRow(std::string title, std::size_t count, bool show_count, bool s
   return Row {
     Text(std::move(title))
         .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
-                         .foreground = theme.colors.on_surface_variant})
+                         .foreground = title_color_override.value_or(theme.colors.on_surface_variant)})
         .LineLimit(1)
         .With(Grow()),
     !staged_section && count > 0 && discard_icon && on_discard_all
@@ -197,13 +200,208 @@ View GitSectionRow(std::string title, std::size_t count, bool show_count, bool s
         : View{},
     show_count
         ? View(Text(std::to_string(count))
-                   .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = theme.colors.on_surface_variant})
+                   .Style(TextStyle{.font = Font::Monospace(10.5F),
+                                    .foreground = title_color_override.value_or(theme.colors.on_surface_variant)})
                    .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(8.0F)))
         : View{},
   }.With(
       Spacing(4.0F),
       CrossAlign(CrossAxisAlignment::Center)
   );
+}
+
+[[huxerui::composable]]
+View GitConflictRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, std::string rel_path,
+    std::function<void()> on_open_file, std::function<void()> on_accept_ours,
+    std::function<void()> on_accept_theirs, std::function<void()> on_mark_resolved) {
+  const auto hovered = UseState(false);
+  const ThemeSpec& theme = UseTheme();
+  const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
+
+  const std::size_t slash = rel_path.rfind('/');
+  const std::string fname = slash == std::string::npos ? rel_path : rel_path.substr(slash + 1);
+  const std::string dir = slash == std::string::npos ? std::string{} : rel_path.substr(0, slash);
+  const auto file_icon = ResolveFileIcon(fname, false, false, 13.5F);
+  const auto ours_icon = ResolveIdeIcon("check", 12.5F);
+  const auto theirs_icon = ResolveIdeIcon("download", 12.5F);
+  const auto resolved_icon = ResolveIdeIcon("circle_check", 12.5F);
+
+  std::string file_uri = work_uri;
+  if (!file_uri.empty() && file_uri.back() != '/') {
+    file_uri.push_back('/');
+  }
+  file_uri += rel_path;
+
+  namespace s = ::huxerui_ide::strings;
+  const std::string lbl_open = UseIdeString(s::git_open_file, "Open File");
+  const std::string lbl_ours = UseIdeString(s::git_accept_current, "Accept Current");
+  const std::string lbl_theirs = UseIdeString(s::git_accept_incoming, "Accept Incoming");
+  const std::string lbl_resolved = UseIdeString(s::git_mark_resolved, "Mark Resolved");
+
+  return Row {
+    file_icon ? View(Image(*file_icon).Tint(pal.git_warning).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+    Text(fname)
+        .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                         .foreground = theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis),
+    dir.empty()
+        ? Spacer().With(Grow())
+        : View(Text(dir)
+                   .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::StartEllipsis)
+                   .With(Grow())),
+    static_cast<bool>(hovered) && ours_icon
+        ? View(IconButton(*ours_icon, lbl_ours)
+                   .With(Tooltip(lbl_ours))
+                   .OnClick(on_accept_ours)
+                   .Key("git-conflict-ours-" + rel_path))
+        : View{},
+    static_cast<bool>(hovered) && theirs_icon
+        ? View(IconButton(*theirs_icon, lbl_theirs)
+                   .With(Tooltip(lbl_theirs))
+                   .OnClick(on_accept_theirs)
+                   .Key("git-conflict-theirs-" + rel_path))
+        : View{},
+    static_cast<bool>(hovered) && resolved_icon
+        ? View(IconButton(*resolved_icon, lbl_resolved)
+                   .With(Tooltip(lbl_resolved))
+                   .OnClick(on_mark_resolved)
+                   .Key("git-conflict-resolved-" + rel_path))
+        : View{},
+    Text("C")
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::SemiBold), .foreground = pal.git_warning})
+        .With(Frame{.min_width = 14.0F}),
+  }.With(
+      Spacing(5.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Tooltip(rel_path)
+  )
+      .On<ViewEvents::ContextMenuRequested>(
+          [runtime, menu, clipboard, file_uri, rel_path, lbl_open, lbl_ours, lbl_theirs, lbl_resolved,
+           on_open_file, on_accept_ours, on_accept_theirs, on_mark_resolved](Point pt) {
+            namespace s = ::huxerui_ide::strings;
+            std::vector<MenuEntry> entries;
+            entries.push_back(MakeIdeMenuItem("external_link", lbl_open, on_open_file));
+            entries.push_back(MenuSection{});
+            entries.push_back(MakeIdeMenuItem("check", lbl_ours, on_accept_ours));
+            entries.push_back(MakeIdeMenuItem("download", lbl_theirs, on_accept_theirs));
+            entries.push_back(MakeIdeMenuItem("circle_check", lbl_resolved, on_mark_resolved));
+            entries.push_back(MenuSection{});
+            entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::git_copy_rel_path, "Copy Relative Path"),
+                                              [runtime, clipboard, rel_path] {
+                                                CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
+                                              }));
+            entries.push_back(MakeIdeMenuItem("folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer"),
+                                              [runtime, file_uri] {
+                                                runtime->Workbench()->RevealInExplorer(file_uri);
+                                              }));
+            menu.ShowAt(pt, std::move(entries));
+          }
+      )
+      .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+        if (ev.type == HoverEventType::Enter) {
+          hovered = true;
+        } else if (ev.type == HoverEventType::Leave) {
+          hovered = false;
+        }
+      });
+}
+
+[[huxerui::composable]]
+View GitOperationBanner(GitRepositorySummary summary,
+    std::function<void()> on_continue, std::function<void()> on_skip, std::function<void()> on_abort) {
+  namespace s = ::huxerui_ide::strings;
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = UseIdePalette(theme);
+
+  std::string title;
+  switch (summary.active_operation) {
+    case GitOperationKind::Merge: title = UseIdeString(s::git_op_merge, "Merge in progress"); break;
+    case GitOperationKind::Rebase: title = UseIdeString(s::git_op_rebase, "Rebase in progress"); break;
+    case GitOperationKind::CherryPick: title = UseIdeString(s::git_op_cherry_pick, "Cherry-pick in progress"); break;
+    case GitOperationKind::Revert: title = UseIdeString(s::git_op_revert, "Revert in progress"); break;
+    default: title = UseIdeString(s::git_op_other, "Git operation in progress"); break;
+  }
+
+  const bool has_conflicts = summary.conflict_count > 0;
+  const std::string subtitle =
+      has_conflicts
+          ? UseIdeFormat(StringVariant::Format(s::git_op_conflicts_remaining_fmt, summary.conflict_count),
+                         std::to_string(summary.conflict_count) + " unresolved conflict(s)")
+          : UseIdeString(s::git_op_ready_continue, "All conflicts resolved — ready to continue");
+
+  const Color accent = has_conflicts ? pal.git_warning : pal.git_added;
+  const auto banner_icon = ResolveIdeIcon(has_conflicts ? "warning" : "circle_check", 13.5F);
+  const bool can_continue = summary.can_continue_operation && !has_conflicts;
+
+  const std::string lbl_continue = UseIdeString(s::git_op_continue, "Continue");
+  const std::string lbl_skip = UseIdeString(s::git_op_skip, "Skip");
+  const std::string lbl_abort = UseIdeString(s::git_op_abort, "Abort");
+
+  return Column {
+    Row {
+      banner_icon ? View(Image(*banner_icon).Tint(accent).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+      Column {
+        Text(std::move(title))
+            .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
+                             .foreground = theme.colors.on_surface})
+            .LineLimit(1),
+        Text(std::move(subtitle))
+            .Style(TextStyle{.font = Font::System(10.5F), .foreground = theme.colors.on_surface_variant})
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis),
+      }.With(Spacing(1.0F), Grow()),
+    }.With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Button(lbl_continue)
+          .With(
+              Frame{.height = 24.0F},
+              Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+              Background{can_continue ? theme.colors.primary : pal.hover_bg},
+              Foreground(can_continue ? theme.colors.on_primary : pal.muted_text),
+              Border(Color::Transparent(), 0.0F),
+              CornerRadius(5.0F),
+              Enabled(can_continue)
+          )
+          .OnClick(std::move(on_continue))
+          .Key("git-op-continue"),
+      summary.can_skip_operation
+          ? View(Button(lbl_skip)
+                     .With(
+                         Frame{.height = 24.0F},
+                         Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+                         CornerRadius(5.0F)
+                     )
+                     .OnClick(std::move(on_skip))
+                     .Key("git-op-skip"))
+          : View{},
+      Spacer().With(Grow()),
+      summary.can_abort_operation
+          ? View(Button(lbl_abort)
+                     .With(
+                         Frame{.height = 24.0F},
+                         Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+                         Foreground(theme.colors.error),
+                         Border(WithAlpha(theme.colors.error, 0.35F), 1.0F),
+                         CornerRadius(5.0F)
+                     )
+                     .OnClick(std::move(on_abort))
+                     .Key("git-op-abort"))
+          : View{},
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(
+      Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+      Spacing(7.0F),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{WithAlpha(accent, dark ? 0.14F : 0.09F)},
+      Border(WithAlpha(accent, dark ? 0.36F : 0.28F), 1.0F),
+      CornerRadius(6.0F)
+  ).Key("git-operation-banner");
 }
 
 [[huxerui::composable]]
@@ -540,6 +738,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   const GitRepositorySummary summary = runtime->Git()->ObservableStatus();
   const bool is_busy = runtime->Git()->ObservableBusy();
+  const detail::GitTransferStatus transfer = detail::GitInternal::ObservableTransferStatus(*runtime->Git());
   const WorkspaceSnapshot ws = runtime->Workspace()->ObservableSnapshot();
 
   auto commit_message = UseState(TextEditingValue{});
@@ -548,6 +747,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto filter_open = UseState(false);
   auto filter_query = UseState(TextEditingValue{});
   auto collapsed_dirs = UseState<std::set<std::string, std::less<>>>({});
+  auto conflicts_open = UseState(true);
   auto staged_open = UseState(true);
   auto changes_open = UseState(true);
   auto commits_open = UseState(false);
@@ -693,6 +893,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   };
 
   const std::string filter_lower = LowerAscii(filter_query->text);
+  std::vector<GitTreeLeaf> conflict_leaves;
   std::vector<GitTreeLeaf> staged_leaves;
   std::vector<GitTreeLeaf> unstaged_leaves;
   std::vector<std::string> all_unstaged_paths;
@@ -709,10 +910,14 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         .status_letter = info.letter,
         .status_color = info.color,
     };
+    if (ch.conflicted) {
+      conflict_leaves.push_back(std::move(leaf));
+      continue;
+    }
     if (ch.staged) {
       staged_leaves.push_back(leaf);
     }
-    if (ch.unstaged || ch.untracked || ch.conflicted) {
+    if (ch.unstaged || ch.untracked) {
       all_unstaged_paths.push_back(ch.path);
       unstaged_leaves.push_back(std::move(leaf));
     }
@@ -721,9 +926,41 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const bool is_tree = tree_view;
   const auto collapsed_set = static_cast<std::set<std::string, std::less<>>>(collapsed_dirs);
   const std::string active_selected_key = selected_key;
+  const std::size_t conflict_count = conflict_leaves.size();
   const std::size_t staged_count = staged_leaves.size();
   const std::size_t unstaged_count = unstaged_leaves.size();
   const bool is_amend = amend_mode;
+
+  auto resolve_conflict_path = [runtime, tasks, work_uri = summary.work_directory_uri](
+                                   const std::string& rel_path, GitConflictResolution resolution) {
+    tasks.Launch([runtime, work_uri, rel_path, resolution]() -> Task<void> {
+      std::string file_uri = work_uri;
+      if (!file_uri.empty() && file_uri.back() != '/') {
+        file_uri.push_back('/');
+      }
+      file_uri += rel_path;
+      if (resolution == GitConflictResolution::Worktree) {
+        if (auto doc = runtime->Documents()->Find(file_uri); doc && doc->IsDirty()) {
+          (void)co_await runtime->SaveDocumentAsync(file_uri, SaveDocumentOptions{
+              .is_auto_save = false,
+              .run_save_actions = false,
+              .refresh_git = false,
+          });
+        }
+      }
+      auto res = co_await runtime->Git()->ResolveConflictAsync(rel_path, resolution);
+      if (!res.Succeeded()) {
+        runtime->Workbench()->SetStatusMessage(
+            StringVariant::Format(s::msg_git_conflict_resolve_failed_fmt, res.Error().message), true);
+        co_return;
+      }
+      if (resolution != GitConflictResolution::Worktree && runtime->Documents()->Find(file_uri)) {
+        (void)co_await runtime->Documents()->ReloadFromDiskAsync(file_uri, true);
+      }
+      runtime->Workbench()->SetStatusMessage(
+          StringVariant::Format(s::msg_git_conflict_resolved_fmt, rel_path), false);
+    });
+  };
 
   auto build_change_children = [&](const std::vector<GitTreeLeaf>& leaves,
       bool staged) -> std::vector<std::shared_ptr<GitScmItem>> {
@@ -893,8 +1130,27 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     );
   }
 
-  // Assemble unified SCM TreeView roots: Staged Changes (when non-empty), Changes, and Commits.
+  // Assemble unified SCM TreeView roots: Merge Conflicts (when non-empty), Staged Changes, Changes, and Commits.
   std::vector<std::shared_ptr<GitScmItem>> scm_roots;
+  if (conflict_count > 0) {
+    auto sec = std::make_shared<GitScmItem>();
+    sec->kind = GitScmItemKind::Section;
+    sec->key = "sec:conflicts";
+    sec->label = UseIdeString(s::git_merge_conflicts, "Merge Conflicts");
+    sec->count = conflict_count;
+    sec->children.reserve(conflict_leaves.size());
+    for (const auto& leaf : conflict_leaves) {
+      auto item = std::make_shared<GitScmItem>();
+      item->kind = GitScmItemKind::ConflictFile;
+      item->key = "conflict:" + leaf.rel_path;
+      item->label = leaf.file_name.empty() ? leaf.rel_path : leaf.file_name;
+      item->rel_path = leaf.rel_path;
+      item->status_letter = "C";
+      item->status_color = pal.git_warning;
+      sec->children.push_back(std::move(item));
+    }
+    scm_roots.push_back(std::move(sec));
+  }
   if (staged_count > 0) {
     auto sec = std::make_shared<GitScmItem>();
     sec->kind = GitScmItemKind::Section;
@@ -914,7 +1170,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
     sec->count = unstaged_count;
     sec->batch_paths = all_unstaged_paths;
     sec->children = build_change_children(unstaged_leaves, false);
-    if (sec->children.empty() && staged_count == 0) {
+    if (sec->children.empty() && staged_count == 0 && conflict_count == 0) {
       auto hint = std::make_shared<GitScmItem>();
       hint->kind = GitScmItemKind::EmptyHint;
       hint->key = "hint:changes";
@@ -1020,9 +1276,105 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const std::string refresh_git_tip = UseIdeString(s::git_refresh_tooltip, "Refresh Git Status");
   const std::string scanning_git_tip = UseIdeString(s::status_scanning_git_tooltip, "Scanning Git status...");
   const std::string more_git_label = UseIdeString(s::git_more_actions, "More Git Actions");
+  const std::string fetch_tip = UseIdeString(s::git_fetch, "Fetch");
+  const std::string pull_tip =
+      summary.behind > 0 ? (UseIdeString(s::git_pull, "Pull") + " (↓" + std::to_string(summary.behind) + ")")
+                         : UseIdeString(s::git_pull, "Pull");
+  const bool has_upstream = !summary.upstream_name.empty();
+  const std::string push_tip =
+      !has_upstream
+          ? UseIdeString(s::git_publish_branch, "Publish Branch")
+          : (summary.ahead > 0 ? (UseIdeString(s::git_push, "Push") + " (↑" + std::to_string(summary.ahead) + ")")
+                               : UseIdeString(s::git_push, "Push"));
+  const std::string cancel_transfer_tip = UseIdeString(s::git_cancel_transfer, "Cancel Transfer");
+
+  const auto fetch_icon = ResolveIdeIcon("download", 13.0F);
+  const auto pull_icon = ResolveIdeIcon("arrow_down", 13.0F);
+  const auto push_icon = ResolveIdeIcon(has_upstream ? "arrow_up" : "cloud_upload", 13.0F);
+
+  View operation_banner;
+  if (summary.active_operation != GitOperationKind::None) {
+    operation_banner = Column {
+      GitOperationBanner(
+          summary,
+          [runtime, tasks, commits_open, load_commits] {
+            tasks.Launch([runtime, commits_open, load_commits]() -> Task<void> {
+              auto res = co_await runtime->Git()->ContinueOperationAsync();
+              if (!res.Succeeded()) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_op_continue_failed_fmt, res.Error().message),
+                    true);
+                co_return;
+              }
+              co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+              if (res->has_conflicts) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_op_continue_conflicts_fmt,
+                                          res->summary.conflict_count),
+                    true);
+              } else {
+                runtime->Workbench()->SetStatusMessage(s::msg_git_op_continued, false);
+                if (static_cast<bool>(commits_open)) {
+                  load_commits();
+                }
+              }
+            });
+          },
+          [runtime, tasks, commits_open, load_commits] {
+            tasks.Launch([runtime, commits_open, load_commits]() -> Task<void> {
+              auto res = co_await runtime->Git()->SkipOperationAsync();
+              if (!res.Succeeded()) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_op_skip_failed_fmt, res.Error().message),
+                    true);
+                co_return;
+              }
+              co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+              if (res->has_conflicts) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_op_continue_conflicts_fmt,
+                                          res->summary.conflict_count),
+                    true);
+              } else {
+                runtime->Workbench()->SetStatusMessage(s::msg_git_op_skipped, false);
+                if (static_cast<bool>(commits_open)) {
+                  load_commits();
+                }
+              }
+            });
+          },
+          [runtime, tasks, dialog] {
+            dialog.Show(
+                GetIdeString(runtime.get(), s::git_op_abort_title, "Abort Git Operation?"),
+                GetIdeString(runtime.get(), s::git_op_abort_body,
+                             "This will discard in-progress merge or rebase resolutions and "
+                             "restore the branch to its previous state."),
+                GetIdeString(runtime.get(), s::git_op_abort, "Abort"),
+                GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
+                [runtime, tasks] {
+                  tasks.Launch([runtime]() -> Task<void> {
+                    auto res = co_await runtime->Git()->AbortOperationAsync();
+                    if (!res.Succeeded()) {
+                      runtime->Workbench()->SetStatusMessage(
+                          StringVariant::Format(s::msg_git_op_abort_failed_fmt,
+                                                res.Error().message),
+                          true);
+                      co_return;
+                    }
+                    co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+                    runtime->Workbench()->SetStatusMessage(s::msg_git_op_aborted, false);
+                  });
+                },
+                [] {}
+            );
+          }
+      ),
+    }.With(Padding(EdgeInsets{.top = 6.0F, .right = 8.0F, .bottom = 2.0F, .left = 8.0F}),
+           CrossAlign(CrossAxisAlignment::Stretch));
+  }
 
   return Column {
-    // Interactive Branch Switcher & View-Mode / Stash / Refresh Toolbar
+    // Interactive Branch Switcher & Remote Sync / View-Mode / Stash / Refresh Toolbar
     Row {
       Row {
         branch_icon ? View(Image(*branch_icon).Tint(theme.colors.primary).With(Frame{.width = 13.5F, .height = 13.5F}))
@@ -1069,6 +1421,36 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         });
       }),
       Spacer().With(Grow()),
+      transfer.active && close_icon
+          ? View(IconButton(*close_icon, cancel_transfer_tip)
+                     .With(Tooltip(cancel_transfer_tip))
+                     .OnClick([runtime] {
+                       if (runtime->Git()->CancelActiveTransfer()) {
+                         runtime->Workbench()->SetStatusMessage(s::msg_git_transfer_cancelled, false);
+                       }
+                     })
+                     .Key("git-cancel-transfer"))
+          : View{},
+      !transfer.active && summary.has_remote && fetch_icon
+          ? View(IconButton(*fetch_icon, fetch_tip)
+                     .With(Enabled(!is_busy), Tooltip(fetch_tip))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.git.fetch"); })
+                     .Key("git-toolbar-fetch"))
+          : View{},
+      !transfer.active && summary.has_remote && has_upstream && pull_icon
+          ? View(IconButton(*pull_icon, pull_tip)
+                     .With(Enabled(!is_busy), Tooltip(pull_tip))
+                     .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.git.pull"); })
+                     .Key("git-toolbar-pull"))
+          : View{},
+      !transfer.active && summary.has_remote && !summary.detached && push_icon
+          ? View(IconButton(*push_icon, push_tip)
+                     .With(Enabled(!is_busy), Tooltip(push_tip))
+                     .OnClick([runtime, has_upstream] {
+                       (void)runtime->Commands()->Execute(has_upstream ? "ide.git.push" : "ide.git.publishBranch");
+                     })
+                     .Key("git-toolbar-push"))
+          : View{},
       // Tree View vs List View toggle
       IdeIconToggle(
           is_tree ? "tree_view" : "list_view",
@@ -1103,9 +1485,26 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       more_icon
           ? View(IconButton(*more_icon, more_git_label)
                      .With(more_anchor, Tooltip(more_git_label))
-                     .OnClick([runtime, tasks, menu, more_anchor, creating_branch, tree_view, collapsed_dirs] {
+                     .OnClick([runtime, tasks, menu, more_anchor, creating_branch, tree_view, collapsed_dirs,
+                               has_remote = summary.has_remote, has_upstream, detached = summary.detached] {
                        namespace s = ::huxerui_ide::strings;
                        std::vector<MenuEntry> entries;
+                       if (has_remote) {
+                         entries.push_back(MakeIdeMenuItem("download", GetIdeString(runtime.get(), s::git_fetch, "Fetch"),
+                                                           [runtime] { (void)runtime->Commands()->Execute("ide.git.fetch"); }));
+                         if (has_upstream) {
+                           entries.push_back(MakeIdeMenuItem("arrow_down", GetIdeString(runtime.get(), s::git_pull, "Pull"),
+                                                             [runtime] { (void)runtime->Commands()->Execute("ide.git.pull"); }));
+                           entries.push_back(MakeIdeMenuItem("git_merge", GetIdeString(runtime.get(), s::git_pull_rebase, "Pull (Rebase)"),
+                                                             [runtime] { (void)runtime->Commands()->Execute("ide.git.pullRebase"); }));
+                           entries.push_back(MakeIdeMenuItem("arrow_up", GetIdeString(runtime.get(), s::git_push, "Push"),
+                                                             [runtime] { (void)runtime->Commands()->Execute("ide.git.push"); }));
+                         } else if (!detached) {
+                           entries.push_back(MakeIdeMenuItem("cloud_upload", GetIdeString(runtime.get(), s::git_publish_branch, "Publish Branch"),
+                                                             [runtime] { (void)runtime->Commands()->Execute("ide.git.publishBranch"); }));
+                         }
+                         entries.push_back(MenuSection{});
+                       }
                        entries.push_back(MakeIdeMenuItem("plus", GetIdeString(runtime.get(), s::git_create_branch, "Create New Branch..."), [creating_branch] {
                          creating_branch = true;
                        }));
@@ -1168,10 +1567,11 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         CrossAlign(CrossAxisAlignment::Center)
     ),
     // Fixed 2dp track slot prevents layout jitter when indeterminate scan progress appears/disappears.
-    is_busy ? View(ProgressBar().With(Frame{.height = 2.0F}).Key("git-scan-progress"))
-            : View(Column {}.With(Frame{.height = 2.0F})),
+    (is_busy || transfer.active) ? View(ProgressBar().With(Frame{.height = 2.0F}).Key("git-scan-progress"))
+                                 : View(Column {}.With(Frame{.height = 2.0F})),
     std::move(create_branch_bar),
     std::move(filter_bar),
+    std::move(operation_banner),
     // Commit Composer
     Column {
       TextField(commit_message)
@@ -1192,13 +1592,14 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Padding(EdgeInsets::Symmetric(8.0F, 6.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
     Divider(),
-    // Unified virtualized SDK TreeView for Staged Changes, Changes, and Commits.
+    // Unified virtualized SDK TreeView for Merge Conflicts, Staged Changes, Changes, and Commits.
     TreeView<std::shared_ptr<GitScmItem>>(
         std::move(scm_roots),
         [runtime, tasks, pal, work_uri = summary.work_directory_uri, collapsed_set, open_diff_for_path,
-         open_file_for_path, confirm_discard_paths](const std::shared_ptr<GitScmItem>& item) -> View {
+         open_file_for_path, confirm_discard_paths, resolve_conflict_path](const std::shared_ptr<GitScmItem>& item) -> View {
           switch (item->kind) {
             case GitScmItemKind::Section: {
+              const bool is_conflicts = (item->key == "sec:conflicts");
               const bool is_staged = (item->key == "sec:staged");
               const bool is_changes = (item->key == "sec:changes");
               std::function<void()> stage_act;
@@ -1226,8 +1627,22 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                   confirm_discard_paths(paths, "Discard All Unstaged Changes?");
                 };
               }
-              return GitSectionRow(item->label, item->count, is_staged || is_changes || item->count > 0,
-                                   is_staged, std::move(stage_act), std::move(discard_act))
+              return GitSectionRow(item->label, item->count, is_conflicts || is_staged || is_changes || item->count > 0,
+                                   is_staged, std::move(stage_act), std::move(discard_act),
+                                   is_conflicts ? std::optional<Color>(pal.git_warning) : std::nullopt)
+                  .Key(item->key);
+            }
+            case GitScmItemKind::ConflictFile: {
+              const std::string rel = item->rel_path;
+              return GitConflictRow(
+                         runtime,
+                         work_uri,
+                         rel,
+                         [open_file_for_path, rel] { open_file_for_path(rel); },
+                         [resolve_conflict_path, rel] { resolve_conflict_path(rel, GitConflictResolution::Ours); },
+                         [resolve_conflict_path, rel] { resolve_conflict_path(rel, GitConflictResolution::Theirs); },
+                         [resolve_conflict_path, rel] { resolve_conflict_path(rel, GitConflictResolution::Worktree); }
+                     )
                   .Key(item->key);
             }
             case GitScmItemKind::Folder: {
@@ -1305,7 +1720,8 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           }
           return View{};
         },
-        [staged_open, changes_open, commits_open, collapsed_set, exp_cid = static_cast<std::string>(expanded_commit_id),
+        [conflicts_open, staged_open, changes_open, commits_open, collapsed_set,
+         exp_cid = static_cast<std::string>(expanded_commit_id),
          active_selected_key](const std::shared_ptr<GitScmItem>& item) {
           bool expandable = false;
           bool expanded = false;
@@ -1314,6 +1730,9 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
             if (item->key == "sec:commits") {
               expandable = true;
               expanded = static_cast<bool>(commits_open);
+            } else if (item->key == "sec:conflicts") {
+              expandable = !item->children.empty();
+              expanded = expandable && static_cast<bool>(conflicts_open);
             } else {
               expandable = !item->children.empty();
               expanded = expandable && (item->key == "sec:staged" ? static_cast<bool>(staged_open)
@@ -1336,14 +1755,16 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         }
     )
         .Children([](const std::shared_ptr<GitScmItem>& item) { return item->children; })
-        .OnExpandedChanged([runtime, tasks, staged_open, changes_open, commits_open, collapsed_dirs, load_commits,
-                            expanded_commit_id, expanded_commit_files](const std::shared_ptr<GitScmItem>& item,
-                                bool expanded) {
+        .OnExpandedChanged([runtime, tasks, conflicts_open, staged_open, changes_open, commits_open, collapsed_dirs,
+                            load_commits, expanded_commit_id, expanded_commit_files](
+                               const std::shared_ptr<GitScmItem>& item, bool expanded) {
           if (!item) {
             return;
           }
           if (item->kind == GitScmItemKind::Section) {
-            if (item->key == "sec:staged") {
+            if (item->key == "sec:conflicts") {
+              conflicts_open = expanded;
+            } else if (item->key == "sec:staged") {
               staged_open = expanded;
             } else if (item->key == "sec:changes") {
               changes_open = expanded;
@@ -1378,23 +1799,27 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
             }
           }
         })
-        .OnSelectionChanged([selected_key, open_diff_for_path, open_commit_delta](
+        .OnSelectionChanged([selected_key, open_diff_for_path, open_file_for_path, open_commit_delta](
             const std::shared_ptr<GitScmItem>& item, bool selected) {
           if (!item || !selected) {
             return;
           }
           selected_key = item->key;
-          if (item->kind == GitScmItemKind::ChangeFile) {
+          if (item->kind == GitScmItemKind::ConflictFile) {
+            open_file_for_path(item->rel_path);
+          } else if (item->kind == GitScmItemKind::ChangeFile) {
             open_diff_for_path(item->rel_path);
           } else if (item->kind == GitScmItemKind::CommitFile) {
             open_commit_delta(item->commit_id, item->commit_short_id, item->rel_path);
           }
         })
-        .OnActivated([open_diff_for_path, open_commit_delta](const std::shared_ptr<GitScmItem>& item) {
+        .OnActivated([open_diff_for_path, open_file_for_path, open_commit_delta](const std::shared_ptr<GitScmItem>& item) {
           if (!item) {
             return;
           }
-          if (item->kind == GitScmItemKind::ChangeFile) {
+          if (item->kind == GitScmItemKind::ConflictFile) {
+            open_file_for_path(item->rel_path);
+          } else if (item->kind == GitScmItemKind::ChangeFile) {
             open_diff_for_path(item->rel_path);
           } else if (item->kind == GitScmItemKind::CommitFile) {
             open_commit_delta(item->commit_id, item->commit_short_id, item->rel_path);

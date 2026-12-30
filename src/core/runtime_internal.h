@@ -479,6 +479,72 @@ struct SettingsInternal final {
   static void AttachResources(SettingsRegistry& registry, std::shared_ptr<Resources> resources);
 };
 
+/// Active remote Git transfer category reported to the UI chrome.
+enum class GitTransferKind : std::uint8_t {
+  None = 0,
+  Fetch,
+  Pull,
+  Push,
+};
+
+/// Live transfer indicator observed by the Status Bar and Source Control toolbar.
+struct GitTransferStatus final {
+  bool active = false;
+  GitTransferKind kind = GitTransferKind::None;
+  bool authenticating = false;
+  std::size_t completed = 0;
+  std::size_t total = 0;
+
+  bool operator==(const GitTransferStatus&) const = default;
+};
+
+/// Interactive HTTP/HTTPS credential prompt issued when system credentials are unavailable or rejected.
+struct GitAuthPrompt final {
+  std::string endpoint;
+  std::string suggested_username;
+  bool rejected = false;
+};
+
+/// Ephemeral credentials returned by the modal authentication dialog (never persisted on disk).
+struct GitAuthCredentials final {
+  std::string username;
+  std::string password;
+};
+
+/// Callback registered by the UI host to display the Git credentials dialog for an active transfer.
+using GitAuthChallenger = std::function<void(
+    GitAuthPrompt prompt, std::function<void(std::optional<GitAuthCredentials>)> answer)>;
+
+/// Parsed 2-way or diff3 Git merge conflict marker block (`<<<<<<<` / optional `|||||||` / `=======` / `>>>>>>>`).
+struct GitConflictBlock final {
+  std::uint32_t start_line = 0;
+  std::uint32_t base_line = 0;
+  std::uint32_t separator_line = 0;
+  std::uint32_t end_line = 0;
+  bool has_base = false;
+  std::string current_label;
+  std::string incoming_label;
+
+  bool operator==(const GitConflictBlock&) const = default;
+};
+
+/// Side choice applied to one parsed `GitConflictBlock` in the editor.
+enum class GitConflictChoice : std::uint8_t {
+  Current = 0,
+  Incoming,
+  Both,
+};
+
+/// Friend bridge exposing internal Git transfer observation, interactive auth challenger, and conflict parsing.
+struct GitInternal final {
+  static void SetAuthChallenger(IdeGitService& git, GitAuthChallenger challenger);
+  static GitTransferStatus TransferStatus(const IdeGitService& git);
+  static State<GitTransferStatus> ObservableTransferStatus(const IdeGitService& git);
+  static std::vector<GitConflictBlock> ParseConflictBlocks(std::string_view text);
+  static std::optional<sdk::TextEdit> BuildConflictResolutionEdit(std::string_view text,
+      const GitConflictBlock& block, GitConflictChoice choice);
+};
+
 /// Friend bridge exposing internal UI plumbing on IdeRuntime without polluting `<huxerui/ide/app.h>`.
 struct RuntimeInternal final {
   static std::optional<DiffSessionRequest> FindDiffSession(const IdeRuntime& runtime, std::string_view uri);
@@ -534,6 +600,7 @@ struct RuntimeInternal final {
       std::string title, std::function<void(std::size_t modified_files)> on_applied = {});
   static void RequestUndoWorkspaceEditInteractive(IdeRuntime& runtime);
   static void HandleWindowLifecycleInactive(IdeRuntime& runtime);
+  static Task<void> ReloadCleanOpenDocumentsAsync(IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,

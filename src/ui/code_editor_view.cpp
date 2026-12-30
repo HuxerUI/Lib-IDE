@@ -70,6 +70,9 @@ struct EditorPaneBinding final {
   Color git_added_color{};
   Color git_modified_color{};
   Color git_deleted_color{};
+  Color conflict_incoming_color{};
+  Color conflict_base_color{};
+  Color conflict_sep_color{};
   std::optional<TextPosition> last_hover_pos;
   bool pointer_over_editor = false;
   bool pointer_over_hover_card = false;
@@ -2384,6 +2387,195 @@ ce::DecorationResult BuildGitGutterDecorationResult(const ce::DiffResult& diff, 
   return result;
 }
 
+ce::DecorationResult BuildConflictDecorationResult(const std::vector<detail::GitConflictBlock>& blocks, bool dark,
+    Color current_accent, Color incoming_accent, Color base_accent, Color sep_accent) {
+  ce::DecorationResult result;
+  result.line_backgrounds.mode = ce::ApplyMode::ReplaceAll;
+  if (blocks.empty()) {
+    return result;
+  }
+  const Color cur_hdr = WithAlpha(current_accent, dark ? 0.30F : 0.22F);
+  const Color cur_body = WithAlpha(current_accent, dark ? 0.14F : 0.10F);
+  const Color cur_gutter = WithAlpha(current_accent, dark ? 0.36F : 0.26F);
+  const Color base_bg = WithAlpha(base_accent, dark ? 0.16F : 0.11F);
+  const Color base_gutter = WithAlpha(base_accent, dark ? 0.30F : 0.22F);
+  const Color sep_bg = WithAlpha(sep_accent, dark ? 0.22F : 0.14F);
+  const Color inc_hdr = WithAlpha(incoming_accent, dark ? 0.30F : 0.22F);
+  const Color inc_body = WithAlpha(incoming_accent, dark ? 0.14F : 0.10F);
+  const Color inc_gutter = WithAlpha(incoming_accent, dark ? 0.36F : 0.26F);
+
+  for (const auto& b : blocks) {
+    result.line_backgrounds.values[b.start_line] = ce::LineBackground{
+        .line_color = cur_hdr,
+        .gutter_color = cur_gutter,
+    };
+    const std::uint32_t cur_end = b.has_base ? b.base_line : b.separator_line;
+    for (std::uint32_t ln = b.start_line + 1; ln < cur_end; ++ln) {
+      result.line_backgrounds.values[ln] = ce::LineBackground{
+          .line_color = cur_body,
+          .gutter_color = cur_gutter,
+      };
+    }
+    if (b.has_base) {
+      for (std::uint32_t ln = b.base_line; ln < b.separator_line; ++ln) {
+        result.line_backgrounds.values[ln] = ce::LineBackground{
+            .line_color = base_bg,
+            .gutter_color = base_gutter,
+        };
+      }
+    }
+    result.line_backgrounds.values[b.separator_line] = ce::LineBackground{
+        .line_color = sep_bg,
+        .gutter_color = sep_bg,
+    };
+    for (std::uint32_t ln = b.separator_line + 1; ln < b.end_line; ++ln) {
+      result.line_backgrounds.values[ln] = ce::LineBackground{
+          .line_color = inc_body,
+          .gutter_color = inc_gutter,
+      };
+    }
+    result.line_backgrounds.values[b.end_line] = ce::LineBackground{
+        .line_color = inc_hdr,
+        .gutter_color = inc_gutter,
+    };
+  }
+  return result;
+}
+
+[[huxerui::composable]]
+View EditorMergeConflictBar(std::vector<detail::GitConflictBlock> blocks,
+    std::size_t active_index, bool is_git_conflicted, bool is_read_only,
+    std::function<void(std::size_t)> on_jump, std::function<void(detail::GitConflictChoice)> on_resolve_block,
+    std::function<void()> on_save_mark_resolved) {
+  namespace s = ::huxerui_ide::strings;
+  if (blocks.empty() && !is_git_conflicted) {
+    return View{};
+  }
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = UseIdePalette(theme);
+  const bool compact = UseViewportClass() == ViewportClass::Compact;
+
+  if (blocks.empty()) {
+    const auto ok_icon = ResolveIdeIcon("circle_check", 13.5F);
+    const std::string lbl_cleared = UseIdeString(s::git_conflict_all_cleared, "All conflict markers resolved");
+    const std::string lbl_mark = UseIdeString(s::git_save_mark_resolved, "Save & Mark Resolved");
+    return Column {
+      Row {
+        ok_icon ? View(Image(*ok_icon).Tint(pal.git_added).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+        Text(lbl_cleared)
+            .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
+                             .foreground = theme.colors.on_surface})
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
+            .With(Grow()),
+        Button(lbl_mark)
+            .With(
+                Frame{.height = 22.0F},
+                Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+                Background{pal.git_added},
+                Foreground(Color::White()),
+                Border(Color::Transparent(), 0.0F),
+                CornerRadius(4.0F)
+            )
+            .OnClick(std::move(on_save_mark_resolved))
+            .Key("editor-conflict-mark-resolved"),
+      }.With(
+          Frame{.height = 32.0F},
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          Spacing(8.0F),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background{WithAlpha(pal.git_added, dark ? 0.14F : 0.10F)}
+      ),
+      Divider(),
+    }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-conflict-bar");
+  }
+
+  const std::size_t idx = std::min(active_index, blocks.size() - 1U);
+  const auto& blk = blocks[idx];
+  const auto warn_icon = ResolveIdeIcon("warning", 13.5F);
+  const auto prev_icon = ResolveIdeIcon("chevron_up", 12.5F);
+  const auto next_icon = ResolveIdeIcon("chevron_down", 12.5F);
+
+  const std::string count_lbl =
+      UseIdeFormat(StringVariant::Format(s::git_conflict_count_fmt, idx + 1U, blocks.size()),
+                   "Conflict " + std::to_string(idx + 1U) + " / " + std::to_string(blocks.size()));
+  const std::string tip_prev = UseIdeString(s::git_conflict_prev_tooltip, "Previous Conflict");
+  const std::string tip_next = UseIdeString(s::git_conflict_next_tooltip, "Next Conflict");
+  const std::string lbl_cur = UseIdeString(s::git_accept_current, "Accept Current");
+  const std::string lbl_inc = UseIdeString(s::git_accept_incoming, "Accept Incoming");
+  const std::string lbl_both = UseIdeString(s::git_accept_both, "Accept Both");
+
+  std::string side_hint;
+  if (!compact && (!blk.current_label.empty() || !blk.incoming_label.empty())) {
+    side_hint = (blk.current_label.empty() ? "HEAD" : blk.current_label) + " ↔ " +
+                (blk.incoming_label.empty() ? "incoming" : blk.incoming_label);
+  }
+
+  auto make_pill = [&](std::string text, Color tint, std::string key, detail::GitConflictChoice choice) -> View {
+    return Button(std::move(text))
+        .With(
+            Frame{.height = 22.0F},
+            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+            Background{WithAlpha(tint, dark ? 0.22F : 0.14F)},
+            Foreground(tint),
+            Border(WithAlpha(tint, dark ? 0.40F : 0.30F), 1.0F),
+            CornerRadius(4.0F),
+            Enabled(!is_read_only)
+        )
+        .OnClick([on_resolve_block, choice] {
+          if (on_resolve_block) on_resolve_block(choice);
+        })
+        .Key(std::move(key));
+  };
+
+  return Column {
+    Row {
+      warn_icon ? View(Image(*warn_icon).Tint(pal.git_warning).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+      Text(count_lbl)
+          .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1),
+      blocks.size() > 1U && prev_icon
+          ? View(IconButton(*prev_icon, tip_prev)
+                     .With(Tooltip(tip_prev))
+                     .OnClick([on_jump, idx, count = blocks.size()] {
+                       const std::size_t prev = (idx == 0) ? (count - 1U) : (idx - 1U);
+                       if (on_jump) on_jump(prev);
+                     })
+                     .Key("editor-conflict-prev"))
+          : View{},
+      blocks.size() > 1U && next_icon
+          ? View(IconButton(*next_icon, tip_next)
+                     .With(Tooltip(tip_next))
+                     .OnClick([on_jump, idx, count = blocks.size()] {
+                       const std::size_t next = (idx + 1U) % count;
+                       if (on_jump) on_jump(next);
+                     })
+                     .Key("editor-conflict-next"))
+          : View{},
+      !side_hint.empty()
+          ? View(Text(side_hint)
+                     .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                     .LineLimit(1)
+                     .Overflow(TextOverflow::Ellipsis)
+                     .With(Grow()))
+          : Spacer().With(Grow()),
+      make_pill(lbl_cur, pal.git_added, "editor-conflict-accept-current", detail::GitConflictChoice::Current),
+      make_pill(lbl_inc, theme.colors.primary, "editor-conflict-accept-incoming", detail::GitConflictChoice::Incoming),
+      make_pill(lbl_both, theme.colors.on_surface_variant, "editor-conflict-accept-both",
+                detail::GitConflictChoice::Both),
+    }.With(
+        Frame{.height = 32.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{WithAlpha(pal.git_warning, dark ? 0.14F : 0.09F)}
+    ),
+    Divider(),
+  }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-conflict-bar");
+}
+
 std::optional<ce::TextEdit> BuildRevertHunkEdit(const ce::DiffHunk& hunk, const std::vector<std::string>& head_lines,
     const ce::Document& doc) {
   const std::size_t total_lines = doc.GetLineCount();
@@ -2813,13 +3005,23 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const GitRepositorySummary git_summary = runtime->Git()->ObservableStatus();
   const std::string git_refresh_key =
       (git_summary.is_repository ? "1|" : "0|") + git_summary.work_directory_uri + "|" +
-      git_summary.branch_name + "|" + std::to_string(git_summary.changes.size());
+      git_summary.branch_name + "|" + std::to_string(git_summary.changes.size()) + "|" +
+      std::to_string(git_summary.conflict_count);
 
   auto git_gutter_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
   if (!git_gutter_deco_state.Get() && !doc->is_synthetic && !doc->is_large_file) {
     git_gutter_deco_state = std::make_shared<ce::PushDecorationProvider>(
         std::set<ce::DecorationType>{ce::DecorationType::LineBackground});
   }
+  auto conflict_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
+  if (!conflict_deco_state.Get() && !doc->is_synthetic && !doc->is_large_file) {
+    conflict_deco_state = std::make_shared<ce::PushDecorationProvider>(
+        std::set<ce::DecorationType>{ce::DecorationType::LineBackground});
+  }
+  auto conflict_blocks_state = UseState<std::vector<detail::GitConflictBlock>>(
+      (!doc->is_synthetic && !doc->is_large_file) ? detail::GitInternal::ParseConflictBlocks(doc->text)
+                                                  : std::vector<detail::GitConflictBlock>{});
+  auto active_conflict_idx = UseState<std::size_t>(0);
   auto debug_deco_state = UseState<std::shared_ptr<ce::PushDecorationProvider>>(nullptr);
   if (!debug_deco_state.Get() && !doc->is_synthetic) {
     debug_deco_state = std::make_shared<ce::PushDecorationProvider>(
@@ -2859,6 +3061,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto semantic_deco = semantic_deco_state.Get();
   const auto inlay_deco = inlay_deco_state.Get();
   const auto git_gutter_deco = git_gutter_deco_state.Get();
+  const auto conflict_deco = conflict_deco_state.Get();
   const auto debug_deco = debug_deco_state.Get();
   const std::string norm_uri = NormalizeUri(uri);
 
@@ -2866,6 +3069,32 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   state->git_added_color = pal.git_added;
   state->git_modified_color = pal.git_modified;
   state->git_deleted_color = pal.git_deleted;
+  state->conflict_incoming_color = theme.colors.primary;
+  state->conflict_base_color = pal.git_warning;
+  state->conflict_sep_color = pal.muted_text;
+
+  auto refresh_conflicts = [controller, state, conflict_deco, conflict_blocks_state, active_conflict_idx]() {
+    std::string live_text;
+    if (const auto active_doc = controller.GetDocument()) {
+      live_text = active_doc->GetText();
+    } else if (state->bound_document) {
+      live_text = state->bound_document->GetText();
+    }
+    auto parsed = detail::GitInternal::ParseConflictBlocks(live_text);
+    if (conflict_deco) {
+      conflict_deco->Publish(BuildConflictDecorationResult(
+          parsed, state->dark_theme, state->git_added_color, state->conflict_incoming_color,
+          state->conflict_base_color, state->conflict_sep_color));
+    }
+    if (conflict_blocks_state.Get() != parsed) {
+      if (!parsed.empty() && active_conflict_idx.Get() >= parsed.size()) {
+        active_conflict_idx = parsed.size() - 1U;
+      } else if (parsed.empty() && active_conflict_idx.Get() != 0U) {
+        active_conflict_idx = 0U;
+      }
+      conflict_blocks_state = std::move(parsed);
+    }
+  };
 
   auto publish_git_gutter = [runtime, norm_uri, git_gutter_deco, state]() {
     if (git_gutter_deco) {
@@ -3005,10 +3234,11 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     }
   }, semantic_enabled);
 
-  Lifecycle([state, is_dark_theme, publish_debug, publish_git_gutter] {
+  Lifecycle([state, is_dark_theme, publish_debug, publish_git_gutter, refresh_conflicts] {
     state->dark_theme = is_dark_theme;
     publish_debug();
     publish_git_gutter();
+    refresh_conflicts();
   }, is_dark_theme);
 
   auto current_cursor_pos = [controller]() -> TextPosition {
@@ -3272,9 +3502,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   };
 
   Lifecycle([runtime, uri, norm_uri, doc, cached, controller, state, tasks, loading_large, semantic_deco, inlay_deco,
-             publish_diagnostics, publish_debug, publish_git_gutter, schedule_git_diff_recompute, invoke_show_hover,
-             invoke_goto_def, invoke_find_refs, invoke_rename, invoke_quick_fix, invoke_signature_help,
-             invoke_format_document, dismiss_editor_overlays] {
+             publish_diagnostics, publish_debug, publish_git_gutter, schedule_git_diff_recompute, refresh_conflicts,
+             invoke_show_hover, invoke_goto_def, invoke_find_refs, invoke_rename, invoke_quick_fix,
+             invoke_signature_help, invoke_format_document, dismiss_editor_overlays] {
     // Asynchronous zero-copy mmap open for large files (> policy threshold) once per URI lifetime.
     if (doc->is_large_file && !cached->loaded_from_disk) {
       tasks.Launch([runtime, uri, doc, controller, loading_large]() -> Task<void> {
@@ -3465,7 +3695,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
 
     // Subscribe to DocumentEventBus to reflect external edits from other panes/providers or disk reloads.
     state->bus_subscription = runtime->Documents()->EventBus().Subscribe(
-        [runtime, uri, state, controller](const DocumentEvent& evt) {
+        [runtime, uri, state, controller, refresh_conflicts](const DocumentEvent& evt) {
           if (evt.kind != DocumentEventKind::DidChange || evt.uri != uri || evt.origin_view_id == state->pane_id ||
               evt.changes.empty()) {
             return;
@@ -3490,6 +3720,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
               (void)controller.GotoPosition(ce::TextPosition{target_line, target_col});
             }
             state->applying_external_sync = false;
+            refresh_conflicts();
             return;
           }
           std::vector<ce::TextEdit> edits;
@@ -3512,6 +3743,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
           state->applying_external_sync = true;
           (void)controller.ApplyTextEdits(std::move(edits));
           state->applying_external_sync = false;
+          refresh_conflicts();
         }
     );
 
@@ -3568,6 +3800,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   if (git_gutter_deco_state.Get()) {
     options.decoration_providers.push_back(git_gutter_deco_state.Get());
   }
+  if (conflict_deco_state.Get()) {
+    options.decoration_providers.push_back(conflict_deco_state.Get());
+  }
   if (debug_deco_state.Get()) {
     options.decoration_providers.push_back(debug_deco_state.Get());
   }
@@ -3582,8 +3817,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                     .With(Grow())
                     .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only,
                                                            is_synthetic, publish_diagnostics, publish_debug,
-                                                           publish_git_gutter] {
+                                                           publish_git_gutter, refresh_conflicts] {
                       state->ready = true;
+                      refresh_conflicts();
                       (void)controller.SetEditorIconProvider([](std::string_view icon_id) {
                         return ResolveDebugGutterImageAsset(icon_id);
                       });
@@ -3750,7 +3986,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                         }
                     )
                     .On<ce::EditorEvents::CursorChanged>(
-                        [runtime, uri, state, signature_overlay](const ce::CursorChangedEvent& evt) {
+                        [runtime, uri, state, signature_overlay, conflict_blocks_state,
+                         active_conflict_idx](const ce::CursorChangedEvent& evt) {
                           const TextPosition pos{
                               static_cast<std::uint32_t>(evt.cursor_position.line),
                               static_cast<std::uint32_t>(evt.cursor_position.column),
@@ -3765,11 +4002,21 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           if (const auto sig = signature_overlay.Get(); sig && sig->trigger_line != pos.line) {
                             signature_overlay = std::nullopt;
                           }
+                          const auto blocks = conflict_blocks_state.Get();
+                          for (std::size_t i = 0; i < blocks.size(); ++i) {
+                            if (pos.line >= blocks[i].start_line && pos.line <= blocks[i].end_line) {
+                              if (active_conflict_idx.Get() != i) {
+                                active_conflict_idx = i;
+                              }
+                              break;
+                            }
+                          }
                         }
                     )
                     .On<ce::EditorEvents::TextChanged>(
                         [runtime, uri, lang_id = doc->language_id, state, hover_overlay, signature_overlay,
-                         invoke_signature_help, schedule_git_diff_recompute](const ce::TextChangedEvent& evt) {
+                         invoke_signature_help, schedule_git_diff_recompute, refresh_conflicts](
+                            const ce::TextChangedEvent& evt) {
                           if (state->applying_external_sync) {
                             return;
                           }
@@ -3779,6 +4026,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           const auto changes = ConvertChanges(evt);
                           (void)runtime->Documents()->UpdateDocumentText(uri, std::nullopt, changes, state->pane_id);
                           schedule_git_diff_recompute(false);
+                          refresh_conflicts();
 
                           if (changes.size() == 1U && changes.front().text.size() == 1U) {
                             const std::string& ch = changes.front().text;
@@ -4025,7 +4273,109 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
-  return editor_with_find;
+  const auto conflict_blocks = conflict_blocks_state.Get();
+  const auto repo_rel_path = ResolveGitRepoRelativePath(*runtime->Git(), norm_uri);
+  bool is_git_conflicted = false;
+  if (repo_rel_path && git_summary.is_repository) {
+    for (const auto& ch : git_summary.changes) {
+      if (ch.conflicted && ch.path == *repo_rel_path) {
+        is_git_conflicted = true;
+        break;
+      }
+    }
+  }
+  View conflict_bar;
+  if (!conflict_blocks.empty() || is_git_conflicted) {
+    const std::size_t cur_idx =
+        conflict_blocks.empty() ? 0U : std::min<std::size_t>(active_conflict_idx.Get(), conflict_blocks.size() - 1U);
+    conflict_bar = EditorMergeConflictBar(
+        conflict_blocks,
+        cur_idx,
+        is_git_conflicted,
+        is_read_only,
+        [controller, conflict_blocks, active_conflict_idx](std::size_t next_idx) {
+          if (next_idx < conflict_blocks.size()) {
+            active_conflict_idx = next_idx;
+            (void)controller.GotoPosition(ce::TextPosition{conflict_blocks[next_idx].start_line, 0});
+          }
+        },
+        [runtime, uri, controller, state, conflict_blocks, cur_idx, refresh_conflicts,
+         schedule_git_diff_recompute](detail::GitConflictChoice choice) {
+          if (cur_idx >= conflict_blocks.size()) {
+            return;
+          }
+          std::string live_text;
+          if (const auto live_doc = controller.GetDocument()) {
+            live_text = live_doc->GetText();
+          } else if (state->bound_document) {
+            live_text = state->bound_document->GetText();
+          }
+          auto edit = detail::GitInternal::BuildConflictResolutionEdit(live_text, conflict_blocks[cur_idx], choice);
+          if (!edit) {
+            return;
+          }
+          std::vector<ce::TextEdit> ce_edits;
+          ce_edits.push_back(ce::TextEdit{
+              ce::TextRange{
+                  ce::TextPosition{edit->range.start.line, edit->range.start.column},
+                  ce::TextPosition{edit->range.end.line, edit->range.end.column},
+              },
+              edit->new_text,
+          });
+          std::vector<DocumentChange> doc_changes;
+          doc_changes.push_back(DocumentChange{.range = edit->range, .text = edit->new_text});
+          state->applying_external_sync = true;
+          const bool applied = controller.ApplyTextEdits(std::move(ce_edits));
+          state->applying_external_sync = false;
+          if (applied) {
+            std::optional<std::string> full_text;
+            if (const auto live_doc = controller.GetDocument()) {
+              full_text = live_doc->GetText();
+            }
+            (void)runtime->Documents()->UpdateDocumentText(uri, std::move(full_text), std::move(doc_changes),
+                                                           state->pane_id);
+            refresh_conflicts();
+            schedule_git_diff_recompute(true);
+          }
+        },
+        [runtime, uri, tasks, rel = repo_rel_path.value_or(std::string{})] {
+          if (rel.empty()) {
+            return;
+          }
+          tasks.Launch([runtime, uri, rel]() -> Task<void> {
+            auto saved = co_await runtime->SaveDocumentAsync(uri, SaveDocumentOptions{
+                .is_auto_save = false,
+                .run_save_actions = false,
+                .refresh_git = false,
+            });
+            if (!saved.Succeeded()) {
+              runtime->Workbench()->SetStatusMessage(
+                  StringVariant::Format(::huxerui_ide::strings::msg_save_failed_fmt, saved.Error().message), true);
+              co_return;
+            }
+            auto res = co_await runtime->Git()->ResolveConflictAsync(rel, GitConflictResolution::Worktree);
+            if (res.Succeeded()) {
+              runtime->Workbench()->SetStatusMessage(
+                  StringVariant::Format(::huxerui_ide::strings::msg_git_conflict_resolved_fmt, rel), false);
+            } else {
+              runtime->Workbench()->SetStatusMessage(
+                  StringVariant::Format(::huxerui_ide::strings::msg_git_conflict_resolve_failed_fmt,
+                                        res.Error().message),
+                  true);
+            }
+          });
+        }
+    );
+  }
+
+  // Keep stable keyed child slots regardless of whether the merge conflict bar is visible so
+  // toggling conflict state never shifts child indices or re-attaches CodeEditor's controller.
+  return Column {
+    Column {std::move(conflict_bar)}
+        .With(CrossAlign(CrossAxisAlignment::Stretch))
+        .Key("editor-conflict-bar-slot"),
+    std::move(editor_with_find).Key("editor-surface-host"),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 #else
   auto editing = UseState(TextEditingValue{.text = detail::SanitizeUtf8Lossy(doc->text)});
   return Column {

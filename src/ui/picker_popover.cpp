@@ -22,6 +22,15 @@ namespace {
 constexpr std::size_t kSearchAutoThreshold = 8U;
 constexpr std::size_t kInlineVariantMaxChars = 12U;
 
+struct PickerRowAction final {
+  std::string key;
+  std::string icon_id;
+  std::string label;
+  std::string tooltip;
+  bool danger = false;
+  std::function<void()> on_click;
+};
+
 struct PickerItem final {
   std::string key;
   std::string label;
@@ -31,6 +40,7 @@ struct PickerItem final {
   bool selected = false;
   bool enabled = true;
   std::function<void()> on_select;
+  std::vector<PickerRowAction> actions;
 };
 
 struct PickerScrollInit final {
@@ -235,6 +245,34 @@ View PickerRowView(PickerItem item, bool highlighted, float row_height, std::fun
 
   const auto lead_icon = item.icon_id.empty() ? std::nullopt : ResolveIdeIcon(item.icon_id, 13.5F);
   const auto check_icon = item.selected ? ResolveIdeIcon("check", 13.5F) : std::nullopt;
+  const auto menu = UseMenu();
+  const auto row_anchor = UseViewHandle();
+
+  View trailing_actions;
+  if (!item.actions.empty() && lit) {
+    std::vector<View> btns;
+    btns.reserve(item.actions.size());
+    for (const auto& act : item.actions) {
+      auto act_icon = ResolveIdeIcon(act.icon_id, 12.5F);
+      const Color act_tint = act.danger ? theme.colors.error : pal.muted_text;
+      View btn = Stack {
+        act_icon ? View(Image(*act_icon).Tint(act_tint).With(Frame{.width = 12.5F, .height = 12.5F})) : View{},
+      }.With(
+          Frame{.width = 20.0F, .height = 20.0F},
+          Align(HorizontalAlignment::Center, VerticalAlignment::Center),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand)
+      ).OnClick(act.on_click);
+      if (!act.key.empty()) {
+        btn = std::move(btn).Key(act.key);
+      }
+      if (!act.tooltip.empty()) {
+        btn = std::move(btn).With(Tooltip(act.tooltip));
+      }
+      btns.push_back(std::move(btn));
+    }
+    trailing_actions = Row(std::move(btns)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
+  }
 
   View row = Row {
     // Fixed 16dp leading icon slot so every item's text stays cleanly column-aligned.
@@ -253,6 +291,7 @@ View PickerRowView(PickerItem item, bool highlighted, float row_height, std::fun
                                     .foreground = (highlighted && is_m3) ? fg : pal.muted_text})
                    .LineLimit(1))
         : View{},
+    std::move(trailing_actions),
     // Fixed 14dp trailing check slot so checkmarks never shift leading icons or labels.
     Stack {
       check_icon ? View(Image(*check_icon).Tint(check_tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
@@ -264,7 +303,8 @@ View PickerRowView(PickerItem item, bool highlighted, float row_height, std::fun
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
       CornerRadius(is_m3 ? 8.0F : (is_flat ? 4.0F : 6.0F)),
-      PointerCursor(item.enabled ? PointerCursorKind::Hand : PointerCursorKind::Default)
+      PointerCursor(item.enabled ? PointerCursorKind::Hand : PointerCursorKind::Default),
+      row_anchor
   );
 
   if (!item.key.empty()) {
@@ -281,6 +321,18 @@ View PickerRowView(PickerItem item, bool highlighted, float row_height, std::fun
                   hovered = false;
                 }
               });
+    if (!item.actions.empty()) {
+      auto actions_copy = item.actions;
+      row = std::move(row).On<ViewEvents::ContextMenuRequested>(
+          [menu, actions_copy = std::move(actions_copy)](Point pt) {
+            std::vector<MenuEntry> entries;
+            entries.reserve(actions_copy.size());
+            for (const auto& act : actions_copy) {
+              entries.push_back(MakeIdeMenuItem(act.icon_id, act.label.empty() ? act.tooltip : act.label, act.on_click));
+            }
+            menu.ShowAt(pt, std::move(entries));
+          });
+    }
   }
   return Row {std::move(row).With(Grow())}.With(
       Frame{.height = row_height},
@@ -1284,21 +1336,116 @@ View RunConfigurationPopoverView(std::shared_ptr<IdeRuntime> runtime, PopupConte
 [[huxerui::composable]]
 View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime, std::vector<GitBranchInfo> branches,
     PickerFooterAction footer_action, std::function<void(const std::string&)> on_switched, PopupContext ctx) {
+  namespace s = ::huxerui_ide::strings;
   const bool compact = UseViewportClass() == ViewportClass::Compact;
-  // Launch branch-switch coroutines on the application scope so dismissing the popover never cancels them.
+  // Launch branch coroutines on the application scope so dismissing the popover never cancels them.
   const auto tasks = UseApplicationTaskScope();
+  const auto dialog = UseDialog();
 
-  std::vector<PickerItem> items;
-  items.reserve(branches.size());
+  std::vector<GitBranchInfo> local_branches;
+  std::vector<GitBranchInfo> remote_branches;
+  std::string current_branch = runtime->Git()->Snapshot().branch_name;
   for (const auto& b : branches) {
     if (b.is_remote) {
-      continue;
+      if (b.name.ends_with("/HEAD")) {
+        continue;
+      }
+      remote_branches.push_back(b);
+    } else {
+      if (b.is_current) {
+        current_branch = b.name;
+      }
+      local_branches.push_back(b);
     }
+  }
+
+  const std::string lbl_local = UseIdeString(s::git_branches_local, "LOCAL");
+  const std::string lbl_remote = UseIdeString(s::git_branches_remote, "REMOTE");
+  const std::string tip_merge = UseIdeString(s::git_branch_merge_tooltip, "Merge into Current Branch");
+  const std::string tip_delete = UseIdeString(s::git_branch_delete_tooltip, "Delete Local Branch");
+  const std::string lbl_merge_into =
+      current_branch.empty()
+          ? tip_merge
+          : UseIdeFormat(StringVariant::Format(s::git_branch_merge_into_fmt, current_branch),
+                         "Merge into " + current_branch);
+  const std::string del_title = UseIdeString(s::git_branch_delete_title, "Delete Branch?");
+  const std::string del_confirm = UseIdeString(s::common_delete, "Delete");
+  const std::string cancel_lbl = UseIdeString(s::common_cancel, "Cancel");
+
+  std::vector<PickerItem> items;
+  items.reserve(local_branches.size() + remote_branches.size() + 2U);
+
+  const bool show_sections = !remote_branches.empty();
+  if (show_sections && !local_branches.empty()) {
+    items.push_back(PickerItem{
+        .key = "branch-section-local",
+        .label = lbl_local,
+        .is_section_header = true,
+    });
+  }
+
+  for (const auto& b : local_branches) {
     const std::string name = b.name;
     const bool is_current = b.is_current;
+    std::vector<PickerRowAction> actions;
+    if (!is_current) {
+      actions.push_back(PickerRowAction{
+          .key = "branch-merge-" + name,
+          .icon_id = "git_merge",
+          .label = lbl_merge_into,
+          .tooltip = lbl_merge_into,
+          .danger = false,
+          .on_click = [runtime, tasks, name, ctx] {
+            (void)ctx.Dismiss();
+            tasks.Launch([runtime, name]() -> Task<void> {
+              auto res = co_await runtime->Git()->MergeBranchAsync(name);
+              if (!res.Succeeded()) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_merge_failed_fmt, res.Error().message), true);
+                co_return;
+              }
+              co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+              if (res->has_conflicts) {
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_merge_conflicts_fmt, res->summary.conflict_count), true);
+                runtime->Workbench()->ShowPanel("ide.git", false);
+              } else {
+                runtime->Workbench()->SetStatusMessage(StringVariant::Format(s::msg_git_merged_fmt, name), false);
+              }
+            });
+          },
+      });
+      actions.push_back(PickerRowAction{
+          .key = "branch-delete-" + name,
+          .icon_id = "trash",
+          .label = tip_delete,
+          .tooltip = tip_delete,
+          .danger = true,
+          .on_click = [runtime, tasks, dialog, name, ctx, del_title, del_confirm, cancel_lbl] {
+            (void)ctx.Dismiss();
+            const std::string body =
+                GetIdeFormat(runtime.get(), StringVariant::Format(s::git_branch_delete_body_fmt, name),
+                             "Delete local branch \"" + name + "\"?");
+            dialog.Show(del_title, body, del_confirm, cancel_lbl, [runtime, tasks, name] {
+              tasks.Launch([runtime, name]() -> Task<void> {
+                auto res = co_await runtime->Git()->DeleteBranchAsync(name);
+                if (res.Succeeded()) {
+                  runtime->Workbench()->SetStatusMessage(
+                      StringVariant::Format(s::msg_git_branch_deleted_fmt, name), false);
+                } else {
+                  runtime->Workbench()->SetStatusMessage(
+                      StringVariant::Format(s::msg_git_branch_delete_failed_fmt, res.Error().message), true);
+                }
+              });
+            });
+          },
+      });
+    }
+
     items.push_back(PickerItem{
         .key = "branch-item-" + name,
         .label = name,
+        .secondary = b.upstream,
         .icon_id = "git_branch",
         .selected = is_current,
         .enabled = true,
@@ -1308,7 +1455,9 @@ View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime, std::vector<GitBr
                              tasks.Launch([runtime, name, on_switched]() -> Task<void> {
                                auto sw = co_await runtime->Git()->SwitchBranchAsync(name);
                                if (sw.Succeeded()) {
-                                 runtime->Workbench()->SetStatusMessage("Switched to " + name);
+                                 co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+                                 runtime->Workbench()->SetStatusMessage(
+                                     StringVariant::Format(s::msg_git_checked_out_fmt, name), false);
                                  if (on_switched) {
                                    on_switched(name);
                                  }
@@ -1317,7 +1466,41 @@ View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime, std::vector<GitBr
                                }
                              });
                            }),
+        .actions = std::move(actions),
     });
+  }
+
+  if (!remote_branches.empty()) {
+    items.push_back(PickerItem{
+        .key = "branch-section-remote",
+        .label = lbl_remote,
+        .is_section_header = true,
+    });
+    for (const auto& b : remote_branches) {
+      const std::string name = b.name;
+      items.push_back(PickerItem{
+          .key = "branch-remote-" + name,
+          .label = name,
+          .icon_id = "globe",
+          .selected = false,
+          .enabled = true,
+          .on_select = [runtime, tasks, name, on_switched] {
+            tasks.Launch([runtime, name, on_switched]() -> Task<void> {
+              auto res = co_await runtime->Git()->CheckoutRemoteBranchAsync(name);
+              if (res.Succeeded()) {
+                co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*runtime);
+                runtime->Workbench()->SetStatusMessage(
+                    StringVariant::Format(s::msg_git_checked_out_fmt, res->branch_name), false);
+                if (on_switched) {
+                  on_switched(res->branch_name);
+                }
+              } else {
+                runtime->Workbench()->SetStatusMessage(res.Error().message, true);
+              }
+            });
+          },
+      });
+    }
   }
 
   View footer_view;
@@ -1328,12 +1511,11 @@ View GitBranchPopoverView(std::shared_ptr<IdeRuntime> runtime, std::vector<GitBr
     }.With(CrossAlign(CrossAxisAlignment::Stretch));
   }
 
-  namespace s = ::huxerui_ide::strings;
   return IdePickerCard(
       std::move(items),
       ctx,
-      compact ? 256.0F : 276.0F,
-      compact ? 184.0F : 284.0F,
+      compact ? 270.0F : 304.0F,
+      compact ? 210.0F : 320.0F,
       UseIdeString(s::picker_filter_branches, "Filter branches..."),
       UseIdeString(s::picker_no_branches, "No Git branches available."),
       "git-branch-popover",

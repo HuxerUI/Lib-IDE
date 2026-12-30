@@ -110,6 +110,12 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "arrow_down") return ic::ToVectorAsset(ic::arrow_down, opts);
   if (icon_id == "arrow_left") return ic::ToVectorAsset(ic::arrow_left, opts);
   if (icon_id == "arrow_right") return ic::ToVectorAsset(ic::arrow_right, opts);
+  if (icon_id == "cloud_upload") return ic::ToVectorAsset(ic::cloud_upload, opts);
+  if (icon_id == "cloud_download") return ic::ToVectorAsset(ic::cloud_download, opts);
+  if (icon_id == "download") return ic::ToVectorAsset(ic::download, opts);
+  if (icon_id == "upload") return ic::ToVectorAsset(ic::upload, opts);
+  if (icon_id == "lock") return ic::ToVectorAsset(ic::lock, opts);
+  if (icon_id == "skip_forward") return ic::ToVectorAsset(ic::skip_forward, opts);
   if (icon_id == "collapse_all") return ic::ToVectorAsset(ic::chevrons_down_up, opts);
   if (icon_id == "expand_all") return ic::ToVectorAsset(ic::chevrons_up_down, opts);
   if (icon_id == "settings") return ic::ToVectorAsset(ic::settings, opts);

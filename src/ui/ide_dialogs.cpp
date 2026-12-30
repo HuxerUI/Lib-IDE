@@ -9,6 +9,7 @@
 #include <huxerui/huxerui.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -331,6 +332,131 @@ View SaveUntitledDialogBody(std::string initial_path, DialogContext ctx,
             if (on_cancel) on_cancel();
           }),
       Button(save_lbl)
+          .With(
+              Frame{.height = 30.0F},
+              Background{theme.colors.primary},
+              Foreground(theme.colors.on_primary),
+              Border(Color::Transparent(), 0.0F),
+              CornerRadius(btn_radius)
+          )
+          .OnClick(submit),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(
+      Frame{.width = 430.0F, .max_width = 460.0F},
+      Padding(EdgeInsets::All(18.0F)),
+      Spacing(12.0F),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{pal.elevated_bg},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
+      CornerRadius(card_radius),
+      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.50F : 0.18F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
+  );
+}
+
+[[huxerui::composable]]
+View GitCredentialsDialogBody(detail::GitAuthPrompt prompt, DialogContext ctx,
+    std::function<void(std::optional<detail::GitAuthCredentials>)> deliver) {
+  namespace s = ::huxerui_ide::strings;
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float card_radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 12.0F);
+  const float btn_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
+
+  const auto username = UseState(TextEditingValue{.text = prompt.suggested_username});
+  const auto password = UseState(TextEditingValue{});
+  const auto user_focus = UseViewHandle();
+  const auto pass_focus = UseViewHandle();
+  const bool has_suggested = !prompt.suggested_username.empty();
+  Lifecycle([user_focus, pass_focus, has_suggested] {
+    if (has_suggested) {
+      pass_focus.RequestFocus();
+    } else {
+      user_focus.RequestFocus();
+    }
+  });
+
+  const std::string title = UseIdeString(s::git_auth_title, "Git Authentication");
+  const std::string desc = UseIdeFormat(StringVariant::Format(s::git_auth_desc_fmt, prompt.endpoint),
+                                        "Enter credentials for " + prompt.endpoint);
+  const std::string rejected_msg =
+      UseIdeString(s::git_auth_rejected, "Previous credentials were rejected. Please try again.");
+  const std::string user_lbl = UseIdeString(s::git_auth_username, "Username");
+  const std::string user_ph = UseIdeString(s::git_auth_username_placeholder, "Username or email");
+  const std::string pass_lbl = UseIdeString(s::git_auth_password, "Password / Personal Access Token");
+  const std::string pass_ph = UseIdeString(s::git_auth_password_placeholder, "Token or password");
+  const std::string hint = UseIdeString(
+      s::git_auth_ephemeral_hint,
+      "Credentials stay in memory for this transfer only and are never saved in plaintext.");
+  const std::string cancel_lbl = UseIdeString(s::common_cancel, "Cancel");
+  const std::string sign_in_lbl = UseIdeString(s::git_auth_sign_in, "Sign In");
+
+  auto submit = [username, password, ctx, deliver] {
+    detail::GitAuthCredentials creds{
+        .username = username->text,
+        .password = password->text,
+    };
+    (void)ctx.Dismiss();
+    if (deliver) deliver(std::move(creds));
+  };
+
+  auto lock_icon = ResolveIdeIcon("lock", 15.0F);
+  return Column {
+    Row {
+      lock_icon ? View(Image(*lock_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
+                : View{},
+      Text(title)
+          .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface}),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Text(desc).Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant}),
+    prompt.rejected
+        ? View(
+              Column {
+                Text(rejected_msg)
+                    .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.error}),
+              }.With(
+                  Padding(EdgeInsets::Symmetric(10.0F, 7.0F)),
+                  Background{WithAlpha(theme.colors.error, dark ? 0.16F : 0.10F)},
+                  Border(WithAlpha(theme.colors.error, 0.35F), 1.0F),
+                  CornerRadius(6.0F)
+              )
+          )
+        : View{},
+    Column {
+      Text(user_lbl)
+          .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface_variant}),
+      TextField(username)
+          .Placeholder(user_ph)
+          .OnChanged([username](const TextEditingValue& val) { username = val; })
+          .OnSubmitted([pass_focus] { pass_focus.RequestFocus(); })
+          .With(user_focus),
+    }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+    Column {
+      Text(pass_lbl)
+          .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface_variant}),
+      TextField(password)
+          .Placeholder(pass_ph)
+          .Secure(true)
+          .OnChanged([password](const TextEditingValue& val) { password = val; })
+          .OnSubmitted(submit)
+          .With(pass_focus),
+    }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+    Text(hint).Style(TextStyle{.font = Font::System(10.5F), .foreground = pal.muted_text}),
+    Row {
+      Spacer().With(Grow()),
+      Button(cancel_lbl)
+          .With(Frame{.height = 30.0F}, CornerRadius(btn_radius))
+          .OnClick([ctx, deliver] {
+            (void)ctx.Dismiss();
+            if (deliver) deliver(std::nullopt);
+          }),
+      Button(sign_in_lbl)
           .With(
               Frame{.height = 30.0F},
               Background{theme.colors.primary},
@@ -918,12 +1044,45 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
     ShowRunConfigurationsDialog(dialog, runtime, std::move(initial_config_id));
   };
 
+  auto git_auth_challenger = [dialog](detail::GitAuthPrompt prompt,
+                                      std::function<void(std::optional<detail::GitAuthCredentials>)> answer) {
+    auto answered = std::make_shared<std::atomic<bool>>(false);
+    auto deliver = [answered, answer = std::move(answer)](std::optional<detail::GitAuthCredentials> creds) {
+      if (!answered->exchange(true) && answer) {
+        answer(std::move(creds));
+      }
+    };
+    auto layer_id = std::make_shared<LayerId>();
+    *layer_id = dialog.Show(
+        DialogFactory([prompt = std::move(prompt), deliver](DialogContext ctx) -> View {
+          return GitCredentialsDialogBody(prompt, ctx, deliver);
+        }),
+        DialogOptions{
+            .dismiss_on_outside_press = true,
+            .dismiss_on_cancel = true,
+            .on_dismiss_request =
+                [dialog, layer_id, deliver] {
+                  deliver(std::nullopt);
+                  (void)dialog.Dismiss(*layer_id);
+                },
+        }
+    );
+  };
+
   Lifecycle(
       [runtime, dirty_close_presenter, save_untitled_presenter, workspace_edit_preview_presenter,
-       workspace_edit_undo_conflict_presenter, run_config_editor_presenter] {
+       workspace_edit_undo_conflict_presenter, run_config_editor_presenter, git_auth_challenger] {
         detail::RuntimeInternal::SetInteractivePresenters(*runtime, dirty_close_presenter, save_untitled_presenter,
             workspace_edit_preview_presenter, workspace_edit_undo_conflict_presenter, run_config_editor_presenter);
-        return [runtime] { detail::RuntimeInternal::ClearInteractivePresenters(*runtime); };
+        if (runtime->Git()) {
+          detail::GitInternal::SetAuthChallenger(*runtime->Git(), git_auth_challenger);
+        }
+        return [runtime] {
+          detail::RuntimeInternal::ClearInteractivePresenters(*runtime);
+          if (runtime->Git()) {
+            detail::GitInternal::SetAuthChallenger(*runtime->Git(), {});
+          }
+        };
       },
       runtime
   );

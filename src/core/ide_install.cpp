@@ -843,6 +843,21 @@ void RuntimeInternal::HandleWindowLifecycleInactive(IdeRuntime& runtime) {
   });
 }
 
+Task<void> RuntimeInternal::ReloadCleanOpenDocumentsAsync(IdeRuntime& runtime) {
+  if (!runtime.Documents()) {
+    co_return;
+  }
+  std::vector<std::string> uris;
+  for (const auto& doc : runtime.Documents()->OpenDocuments()) {
+    if (doc && doc->file && !doc->is_synthetic && !doc->is_untitled && !doc->is_large_file && !doc->IsDirty()) {
+      uris.push_back(doc->uri);
+    }
+  }
+  for (const auto& uri : uris) {
+    (void)co_await runtime.Documents()->ReloadFromDiskAsync(uri, false);
+  }
+}
+
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(IdeRuntime& runtime,
     const std::shared_ptr<DocumentModel>& doc) {
@@ -1063,7 +1078,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
   impl_->paths = std::make_shared<PathIndex>();
   impl_->search = std::make_shared<TextSearchService>(impl_->vfs);
   impl_->syntaxes = std::make_shared<SyntaxRegistry>();
-  impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
+  impl_->git = std::make_shared<IdeGitService>(impl_->vfs, task_scope);
   if (impl_->options.ignored_directories) {
     impl_->workspace->SetIgnoredDirectories(*impl_->options.ignored_directories);
   }
@@ -1500,6 +1515,22 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
         .kind = SettingKind::Bool,
         .default_value = true,
         .order = 20,
+    });
+    s.Register(SettingDescriptor{
+        .id = "git.pullMode",
+        .category = "Source Control",
+        .subcategory = sr::setting_sub_sync,
+        .title = sr::setting_git_pull_mode_title,
+        .description = sr::setting_git_pull_mode_desc,
+        .keywords = {"git", "pull", "merge", "rebase", "ff", "fast-forward", "sync", "拉取", "变基"},
+        .kind = SettingKind::Enum,
+        .default_value = std::string("merge"),
+        .enum_options = {
+            {.value = "merge", .label = sr::setting_git_pull_mode_merge},
+            {.value = "rebase", .label = sr::setting_git_pull_mode_rebase},
+            {.value = "ffOnly", .label = sr::setting_git_pull_mode_ff_only},
+        },
+        .order = 30,
     });
     s.Register(SettingDescriptor{
         .id = "workbench.showBreadcrumbs",
@@ -2726,6 +2757,176 @@ void IdeRuntime::RegisterCoreCommands() {
             return;
           }
           self->Workbench()->SetStatusMessage(s::msg_git_inline_unavailable, false);
+        }
+      }
+  );
+
+  auto run_pull = [weak_self](std::optional<GitPullMode> override_mode) {
+    if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+      GitPullMode mode = GitPullMode::Merge;
+      if (override_mode) {
+        mode = *override_mode;
+      } else {
+        const std::string cfg = self->Settings()->GetString("git.pullMode", "merge");
+        if (cfg == "rebase") {
+          mode = GitPullMode::Rebase;
+        } else if (cfg == "ffOnly") {
+          mode = GitPullMode::FastForwardOnly;
+        }
+      }
+      self->Workbench()->SetStatusMessage(s::msg_git_pulling, false);
+      self->impl_->app_task_scope->Launch([self, mode]() -> Task<void> {
+        auto res = co_await self->Git()->PullAsync(mode);
+        if (!res.Succeeded()) {
+          self->Workbench()->SetStatusMessage(
+              StringVariant::Format(s::msg_git_pull_failed_fmt, res.Error().message), true);
+          co_return;
+        }
+        co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*self);
+        if (res->has_conflicts) {
+          self->Workbench()->SetStatusMessage(
+              StringVariant::Format(s::msg_git_pull_conflicts_fmt, res->summary.conflict_count), true);
+          self->Workbench()->ShowPanel("ide.git", false);
+        } else if (res->message == "Already up to date") {
+          self->Workbench()->SetStatusMessage(s::msg_git_up_to_date, false);
+        } else {
+          self->Workbench()->SetStatusMessage(s::msg_git_pulled, false);
+        }
+      });
+    }
+  };
+
+  auto run_push = [weak_self]() {
+    if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+      const bool had_upstream = !self->Git()->Snapshot().upstream_name.empty();
+      self->Workbench()->SetStatusMessage(s::msg_git_pushing, false);
+      self->impl_->app_task_scope->Launch([self, had_upstream]() -> Task<void> {
+        auto res = co_await self->Git()->PushAsync({}, true);
+        if (!res.Succeeded()) {
+          self->Workbench()->SetStatusMessage(
+              StringVariant::Format(s::msg_git_push_failed_fmt, res.Error().message), true);
+          co_return;
+        }
+        if (had_upstream) {
+          self->Workbench()->SetStatusMessage(s::msg_git_pushed, false);
+        } else {
+          self->Workbench()->SetStatusMessage(
+              StringVariant::Format(s::msg_git_published_fmt, res->branch_name), false);
+        }
+      });
+    }
+  };
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.fetch",
+          .title = s::cmd_git_fetch,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->Workbench()->SetStatusMessage(s::msg_git_fetching, false);
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Git()->FetchAsync();
+            if (res.Succeeded()) {
+              self->Workbench()->SetStatusMessage(s::msg_git_fetched, false);
+            } else {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_git_fetch_failed_fmt, res.Error().message), true);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.pull",
+          .title = s::cmd_git_pull,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [run_pull](std::string_view) { run_pull(std::nullopt); }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.pullRebase",
+          .title = s::cmd_git_pull_rebase,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [run_pull](std::string_view) { run_pull(GitPullMode::Rebase); }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.push",
+          .title = s::cmd_git_push,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [run_push](std::string_view) { run_push(); }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.publishBranch",
+          .title = s::cmd_git_publish_branch,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [run_push](std::string_view) { run_push(); }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.continueOperation",
+          .title = s::cmd_git_continue_operation,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Git()->ContinueOperationAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_git_op_continue_failed_fmt, res.Error().message), true);
+              co_return;
+            }
+            co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*self);
+            if (res->has_conflicts) {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_git_op_continue_conflicts_fmt, res->summary.conflict_count), true);
+            } else {
+              self->Workbench()->SetStatusMessage(s::msg_git_op_continued, false);
+            }
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.git.abortOperation",
+          .title = s::cmd_git_abort_operation,
+          .category = s::cat_git,
+          .when = "hasLocalGit",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            auto res = co_await self->Git()->AbortOperationAsync();
+            if (!res.Succeeded()) {
+              self->Workbench()->SetStatusMessage(
+                  StringVariant::Format(s::msg_git_op_abort_failed_fmt, res.Error().message), true);
+              co_return;
+            }
+            co_await detail::RuntimeInternal::ReloadCleanOpenDocumentsAsync(*self);
+            self->Workbench()->SetStatusMessage(s::msg_git_op_aborted, false);
+          });
         }
       }
   );
