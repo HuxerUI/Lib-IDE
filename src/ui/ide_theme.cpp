@@ -581,7 +581,9 @@ struct IdeThemeRegistry::Impl final {
   }
 };
 
-IdeThemeRegistry::IdeThemeRegistry() : impl_(std::make_shared<Impl>()) {}
+IdeThemeRegistry::IdeThemeRegistry(std::string preferred_theme_id) : impl_(std::make_shared<Impl>()) {
+  impl_->preferred_id = std::move(preferred_theme_id);
+}
 
 IdeThemeRegistry::~IdeThemeRegistry() = default;
 
@@ -733,21 +735,6 @@ bool IdeThemeRegistry::SetActiveTheme(std::string_view id) {
     impl_->NotifyListeners();
   }
   return true;
-}
-
-void IdeThemeRegistry::SetPreferredThemeId(std::string_view id) {
-  bool activate_now = false;
-  {
-    std::lock_guard lock(impl_->mutex);
-    impl_->preferred_id = std::string(id);
-    if (!id.empty() && impl_->ContainsLocked(id) && impl_->active_id.Get() != id) {
-      activate_now = true;
-    }
-  }
-  if (activate_now) {
-    impl_->active_id.Set(std::string(id));
-    impl_->NotifyListeners();
-  }
 }
 
 bool IdeThemeRegistry::ToggleBrightness() {

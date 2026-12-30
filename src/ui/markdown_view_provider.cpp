@@ -39,7 +39,7 @@ std::string ResolveRelativeUri(std::string_view base_uri, std::string_view relat
   }
   std::string target(base_uri.substr(0, slash + 1));
   target.append(relative);
-  return VfsRegistry::NormalizeUri(target);
+  return NormalizeUri(target);
 }
 
 std::string TrimTrailingSingleNewline(std::string_view text) {
@@ -292,7 +292,7 @@ View RenderStandaloneImage(const markdown::MarkdownNode& node, const std::string
   if (!node.destination.empty() && !node.destination.starts_with("http://") &&
       !node.destination.starts_with("https://")) {
     const std::string resolved_uri = ResolveRelativeUri(base_uri, node.destination);
-    if (const auto local_path = VfsRegistry::UriToLocalPath(resolved_uri)) {
+    if (const auto local_path = UriToLocalPath(resolved_uri)) {
       std::error_code ec;
       if (std::filesystem::is_regular_file(*local_path, ec)) {
         try {
@@ -337,7 +337,7 @@ View RenderStandaloneImage(const markdown::MarkdownNode& node, const std::string
 
 struct MarkdownPreviewController final {
   WorkerSequence parser_sequence;
-  DocumentEventBus::Subscription bus_subscription;
+  IdeSubscription bus_subscription;
   TaskHandle pending_parse;
   std::atomic<std::uint64_t> generation{0};
 };

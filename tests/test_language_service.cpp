@@ -2,6 +2,8 @@
 #include <huxerui/ide.h>
 #include <huxerui/testing/ui_test.h>
 
+#include "../src/core/runtime_internal.h"
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -398,7 +400,6 @@ int main() {
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -425,7 +426,7 @@ int main() {
   EXPECT(low_primary->subscribe_count.load() == 0);
 
   // Opening a C++ file activates high-priority primary + supplement while suppressing low-priority primary.
-  const std::string main_uri = VfsRegistry::LocalPathToUri(main_cpp.string());
+  const std::string main_uri = LocalPathToUri(main_cpp.string());
   std::atomic<bool> doc_opened{false};
   app_scope->Launch([&]() -> Task<void> {
     auto res = co_await runtime->Documents()->OpenUriAsync(main_uri);
@@ -555,7 +556,7 @@ int main() {
   }));
 
   // ApplyWorkspaceEditsAsync also updates closed files on disk cleanly.
-  const std::string helper_uri = VfsRegistry::LocalPathToUri(helper_cpp.string());
+  const std::string helper_uri = LocalPathToUri(helper_cpp.string());
   std::atomic<bool> disk_edit_done{false};
   app_scope->Launch([&]() -> Task<void> {
     auto res = co_await runtime->Languages()->ApplyWorkspaceEditsAsync({
@@ -574,14 +575,14 @@ int main() {
   EXPECT(ReadTextFile(helper_cpp).find("int renamedVal = 42;") != std::string::npos);
 
   // Project compile environment update propagates cleanly into the active provider, preserving first-wins priority.
-  runtime->Languages()->UpdateWorkspaceEnvs({
+  ide::detail::LanguageInternal::UpdateWorkspaceEnvs(*runtime->Languages(), {
       sdk::LanguageWorkspaceEnv{
-          .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+          .workspace_root_uri = LocalPathToUri(ws_dir.string()),
           .language_id = "cpp",
           .properties = {{"cpp.compile_commands_dir", (ws_dir / "build").string()}},
       },
       sdk::LanguageWorkspaceEnv{
-          .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+          .workspace_root_uri = LocalPathToUri(ws_dir.string()),
           .language_id = "cpp",
           .properties = {{"cpp.compile_commands_dir", (ws_dir / "lower-priority-build").string()}},
       },
@@ -798,9 +799,9 @@ int main() {
         "        break\n"
     );
 
-    runtime->Languages()->UpdateWorkspaceEnvs({
+    ide::detail::LanguageInternal::UpdateWorkspaceEnvs(*runtime->Languages(), {
         sdk::LanguageWorkspaceEnv{
-            .workspace_root_uri = VfsRegistry::LocalPathToUri(ws_dir.string()),
+            .workspace_root_uri = LocalPathToUri(ws_dir.string()),
             .language_id = "rust",
             .properties = {{"sdk_inc", "/sdk/include"}},
         },
@@ -834,7 +835,7 @@ int main() {
 
     const auto rust_file = ws_dir / "src" / "lib.rs";
     WriteTextFile(rust_file, "fn main() {}\n");
-    const std::string rust_uri = VfsRegistry::LocalPathToUri(rust_file.string());
+    const std::string rust_uri = LocalPathToUri(rust_file.string());
 
     std::atomic<bool> lsp_verified{false};
     app_scope->Launch([&]() -> Task<void> {
@@ -938,7 +939,7 @@ int main() {
     }, 300));
 
     // Cleanly shut down stdio mock LSP server.
-    runtime->Languages()->ResetForWorkspaceChange();
+    ide::detail::LanguageInternal::ResetForWorkspaceChange(*runtime->Languages());
   }
 
   std::filesystem::remove_all(temp_dir, ec);

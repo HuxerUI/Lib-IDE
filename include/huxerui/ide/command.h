@@ -24,7 +24,6 @@
 #include <huxerui/event.h>
 #include <huxerui/resource.h>
 #include <huxerui/state.h>
-#include <huxerui/window.h>
 
 namespace huxerui::ide {
 
@@ -350,12 +349,6 @@ public:
 
   /// @brief Returns the active pending first chord when awaiting a second chord, or `std::nullopt`.
   std::optional<KeyChord> PendingChord() const;
-
-  /// @brief Binds all currently resolved single-chord shortcuts to a HuxerUI window via `WindowHandle::OnShortcut()`.
-  /// @note Must be invoked from an active composition (`[[huxerui::composable]]`) targeting `window`.
-  ///       `IdeWorkbench()` dispatches `CommandRegistry` shortcuts automatically without requiring this call.
-  /// @param window Target host window handle.
-  void BindShortcutsToWindow(const WindowHandle& window) const;
 
   // Fine-Grained Reactive Observables
 

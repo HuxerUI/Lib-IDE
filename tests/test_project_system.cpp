@@ -2,6 +2,8 @@
 #include <huxerui/ide.h>
 #include <huxerui/testing/ui_test.h>
 
+#include "../src/core/runtime_internal.h"
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -110,7 +112,7 @@ public:
   }
 
   Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
-    const auto local = VfsRegistry::UriToLocalPath(directory_uri);
+    const auto local = UriToLocalPath(directory_uri);
     if (!local) {
       co_return sdk::ProjectProbeResult{};
     }
@@ -123,7 +125,7 @@ public:
         .detected = true,
         .project_name = proj_name_,
         .confidence = confidence_,
-        .marker_uris = {VfsRegistry::LocalPathToUri(marker.string())},
+        .marker_uris = {LocalPathToUri(marker.string())},
     };
   }
 
@@ -135,7 +137,7 @@ public:
     }
     ProjectSnapshot snap;
     snap.system_id = sys_id_;
-    snap.root_uri = VfsRegistry::NormalizeUri(directory_uri);
+    snap.root_uri = NormalizeUri(directory_uri);
     snap.name = proj_name_;
     snap.variants = {
         sdk::BuildVariant{.id = "Debug", .name = "Debug", .target_platform = "macos"},
@@ -261,9 +263,9 @@ public:
       co_await output->OnOutputAsync("$ mock-build " + task_id + "\n", false);
       co_await output->OnOutputAsync("\x1b[33msrc/demo.cpp:1:1: warning: unused value\x1b[0m\n", true);
       co_await output->OnOutputAsync("\x1b[31msrc/demo.cpp:2:5: error: expected ';'\x1b[0m\n", true);
-      if (const auto local = VfsRegistry::UriToLocalPath(directory_uri)) {
+      if (const auto local = UriToLocalPath(directory_uri)) {
         co_await output->OnDiagnosticAsync(sdk::BuildDiagnostic{
-            .uri = VfsRegistry::LocalPathToUri((std::filesystem::path(*local) / "src" / "demo.cpp").string()),
+            .uri = LocalPathToUri((std::filesystem::path(*local) / "src" / "demo.cpp").string()),
             .line = 0,
             .column = 2,
             .severity = sdk::DiagnosticSeverity::Error,
@@ -429,7 +431,6 @@ int main() {
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -496,7 +497,7 @@ int main() {
   });
   EXPECT(WaitForCondition(ui, [&] { return l1_opened.load(); }));
   ui.PumpAndSettle();
-  EXPECT(runtime->Workspace()->Mode() == WorkspaceMode::L1_Directory);
+  EXPECT(runtime->Workspace()->Mode() == WorkspaceMode::Directory);
   EXPECT(!ui.Find(testing::UiSelector::Key("titlebar-project-cluster")).Exists());
   EXPECT(!ui.Find(testing::UiSelector::Key("status-project-badge")).Exists());
   // Without projects, Build menu has no visible items and no dynamic project task commands exist.
@@ -524,7 +525,7 @@ int main() {
   EXPECT(WaitForCondition(ui, [&] { return l2_opened.load(); }));
   ui.PumpAndSettle();
 
-  EXPECT(runtime->Workspace()->Mode() == WorkspaceMode::L2_Projects);
+  EXPECT(runtime->Workspace()->Mode() == WorkspaceMode::Projects);
   const auto snap = runtime->Projects()->Snapshot();
   EXPECT(snap.projects.size() == 2U);
   EXPECT(snap.projects[0].system_id == "alpha");
@@ -619,7 +620,7 @@ int main() {
         [&](std::string_view clean_line, bool, std::string_view) -> std::optional<BuildDiagnosticLink> {
           if (clean_line == "run-output-line-0") {
             return BuildDiagnosticLink{
-                .uri = VfsRegistry::LocalPathToUri((l2_dir / "src" / "demo.cpp").string()),
+                .uri = LocalPathToUri((l2_dir / "src" / "demo.cpp").string()),
                 .line = 0,
                 .column = 1,
                 .severity = BuildLogSeverity::Warning,
@@ -761,14 +762,14 @@ int main() {
 
   // Declarative per-project manifest matching (marker_uris + manifest_patterns) without cross-project bleed.
   // Ignored build artifact dir must NOT mark any project stale.
-  runtime->Projects()->HandleWorkspaceFileChange(
-      VfsRegistry::LocalPathToUri((l2_dir / "build" / "cmake" / "gen.cmake").string())
+  ide::detail::ProjectInternal::HandleWorkspaceFileChange(
+      *runtime->Projects(), LocalPathToUri((l2_dir / "build" / "cmake" / "gen.cmake").string())
   );
   EXPECT(runtime->Projects()->Snapshot().stale_project_keys.empty());
 
   // Editing beta's declared pattern (`gradle/libs.versions.toml`) marks ONLY beta stale (not alpha!).
-  runtime->Projects()->HandleWorkspaceFileChange(
-      VfsRegistry::LocalPathToUri((l2_dir / "gradle" / "libs.versions.toml").string())
+  ide::detail::ProjectInternal::HandleWorkspaceFileChange(
+      *runtime->Projects(), LocalPathToUri((l2_dir / "gradle" / "libs.versions.toml").string())
   );
   {
     const auto stale = runtime->Projects()->Snapshot().stale_project_keys;
@@ -776,8 +777,8 @@ int main() {
   }
 
   // Editing alpha's probed marker URI (`HuxerUIProject.cmake`) marks alpha stale even with empty manifest_patterns.
-  runtime->Projects()->HandleWorkspaceFileChange(
-      VfsRegistry::LocalPathToUri((l2_dir / "HuxerUIProject.cmake").string())
+  ide::detail::ProjectInternal::HandleWorkspaceFileChange(
+      *runtime->Projects(), LocalPathToUri((l2_dir / "HuxerUIProject.cmake").string())
   );
   EXPECT(runtime->Projects()->Snapshot().stale_project_keys.size() == 2U);
 
@@ -811,13 +812,13 @@ int main() {
   }));
 
   // Resetting workspace clears dynamic task commands, resets contexts, and hides Build menu items.
-  runtime->Projects()->ResetForWorkspaceChange();
+  ide::detail::ProjectInternal::ResetForWorkspaceChange(*runtime->Projects());
   EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasProjects"));
   EXPECT(!runtime->Commands()->ContextSnapshot().IsTruthy("hasProjectCleanTask"));
   EXPECT(!runtime->Commands()->Find("ide.project.task.alpha:test").has_value());
   snap_sub.Reset();
   const int snap_count_after_reset = snap_callback_count.load();
-  runtime->Projects()->ResetForWorkspaceChange();
+  ide::detail::ProjectInternal::ResetForWorkspaceChange(*runtime->Projects());
   EXPECT(snap_callback_count.load() == snap_count_after_reset);
 
   std::filesystem::remove_all(temp_dir, ec);

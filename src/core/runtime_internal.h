@@ -304,6 +304,12 @@ struct LanguageInternal final {
   static Task<std::vector<sdk::TextEdit>> FormatDocumentWithTimeoutAsync(LanguageManager& manager, std::string uri,
       std::optional<TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms);
   static void SetWorkspaceEditUndoChangedCallback(LanguageManager& manager, std::function<void(bool can_undo)> callback);
+  static void SetLiveTextReader(LanguageManager& manager,
+      std::function<std::optional<std::string>(std::string_view uri)> reader);
+  static void UpdateWorkspaceEnvs(LanguageManager& manager, std::vector<sdk::LanguageWorkspaceEnv> envs);
+  static void HandleDocumentEvent(LanguageManager& manager, const DocumentEvent& event);
+  static void ResetForWorkspaceChange(LanguageManager& manager);
+  static void BindAdapterTaskScope(LspLanguageAdapter& adapter, TaskScope scope);
 
   static Task<DetailedCompletionResult> TryAdapterCompleteDetailedAsync(LspLanguageAdapter& adapter, std::string uri,
       sdk::TextPosition position, int trigger_kind, std::optional<std::string> trigger_character);
@@ -319,6 +325,32 @@ struct LanguageInternal final {
       std::optional<sdk::TextRange> range, sdk::FormattingOptions options, std::int64_t timeout_ms);
   static void SetAdapterDecorationsRefreshCallback(LspLanguageAdapter& adapter,
       std::function<void(LanguageDecorationRefreshKind kind)> callback);
+};
+
+/// Friend bridge exposing host navigation, diagnostic logging, and lifecycle hooks on `DebugManager`.
+struct DebugInternal final {
+  static void SetSourceNavigator(DebugManager& manager,
+      std::function<void(std::string uri, TextPosition position)> callback);
+  static void SetDiagnosticLogger(DebugManager& manager,
+      std::function<void(std::string_view source, std::string message, bool is_error)> callback);
+  static void HandleDocumentEvent(DebugManager& manager, const DocumentEvent& evt);
+  static Task<void> ResetAndRestoreForWorkspaceAsync(DebugManager& manager);
+};
+
+/// Friend bridge exposing internal project-model publication on `WorkspaceService`.
+struct WorkspaceInternal final {
+  static void SetProjects(WorkspaceService& workspace, std::vector<ProjectSnapshot> projects);
+};
+
+/// Friend bridge exposing workspace file-change and reset hooks on `ProjectManager`.
+struct ProjectInternal final {
+  static void HandleWorkspaceFileChange(ProjectManager& projects, std::string_view changed_uri);
+  static void ResetForWorkspaceChange(ProjectManager& projects);
+};
+
+/// Friend bridge exposing internal snapshot refresh on `IdePluginManager`.
+struct PluginInternal final {
+  static void RefreshSnapshot(IdePluginManager& plugins);
 };
 
 /// Per-URI live Git working-tree diff summary published by mounted code editors for breadcrumb badges.
@@ -396,6 +428,38 @@ struct WorkbenchInternal final {
   static void SetStatusTextResolver(WorkbenchController& controller,
       std::function<std::string(const StringVariant&)> resolver);
   static void TriggerStatusAction(WorkbenchController& controller);
+  static bool UpdatePanelPresentation(PanelRegistry& panels, std::string_view panel_id, StringVariant title,
+      std::optional<ImageVariant> icon);
+  static bool UpdateViewPresentation(DocumentViewRegistry& views, std::string_view view_id, StringVariant title,
+      std::optional<ImageVariant> icon);
+  static State<bool> ObservableLeftVisible(const WorkbenchController& controller);
+  static State<bool> ObservableRightVisible(const WorkbenchController& controller);
+  static State<bool> ObservableBottomVisible(const WorkbenchController& controller);
+  static State<std::string> ObservableActiveLeftPanel(const WorkbenchController& controller);
+  static State<std::string> ObservableActiveRightPanel(const WorkbenchController& controller);
+  static State<std::string> ObservableActiveBottomPanel(const WorkbenchController& controller);
+  static State<float> ObservableLeftWidthDp(const WorkbenchController& controller);
+  static State<float> ObservableRightWidthDp(const WorkbenchController& controller);
+  static State<float> ObservableBottomHeightDp(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableLayoutRevision(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableEditorLayoutRevision(const WorkbenchController& controller);
+  static State<bool> ObservableCompactDrawerOpen(const WorkbenchController& controller);
+  static State<bool> ObservableCompactBottomSheetOpen(const WorkbenchController& controller);
+  static State<bool> ObservableQuickOpenVisible(const WorkbenchController& controller);
+  static State<bool> ObservableCommandPaletteVisible(const WorkbenchController& controller);
+  static State<TextPosition> ObservableActiveCursor(const WorkbenchController& controller);
+  static State<StringVariant> ObservableStatusMessage(const WorkbenchController& controller);
+  static State<bool> ObservableStatusIsError(const WorkbenchController& controller);
+  static State<StringVariant> ObservableStatusActionLabel(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableViewModeRevision(const WorkbenchController& controller);
+  static State<bool> ObservableFindBarVisible(const WorkbenchController& controller);
+  static State<bool> ObservableFindBarReplaceMode(const WorkbenchController& controller);
+  static State<bool> ObservableGotoLineVisible(const WorkbenchController& controller);
+  static State<SymbolPickerMode> ObservableSymbolPickerMode(const WorkbenchController& controller);
+  static State<bool> ObservableRecentPickerVisible(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableNavigationRevision(const WorkbenchController& controller);
+  static State<std::string> ObservableRevealExplorerUri(const WorkbenchController& controller);
+  static State<std::vector<OutputLogEntry>> ObservableOutputLogs(const WorkbenchController& controller);
 };
 
 /// Friend bridge exposing internal keymap persistence, preset registration, and recorder suppression on CommandRegistry.
@@ -426,6 +490,9 @@ struct RuntimeInternal final {
   static std::optional<ActiveEditorHooks> GetActiveEditorHooks(const IdeRuntime& runtime);
   static std::optional<std::string> ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri);
   static std::optional<TaskScope> AppTaskScope(const IdeRuntime& runtime);
+  static bool InsertTextIntoActiveEditor(IdeRuntime& runtime, std::string_view text);
+  static bool UndoActiveEditor(IdeRuntime& runtime);
+  static bool RedoActiveEditor(IdeRuntime& runtime);
 
   /// Pure helper computing minimal non-overlapping UTF-16 `sdk::TextEdit`s for save-time cleanup.
   static std::vector<sdk::TextEdit> ComputeSaveCleanupEdits(std::string_view text, LineEnding eol,

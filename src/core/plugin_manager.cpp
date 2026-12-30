@@ -334,29 +334,25 @@ Task<T> RunCancellablePluginTask(std::optional<TaskScope> scope, std::shared_ptr
   co_return co_await AwaitCallback<T>([scope = *scope, cancel = std::move(cancel),
                                        task_box = std::move(task_box)](CallbackCompletion<T> complete) mutable {
     auto task_handle = std::make_shared<TaskHandle>();
-    auto token_id = std::make_shared<std::uint64_t>(0);
+    auto cancel_sub = std::make_shared<IdeSubscription>();
     auto done = std::make_shared<std::atomic<bool>>(false);
 
-    *task_handle = scope.Launch([complete, cancel, token_id, done, task_box]() mutable -> Task<void> {
+    *task_handle = scope.Launch([complete, cancel_sub, done, task_box]() mutable -> Task<void> {
       try {
         T value = co_await std::move(*task_box);
-        if (const std::uint64_t id = *token_id; id != 0) {
-          cancel->RemoveCallback(id);
-        }
+        cancel_sub->Reset();
         if (!done->exchange(true)) {
           complete.Complete(std::move(value));
         }
       } catch (...) {
-        if (const std::uint64_t id = *token_id; id != 0) {
-          cancel->RemoveCallback(id);
-        }
+        cancel_sub->Reset();
         if (!done->exchange(true)) {
           complete.Fail(std::current_exception());
         }
       }
     });
 
-    *token_id = cancel->AddCallback([scope, task_handle, done]() {
+    *cancel_sub = cancel->Subscribe([scope, task_handle, done]() {
       if (done->load()) {
         return;
       }
@@ -366,10 +362,8 @@ Task<T> RunCancellablePluginTask(std::optional<TaskScope> scope, std::shared_ptr
       }
     });
 
-    return [scope, cancel, token_id, task_handle]() {
-      if (const std::uint64_t id = *token_id; id != 0) {
-        cancel->RemoveCallback(id);
-      }
+    return [scope, cancel_sub, task_handle]() {
+      cancel_sub->Reset();
       try {
         scope.Post([task_handle]() { task_handle->Cancel(); });
       } catch (...) {
@@ -655,7 +649,7 @@ struct MountedPluginResources final {
   std::vector<std::function<void()>> handle_closers;
   std::map<std::string, pk::SettingType, std::less<>> setting_types;
   std::map<std::string, pk::SettingValue, std::less<>> setting_defaults;
-  std::vector<SettingsRegistry::Subscription> setting_subscriptions;
+  std::vector<IdeSubscription> setting_subscriptions;
   bool contributed_project_system = false;
 };
 
@@ -684,9 +678,16 @@ std::function<bool()> MakeExecutableAvailabilityProbe(std::weak_ptr<SettingsRegi
 } // namespace
 
 struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> {
-  explicit Impl(PluginHostServices svc) : services(std::move(svc)) {
+  explicit Impl(PluginHostServices svc)
+      : services(std::move(svc)),
+        profile_dir(services.profile_directory),
+        explicit_worker_exe(services.worker_executable),
+        explicit_bundled_dir(services.bundled_plugins_directory),
+        bundled_default_mode(services.bundled_default_mode),
+        task_scope(services.task_scope) {
     PluginManagerSnapshot initial;
     initial.supported = true;
+    initial.profile_directory = profile_dir ? profile_dir->Path() : std::string{};
     snapshot_cell.Set(std::move(initial));
   }
 
@@ -707,7 +708,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   mutable std::mutex mutex;
   std::shared_ptr<pk::PluginManager> manager;
   pk::PluginEventSubscription event_sub;
-  SettingsRegistry::Subscription lang_sub;
+  IdeSubscription lang_sub;
   std::shared_ptr<sdk::WorkbenchBridge> workbench_bridge;
   std::map<std::string, MountedPluginResources, std::less<>> mounted;
   std::map<std::string, CachedDisplayInfo, std::less<>> display_cache;
@@ -1485,7 +1486,7 @@ IdePluginManager::~IdePluginManager() {
   }
   std::shared_ptr<pk::PluginManager> mgr;
   pk::PluginEventSubscription ev_sub;
-  SettingsRegistry::Subscription lang_sub;
+  IdeSubscription lang_sub;
   {
     std::lock_guard lock(impl_->mutex);
     impl_->shutting_down = true;
@@ -1511,23 +1512,6 @@ IdePluginManager::~IdePluginManager() {
     mgr.reset();
   } catch (...) {
   }
-}
-
-void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable,
-    std::optional<File> bundled_plugins_directory, PluginExecutionMode bundled_default_mode) {
-  {
-    std::lock_guard lock(impl_->mutex);
-    impl_->profile_dir = std::move(profile_directory);
-    impl_->explicit_worker_exe = std::move(worker_executable);
-    impl_->explicit_bundled_dir = std::move(bundled_plugins_directory);
-    impl_->bundled_default_mode = bundled_default_mode;
-  }
-  impl_->PublishSnapshot();
-}
-
-void IdePluginManager::BindTaskScope(TaskScope scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->task_scope = std::move(scope);
 }
 
 Task<IoResult<void>> IdePluginManager::StartAsync() {
@@ -1651,7 +1635,8 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
                   if (panels) {
                     for (const auto& pm : panel_metas) {
                       if (pm.uses_package_name || pm.uses_package_icon) {
-                        (void)panels->UpdatePanelPresentation(
+                        (void)detail::WorkbenchInternal::UpdatePanelPresentation(
+                            *panels,
                             pm.id,
                             pm.uses_package_name ? localized_name : std::string{},
                             pm.uses_package_icon ? refreshed_icon : std::nullopt
@@ -1662,7 +1647,8 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
                   if (views) {
                     for (const auto& vm : view_metas) {
                       if (vm.uses_package_name || vm.uses_package_icon) {
-                        (void)views->UpdateViewPresentation(
+                        (void)detail::WorkbenchInternal::UpdateViewPresentation(
+                            *views,
                             vm.id,
                             vm.uses_package_name ? localized_name : std::string{},
                             vm.uses_package_icon ? refreshed_icon : std::nullopt
@@ -2086,7 +2072,7 @@ Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string plugin_
   }
 }
 
-void IdePluginManager::RefreshSnapshot() { impl_->PublishSnapshot(); }
+void detail::PluginInternal::RefreshSnapshot(IdePluginManager& plugins) { plugins.impl_->PublishSnapshot(); }
 
 std::string IdePluginManager::ProfileDirectory() const {
   std::lock_guard lock(impl_->mutex);
@@ -2102,10 +2088,11 @@ State<PluginManagerSnapshot> IdePluginManager::ObservableSnapshot() const {
 #else // !defined(HUXERUI_IDE_HAS_PLUGINKIT)
 
 struct IdePluginManager::Impl final {
-  explicit Impl(PluginHostServices) {
+  explicit Impl(PluginHostServices svc) : profile_dir(std::move(svc.profile_directory)) {
     PluginManagerSnapshot snap;
     snap.supported = false;
     snap.ready = false;
+    snap.profile_directory = profile_dir ? profile_dir->Path() : std::string{};
     snap.status_message = "External plugins are disabled in this build.";
     snapshot_cell.Set(std::move(snap));
   }
@@ -2120,13 +2107,6 @@ IdePluginManager::IdePluginManager(PluginHostServices services)
     : impl_(std::make_shared<Impl>(std::move(services))) {}
 
 IdePluginManager::~IdePluginManager() = default;
-
-void IdePluginManager::Initialize(std::optional<File> profile_directory, std::optional<File>, std::optional<File>,
-    PluginExecutionMode) {
-  impl_->profile_dir = std::move(profile_directory);
-}
-
-void IdePluginManager::BindTaskScope(TaskScope) {}
 
 Task<IoResult<void>> IdePluginManager::StartAsync() {
   co_return IoResult<void>::Success();
@@ -2164,7 +2144,7 @@ Task<IoResult<void>> IdePluginManager::UninstallPackageAsync(std::string, bool) 
   co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "External plugins are not enabled in this build"});
 }
 
-void IdePluginManager::RefreshSnapshot() {}
+void detail::PluginInternal::RefreshSnapshot(IdePluginManager&) {}
 
 std::string IdePluginManager::ProfileDirectory() const {
   return impl_->profile_dir ? impl_->profile_dir->Path() : std::string{};

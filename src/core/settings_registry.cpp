@@ -227,7 +227,11 @@ struct SettingsRegistry::Impl final {
   }
 };
 
-SettingsRegistry::SettingsRegistry() : impl_(std::make_shared<Impl>()) {}
+SettingsRegistry::SettingsRegistry(std::shared_ptr<IdeStateStore> store, std::optional<TaskScope> task_scope)
+    : impl_(std::make_shared<Impl>()) {
+  impl_->store = std::move(store);
+  impl_->task_scope = std::move(task_scope);
+}
 
 SettingsRegistry::~SettingsRegistry() = default;
 
@@ -698,12 +702,6 @@ std::size_t SettingsRegistry::ModifiedCount() const {
   return count;
 }
 
-void SettingsRegistry::AttachStore(std::shared_ptr<IdeStateStore> store, std::optional<TaskScope> scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->store = std::move(store);
-  impl_->task_scope = std::move(scope);
-}
-
 Task<void> SettingsRegistry::LoadFromStoreAsync() {
   std::shared_ptr<IdeStateStore> st;
   std::vector<SettingDescriptor> descs;
@@ -768,7 +766,7 @@ Task<void> SettingsRegistry::LoadFromStoreAsync() {
   }
 }
 
-SettingsRegistry::Subscription SettingsRegistry::Subscribe(std::string id,
+IdeSubscription SettingsRegistry::Subscribe(std::string id,
     std::function<void(const std::string&, const SettingValue&)> listener) {
   std::uint64_t token = 0;
   {
@@ -781,7 +779,7 @@ SettingsRegistry::Subscription SettingsRegistry::Subscribe(std::string id,
     });
   }
   std::weak_ptr<Impl> weak_impl = impl_;
-  return Subscription([weak_impl, token] {
+  return IdeSubscription([weak_impl, token] {
     if (auto locked = weak_impl.lock()) {
       std::lock_guard lock(locked->mutex);
       locked->listeners.erase(

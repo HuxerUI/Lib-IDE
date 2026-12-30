@@ -34,6 +34,10 @@ namespace huxerui::ide {
 
 class IdeRuntime;
 
+namespace detail {
+struct WorkbenchInternal;
+} // namespace detail
+
 /// @brief Display mode for documents providing both source editing and a custom `DocumentViewRegistry` viewer.
 enum class DocumentViewMode : std::uint8_t {
   /// Plain source code editor only.
@@ -170,13 +174,6 @@ public:
   /// @param factory Lazy view builder called when the panel becomes active and visible.
   void RegisterPanel(PanelDescriptor descriptor, PanelViewFactory factory);
 
-  /// @brief Updates the display title and optional custom icon of a registered panel in-place without unmounting it.
-  /// @param panel_id Unique panel identifier.
-  /// @param title Updated panel title (ignored when empty).
-  /// @param icon Updated custom icon asset (replaces any previous custom icon).
-  /// @return `true` if a matching panel was updated, `false` if not found.
-  bool UpdatePanelPresentation(std::string_view panel_id, StringVariant title, std::optional<ImageVariant> icon);
-
   /// @brief Removes a registered panel by identifier.
   /// @param panel_id Unique panel identifier.
   /// @return `true` if a panel was removed, `false` if not found.
@@ -201,6 +198,7 @@ public:
   State<std::uint64_t> ObservableRevision() const;
 
 private:
+  friend struct detail::WorkbenchInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
@@ -223,13 +221,6 @@ public:
   /// @param factory Lazy view builder invoked for matching documents.
   void RegisterView(DocumentViewDescriptor descriptor, DocumentViewFactory factory);
 
-  /// @brief Updates the display title and optional custom icon of a registered document view in-place.
-  /// @param view_id Unique view provider identifier.
-  /// @param title Updated view title (ignored when empty).
-  /// @param icon Updated custom icon asset.
-  /// @return `true` if a matching view was updated, `false` if not found.
-  bool UpdateViewPresentation(std::string_view view_id, StringVariant title, std::optional<ImageVariant> icon);
-
   /// @brief Removes a registered custom document viewer by identifier.
   /// @param view_id Unique view provider identifier.
   /// @return `true` if a viewer was removed, `false` if not found.
@@ -250,6 +241,7 @@ public:
   State<std::uint64_t> ObservableRevision() const;
 
 private:
+  friend struct detail::WorkbenchInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
@@ -405,10 +397,6 @@ struct EditorGroupSnapshot {
   bool operator==(const EditorGroupSnapshot&) const = default;
 };
 
-namespace detail {
-struct WorkbenchInternal;
-} // namespace detail
-
 /// @brief Reactive fine-grained UI state controller driving the six-platform adaptive `IdeWorkbench()`.
 ///
 /// Every property exposes synchronous getters and setters backed by atomic reactive cells so
@@ -485,7 +473,7 @@ public:
   /// @param uri Canonical document URI.
   /// @param fallback Default mode returned when no explicit override was set for `uri`.
   /// @return Effective `DocumentViewMode`.
-  DocumentViewMode GetDocumentViewMode(std::string_view uri,
+  DocumentViewMode DocumentViewModeFor(std::string_view uri,
       DocumentViewMode fallback = DocumentViewMode::Source) const;
 
   // Multi-Group Editor Splits & Tab Ordering
@@ -629,7 +617,7 @@ public:
 
   /// @brief Returns the active mode of the Go-to-Symbol / Workspace-Symbol picker overlay.
   /// @return Current `SymbolPickerMode` (`Hidden` when closed).
-  SymbolPickerMode GetSymbolPickerMode() const;
+  SymbolPickerMode ActiveSymbolPickerMode() const;
 
   /// @brief Opens or closes the Go-to-Symbol / Workspace-Symbol picker overlay (dismisses other modal overlays when opened).
   /// @param mode Desired `SymbolPickerMode`.
@@ -678,68 +666,6 @@ public:
 
   /// @brief Clears all entries currently recorded in the Output log panel.
   void ClearOutput();
-
-  // Fine-Grained Reactive Observables (for composable UI scopes)
-
-  /// @brief Observable desktop visibility flag for `PanelZone::Left`.
-  State<bool> ObservableLeftVisible() const;
-  /// @brief Observable desktop visibility flag for `PanelZone::Right`.
-  State<bool> ObservableRightVisible() const;
-  /// @brief Observable desktop visibility flag for `PanelZone::Bottom`.
-  State<bool> ObservableBottomVisible() const;
-  /// @brief Observable active panel identifier selected in `PanelZone::Left`.
-  State<std::string> ObservableActiveLeftPanel() const;
-  /// @brief Observable active panel identifier selected in `PanelZone::Right`.
-  State<std::string> ObservableActiveRightPanel() const;
-  /// @brief Observable active panel identifier selected in `PanelZone::Bottom`.
-  State<std::string> ObservableActiveBottomPanel() const;
-  /// @brief Observable logical width in dp of `PanelZone::Left`.
-  State<float> ObservableLeftWidthDp() const;
-  /// @brief Observable logical width in dp of `PanelZone::Right`.
-  State<float> ObservableRightWidthDp() const;
-  /// @brief Observable logical height in dp of `PanelZone::Bottom`.
-  State<float> ObservableBottomHeightDp() const;
-  /// @brief Observable revision counter incremented whenever a panel is moved between docking zones.
-  State<std::uint64_t> ObservableLayoutRevision() const;
-  /// @brief Observable revision counter incremented whenever editor groups, split ratios, or tab order change.
-  State<std::uint64_t> ObservableEditorLayoutRevision() const;
-
-  /// @brief Observable open state of the Medium/Compact navigation drawer.
-  State<bool> ObservableCompactDrawerOpen() const;
-  /// @brief Observable open state of the Compact mobile bottom tool sheet.
-  State<bool> ObservableCompactBottomSheetOpen() const;
-  /// @brief Observable visibility of the Quick Open overlay (`Cmd+P` / `Ctrl+P`).
-  State<bool> ObservableQuickOpenVisible() const;
-  /// @brief Observable visibility of the Command Palette overlay (`Cmd+Shift+P` / `Ctrl+Shift+P`).
-  State<bool> ObservableCommandPaletteVisible() const;
-
-  /// @brief Observable active editor cursor coordinate rendered in the status bar.
-  State<TextPosition> ObservableActiveCursor() const;
-  /// @brief Observable transient status bar message (`StringVariant` resolved live in the status bar).
-  State<StringVariant> ObservableStatusMessage() const;
-  /// @brief Observable error severity flag styling `ObservableStatusMessage()`.
-  State<bool> ObservableStatusIsError() const;
-  /// @brief Observable inline action label paired with `ObservableStatusMessage()` (empty when no action is attached).
-  State<StringVariant> ObservableStatusActionLabel() const;
-  /// @brief Observable revision counter incremented whenever any document's `DocumentViewMode` changes.
-  State<std::uint64_t> ObservableViewModeRevision() const;
-
-  /// @brief Observable visibility of the floating in-editor Find bar.
-  State<bool> ObservableFindBarVisible() const;
-  /// @brief Observable expansion state of the in-editor Replace row.
-  State<bool> ObservableFindBarReplaceMode() const;
-  /// @brief Observable visibility of the Go-to-Line overlay (`Ctrl+G`).
-  State<bool> ObservableGotoLineVisible() const;
-  /// @brief Observable mode of the Go-to-Symbol / Workspace-Symbol picker overlay.
-  State<SymbolPickerMode> ObservableSymbolPickerMode() const;
-  /// @brief Observable visibility of the Open Recent picker overlay (`Ctrl+R`).
-  State<bool> ObservableRecentPickerVisible() const;
-  /// @brief Observable revision counter incremented whenever the Back/Forward navigation stacks change.
-  State<std::uint64_t> ObservableNavigationRevision() const;
-  /// @brief Observable URI requested for expansion and selection in the Explorer tree.
-  State<std::string> ObservableRevealExplorerUri() const;
-  /// @brief Observable log entries displayed in the Output bottom panel.
-  State<std::vector<OutputLogEntry>> ObservableOutputLogs() const;
 
 private:
   friend struct detail::WorkbenchInternal;

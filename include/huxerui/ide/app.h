@@ -5,7 +5,7 @@
 ///
 /// Exposes the single entry point for embedding `HuxerUI::IDE` in a HuxerUI application:
 /// register `huxerui::ide::Install(options)` in `AppOptions::application_hooks`, register
-/// `huxerui::ide::InstallWindow()` in `AppOptions::window_hooks`, and return
+/// `huxerui::ide::Install()` in `AppOptions::application_hooks`, and return
 /// `huxerui::ide::IdeWorkbench()` from `App()`.
 ///
 /// @see huxerui/ide.h
@@ -212,12 +212,19 @@ struct SaveDocumentOptions {
 /// search, Git, and SQLite I/O onto worker threads automatically.
 class IdeRuntime final : public std::enable_shared_from_this<IdeRuntime> {
 public:
-  /// @brief Constructs an uninitialized `IdeRuntime` with the given options.
+  /// @brief Creates and fully initializes an `IdeRuntime` instance.
   ///
-  /// Call `Initialize()` before using commands, panels, or persistence (called automatically by `Install()`).
+  /// Invoked automatically by `huxerui::ide::Install()`. Headless unit tests may omit
+  /// `app_data_directory` and `task_scope` when no UI event loop is active.
   ///
   /// @param options Runtime branding, theme, large-file policy, storage, and module hooks.
-  explicit IdeRuntime(IdeOptions options = {});
+  /// @param app_data_directory Optional application data root used when `IdeOptions::storage_directory_override` is unset.
+  /// @param task_scope Optional owning UI-thread `TaskScope` for watchers, persistence, and plugin IPC.
+  /// @return Fully initialized `IdeRuntime`.
+  static std::shared_ptr<IdeRuntime> Create(IdeOptions options = {},
+      std::optional<File> app_data_directory = std::nullopt,
+      std::optional<TaskScope> task_scope = std::nullopt);
+
   IdeRuntime(const IdeRuntime&) = delete;
   IdeRuntime& operator=(const IdeRuntime&) = delete;
   ~IdeRuntime();
@@ -396,27 +403,6 @@ public:
   /// @return Lazy `Task` completing once all references have been processed.
   Task<void> OpenFileReferencesAsync(std::vector<FileReference> references);
 
-  /// @brief Inserts UTF-8 text at the active editor's current selection (used by menus and mobile symbol bar).
-  /// @param text UTF-8 text snippet to insert.
-  /// @return `true` if an active editable code editor handled the insertion, `false` otherwise.
-  bool InsertTextIntoActiveEditor(std::string_view text);
-
-  /// @brief Executes one Undo step on the currently active code editor surface.
-  /// @return `true` if an active editor handled Undo, `false` otherwise.
-  bool UndoActiveEditor();
-
-  /// @brief Executes one Redo step on the currently active code editor surface.
-  /// @return `true` if an active editor handled Redo, `false` otherwise.
-  bool RedoActiveEditor();
-
-  /// @brief Reports whether any open editable non-synthetic document has unsaved edits.
-  /// @return `true` if at least one dirty document is open.
-  bool HasDirtyDocuments() const;
-
-  /// @brief Returns all open editable non-synthetic documents that currently have unsaved edits.
-  /// @return Ordered snapshot of dirty `DocumentModel` handles.
-  std::vector<std::shared_ptr<DocumentModel>> DirtyDocuments() const;
-
   /// @brief Saves one open document through the unified save pipeline (live buffer read, optional save actions,
   ///        atomic write, and optional Git status refresh).
   ///
@@ -458,19 +444,7 @@ public:
   /// @return Lazy `Task` completing once tabs, cursors, and layout have been restored.
   Task<void> RestoreSessionAsync();
 
-  // Lifecycle Setup
-
-  /// @brief Initializes persistence, core commands, built-in panels/views, event listeners, and user modules.
-  ///
-  /// Invoked automatically by `huxerui::ide::Install()`. Safe to call directly in headless tests;
-  /// subsequent calls after the first initialization are idempotent no-ops.
-  ///
-  /// @param app_data_directory Optional application data root used when `IdeOptions::storage_directory_override` is unset.
-  void Initialize(std::optional<File> app_data_directory = std::nullopt);
-
-  /// @brief Binds the owning application `TaskScope` for background watcher, activation, and persistence tasks.
-  /// @param scope Active UI-thread `TaskScope` bound to the application lifecycle.
-  void BindApplicationTaskScope(TaskScope scope);
+  // Lifecycle
 
   /// @brief Cleanly shuts down active plugins and background workers before retiring the application `TaskScope`.
   /// @return Lazy `Task` completing once plugin teardown finishes.
@@ -480,6 +454,8 @@ private:
   friend struct detail::RuntimeInternal;
   struct Impl;
 
+  IdeRuntime();
+  void Initialize(IdeOptions options, std::optional<File> app_data_directory, std::optional<TaskScope> task_scope);
   void RegisterCoreCommands();
 
   std::shared_ptr<Impl> impl_;
@@ -507,14 +483,9 @@ private:
 ///         },
 ///         .single_instance = true,
 ///         .application_hooks = {huxerui::ide::Install({.app_name = "MyIDE", .url_scheme = "myide"})},
-///         .window_hooks = {huxerui::ide::InstallWindow()},
 ///     },
 /// };
 /// @endcode
 ApplicationHook Install(IdeOptions options = {});
-
-/// @brief Creates a HuxerUI `WindowHook` binding registered workbench keyboard shortcuts to each host window.
-/// @return `WindowHook` ready for `AppOptions::window_hooks`.
-WindowHook InstallWindow();
 
 } // namespace huxerui::ide

@@ -6,7 +6,7 @@
 ///
 /// Completely debugger-, language-, and brand-agnostic: host applications and external plugins
 /// register `sdk::DebugProvider` adapters (such as `lldb-dap`, `gdb`, `codelldb`, `debugpy`,
-/// or `jdwp`) and synthesize launch specs via `sdk::ProjectSystem::PrepareDebugAsync()`.
+/// or `jdwp`) and synthesize launch plans via `sdk::ProjectSystem::ResolveLaunchAsync()`.
 /// Intentionally excludes `<huxerui/view.h>` so headless services and tests link with zero UI
 /// dependencies.
 ///
@@ -34,6 +34,10 @@
 #include <huxerui/task.h>
 
 namespace huxerui::ide {
+
+namespace detail {
+struct DebugInternal;
+} // namespace detail
 
 // Lifecycle & Console Classifications
 
@@ -271,35 +275,22 @@ struct DebugServiceSnapshot {
 ///        lazy variable trees, watches, and Debug Console evaluation across the workbench.
 class DebugManager final {
 public:
-  /// @brief Constructs a `DebugManager` wired to core workspace, document, and project services.
+  /// @brief Constructs a `DebugManager` wired to core workspace, document, project, and optional persistence/task services.
   /// @param workspace Shared `WorkspaceService` supplying the active workspace root for persistence.
   /// @param documents Shared `DocumentManager` used to track document edits for breakpoint shifting.
   /// @param projects Shared `ProjectManager` used for pre-launch builds and `PrepareDebugAsync()`.
+  /// @param state_store Optional persistent `IdeStateStore` used to save/restore workspace breakpoints and watches.
+  /// @param task_scope Optional UI-thread `TaskScope` so background DAP I/O marshals onto the UI thread.
   DebugManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
-      std::shared_ptr<ProjectManager> projects);
+      std::shared_ptr<ProjectManager> projects, std::shared_ptr<IdeStateStore> state_store = nullptr,
+      std::optional<TaskScope> task_scope = std::nullopt);
   DebugManager(const DebugManager&) = delete;
   DebugManager& operator=(const DebugManager&) = delete;
   ~DebugManager();
 
-  // Runtime Binding & Configuration
+  // Configuration
 
-  /// @brief Binds the owning application `TaskScope` so background DAP I/O marshals onto the UI thread.
-  /// @param scope Active UI-thread `TaskScope`.
-  void BindTaskScope(TaskScope scope);
-
-  /// @brief Attaches the persistent `IdeStateStore` used to save/restore workspace breakpoints and watches.
-  /// @param store Shared persistent state store.
-  void AttachStateStore(std::shared_ptr<IdeStateStore> store);
-
-  /// @brief Registers a callback invoked when the debugger stops on a source frame and requests navigation.
-  /// @param callback Callback receiving target canonical `file://` URI and zero-based `TextPosition`.
-  void SetSourceNavigator(std::function<void(std::string uri, TextPosition position)> callback);
-
-  /// @brief Registers a callback receiving raw adapter diagnostic logs (stderr / lifecycle diagnostics).
-  /// @param callback Log sink receiving subsystem source, message line, and error flag.
-  void SetDiagnosticLogger(std::function<void(std::string_view source, std::string message, bool is_error)> callback);
-
-  /// @brief Configures whether `StartActiveProjectAsync()` runs the target's `build_task_id` first.
+  /// @brief Configures whether `StartActiveAsync()` runs the target's `build_task_id` first.
   /// @param enabled `true` (default) to build before launching DAP, `false` to launch immediately.
   void SetBuildBeforeLaunch(bool enabled);
 
@@ -335,13 +326,13 @@ public:
 
   // Session Launch & Execution Controls
 
-  /// @brief Reports whether the currently active project run configuration supports debugging on this host.
+  /// @brief Reports whether the active run configuration supports debugging on this host.
   /// @return `true` when debugging can be initiated.
-  bool CanDebugActiveProject() const;
+  bool CanDebugActive() const;
 
-  /// @brief Starts a debug session for the active project run configuration (optionally building first).
+  /// @brief Starts a debug session for the active run configuration (optionally building first).
   /// @return Lazy `Task` resolving to success once the DAP handshake completes, or an `IoError`.
-  Task<IoResult<void>> StartActiveProjectAsync();
+  Task<IoResult<void>> StartActiveAsync();
 
   /// @brief Starts a DAP debug session directly from a `sdk::DapLaunchSpec`.
   ///
@@ -481,16 +472,6 @@ public:
   /// @brief Clears all buffered entries in the Debug Console.
   void ClearConsole();
 
-  // Workspace & Document Lifecycle Hooks
-
-  /// @brief Adjusts stored breakpoint line numbers in response to incremental `DocumentEventBus` edits.
-  /// @param evt Document event emitted by `DocumentManager`.
-  void HandleDocumentEvent(const DocumentEvent& evt);
-
-  /// @brief Stops any active debug session and restores persisted breakpoints and watches for the current workspace.
-  /// @return Lazy `Task` completing once persistence load finishes.
-  Task<void> ResetAndRestoreForWorkspaceAsync();
-
   // Snapshots & Event Subscriptions
 
   /// @brief Returns a thread-safe copy of the latest `DebugServiceSnapshot`.
@@ -512,6 +493,7 @@ public:
   IdeSubscription SubscribeStoppedFrameChanged(std::function<void(const std::optional<DebugStackFrame>&)> listener);
 
 private:
+  friend struct detail::DebugInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

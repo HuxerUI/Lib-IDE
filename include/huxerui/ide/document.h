@@ -92,9 +92,6 @@ struct DocumentEvent {
 /// synchronous reentrant `DidChange` feedback loops via an internal reentrancy depth limit.
 class DocumentEventBus final {
 public:
-  /// @brief Move-only RAII handle that automatically unsubscribes its listener on destruction.
-  using Subscription = IdeSubscription;
-
   /// @brief Constructs an empty event bus.
   DocumentEventBus();
   DocumentEventBus(const DocumentEventBus&) = delete;
@@ -103,8 +100,8 @@ public:
 
   /// @brief Registers a listener invoked synchronously on the UI thread for every published `DocumentEvent`.
   /// @param listener Callback receiving each dispatched `DocumentEvent`.
-  /// @return Move-only `Subscription` controlling the lifetime of `listener`.
-  Subscription Subscribe(std::function<void(const DocumentEvent&)> listener);
+  /// @return Move-only `IdeSubscription` controlling the lifetime of `listener`.
+  IdeSubscription Subscribe(std::function<void(const DocumentEvent&)> listener);
 
   /// @brief Dispatches `event` to all currently subscribed listeners.
   /// @param event Event payload to deliver.
@@ -358,6 +355,14 @@ public:
   /// @brief Returns all currently open documents in tab order.
   /// @return Snapshot vector of open `DocumentModel` handles.
   std::vector<std::shared_ptr<DocumentModel>> OpenDocuments() const;
+
+  /// @brief Reports whether any open editable non-synthetic document has unsaved edits.
+  /// @return `true` if at least one dirty document is open.
+  bool HasDirtyDocuments() const;
+
+  /// @brief Returns all open editable non-synthetic documents that currently have unsaved edits.
+  /// @return Ordered snapshot of dirty `DocumentModel` handles.
+  std::vector<std::shared_ptr<DocumentModel>> DirtyDocuments() const;
 
   /// @brief Returns the canonical URI of the currently active editor tab, or empty when no tab is open.
   /// @return Canonical active document URI string.

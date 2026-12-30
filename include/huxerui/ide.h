@@ -23,7 +23,6 @@
 ///         .window = {.title = "MyIDE", .initial_size = {1280.0F, 820.0F}},
 ///         .single_instance = true,
 ///         .application_hooks = {huxerui::ide::Install({.app_name = "MyIDE", .url_scheme = "myide"})},
-///         .window_hooks = {huxerui::ide::InstallWindow()},
 ///     },
 /// };
 /// @endcode

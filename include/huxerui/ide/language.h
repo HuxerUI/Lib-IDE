@@ -93,7 +93,8 @@ class LspLanguageAdapter final : public sdk::LanguageProvider {
 public:
   /// @brief Constructs a lazy LSP adapter; the child process starts only on first `SubscribeEventsAsync()`.
   /// @param config Server executable, arguments, timeout, and optional logging hooks.
-  explicit LspLanguageAdapter(LspServerConfig config);
+  /// @param task_scope Optional UI-thread `TaskScope` used to marshal push notifications (auto-supplied by `LanguageManager`).
+  explicit LspLanguageAdapter(LspServerConfig config, std::optional<TaskScope> task_scope = std::nullopt);
   LspLanguageAdapter(const LspLanguageAdapter&) = delete;
   LspLanguageAdapter& operator=(const LspLanguageAdapter&) = delete;
   ~LspLanguageAdapter() override;
@@ -101,13 +102,6 @@ public:
   /// @brief Checks whether local subprocess execution is supported and the configured server binary exists.
   /// @return `true` when the server executable can be located on this host.
   bool IsAvailable() const;
-
-  /// @brief Binds the application `TaskScope` used to marshal push notifications onto the UI thread.
-  ///
-  /// Automatically invoked by `LanguageManager` when registering an `LspLanguageAdapter`.
-  ///
-  /// @param scope Active UI-thread `TaskScope`.
-  void BindTaskScope(TaskScope scope);
 
   /// @brief Returns completion trigger characters advertised by the server (or configured fallbacks).
   /// @return Vector of single-character UTF-8 trigger strings.
@@ -286,24 +280,18 @@ struct WorkspaceEditPreview {
 /// the Problems panel, the Outline panel, and the workbench status bar.
 class LanguageManager final {
 public:
-  /// @brief Constructs a `LanguageManager` bound to workspace, document, and VFS services.
+  /// @brief Constructs a `LanguageManager` bound to workspace, document, VFS, and optional view/task services.
+  /// @param workspace Shared `WorkspaceService` supplying mounted folder roots.
+  /// @param documents Shared `DocumentManager` supplying open document buffers.
+  /// @param vfs Shared `VfsRegistry` for URI resolution and closed-file workspace edits.
+  /// @param document_views Optional `DocumentViewRegistry` excluding non-code custom viewers from LSP sync.
+  /// @param task_scope Optional UI-thread `TaskScope` for asynchronous document sync and server tasks.
   LanguageManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
-      std::shared_ptr<VfsRegistry> vfs);
+      std::shared_ptr<VfsRegistry> vfs, std::shared_ptr<DocumentViewRegistry> document_views = nullptr,
+      std::optional<TaskScope> task_scope = std::nullopt);
   LanguageManager(const LanguageManager&) = delete;
   LanguageManager& operator=(const LanguageManager&) = delete;
   ~LanguageManager();
-
-  /// @brief Binds the owning application `TaskScope` for asynchronous document sync and server tasks.
-  /// @param scope Active UI-thread `TaskScope`.
-  void BindTaskScope(TaskScope scope);
-
-  /// @brief Binds an optional live editor buffer reader used when syncing or applying workspace edits.
-  /// @param reader Callback returning the current in-memory UTF-8 text of an open editor, or `std::nullopt`.
-  void SetLiveTextReader(std::function<std::optional<std::string>(std::string_view uri)> reader);
-
-  /// @brief Attaches `DocumentViewRegistry` so non-code custom viewers are automatically excluded from LSP sync.
-  /// @param document_views Shared `DocumentViewRegistry` inspected by `IsSemanticDocument()`.
-  void AttachDocumentViews(std::shared_ptr<DocumentViewRegistry> document_views);
 
   /// @brief Reports whether `uri` represents a text/source document eligible for language intelligence.
   ///
@@ -391,21 +379,6 @@ public:
   /// @brief Returns the reactive semantic-highlighting enabled state for editor observation.
   /// @return Observable `State<bool>`.
   State<bool> ObservableSemanticHighlightingEnabled() const;
-
-  /// @brief Updates aggregated toolchain/compile environments published by `ProjectManager`.
-  ///
-  /// When an active provider's environment changes (for example a newly generated `compile_commands.json`),
-  /// that provider session is cleanly re-initialized and open documents are re-synchronized.
-  ///
-  /// @param envs Latest `LanguageWorkspaceEnv` records across detected projects.
-  void UpdateWorkspaceEnvs(std::vector<sdk::LanguageWorkspaceEnv> envs);
-
-  /// @brief Forwards a `DocumentEventBus` lifecycle or incremental edit event to matching providers.
-  /// @param event Published document event (`is_large_file` events are bypassed automatically).
-  void HandleDocumentEvent(const DocumentEvent& event);
-
-  /// @brief Shuts down active language sessions and clears diagnostics when switching workspaces.
-  void ResetForWorkspaceChange();
 
   /// @brief Restarts the active primary provider for `language_id` and re-synchronizes open documents.
   /// @param language_id Canonical lowercase language identifier.

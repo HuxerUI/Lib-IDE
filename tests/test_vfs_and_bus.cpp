@@ -34,11 +34,11 @@ View EmptyRoot() {
 
 int main() {
   // 1. URI normalization & scheme/extension extraction.
-  EXPECT(VfsRegistry::NormalizeUri("FILE:///tmp//a///b.cpp/") == "file:///tmp/a/b.cpp");
-  EXPECT(VfsRegistry::NormalizeUri("file:///c:/Users/Dev/main.cpp") == "file:///C:/Users/Dev/main.cpp");
-  EXPECT(VfsRegistry::ExtractScheme("memory:///drafts/1/Untitled.md") == "memory");
-  EXPECT(VfsRegistry::ExtractExtension("CMakeLists.txt") == "txt");
-  EXPECT(VfsRegistry::ExtractExtension("/src/main.CPP") == "cpp");
+  EXPECT(NormalizeUri("FILE:///tmp//a///b.cpp/") == "file:///tmp/a/b.cpp");
+  EXPECT(NormalizeUri("file:///c:/Users/Dev/main.cpp") == "file:///C:/Users/Dev/main.cpp");
+  EXPECT(ExtractScheme("memory:///drafts/1/Untitled.md") == "memory");
+  EXPECT(ExtractExtension("CMakeLists.txt") == "txt");
+  EXPECT(ExtractExtension("/src/main.CPP") == "cpp");
   EXPECT(DocumentManager::DetectLanguageId("CMakeLists.txt") == "cmake");
   EXPECT(DocumentManager::DetectLanguageId("README.md") == "markdown");
   EXPECT(DocumentManager::DetectLanguageId("engine.cpp") == "cpp");
@@ -50,7 +50,7 @@ int main() {
     DocumentEventBus bus;
     int seen_a = 0;
     int seen_b = 0;
-    DocumentEventBus::Subscription sub_a;
+    IdeSubscription sub_a;
     sub_a = bus.Subscribe([&](const DocumentEvent&) {
       ++seen_a;
       // Safe unsubscribe during dispatch.
@@ -176,7 +176,7 @@ int main() {
                   EXPECT(count.Succeeded() && count.Value() == 1);
                   TextSearchService search(vfs);
                   auto found = co_await search.SearchFilesAsync(
-                      {{.uri = created_vf->GetUri(), .relative_path = "sample.cpp", .file_name = "sample.cpp"}},
+                      {{.uri = created_vf->Uri(), .relative_path = "sample.cpp", .file_name = "sample.cpp"}},
                       TextSearchQuery{.pattern = "value", .whole_word = true});
                   EXPECT(found.Succeeded() && found->size() == 1 && found->front().matches.size() == 1);
                 }
@@ -186,7 +186,7 @@ int main() {
                 EXPECT((co_await store->InitializeAsync()).Succeeded());
                 EXPECT((co_await store->SetPreferenceAsync("theme", "dark")).Succeeded());
                 WorkspaceSessionRecord sess;
-                sess.workspace_uri = dir_vf->GetUri();
+                sess.workspace_uri = dir_vf->Uri();
                 sess.active_tab_uri = "file:///tmp/a.cpp";
                 sess.layout.left_visible = true;
                 sess.layout.active_left_panel = "ide.explorer";
@@ -195,7 +195,7 @@ int main() {
                 auto store2 = CreateFileStateStore(File(temp_dir.string()).Child("state.json"));
                 auto loaded_pref = co_await store2->GetPreferenceAsync("theme");
                 EXPECT(loaded_pref.Succeeded() && loaded_pref->has_value() && *loaded_pref.Value() == "dark");
-                auto loaded_sess = co_await store2->LoadSessionAsync(dir_vf->GetUri());
+                auto loaded_sess = co_await store2->LoadSessionAsync(dir_vf->Uri());
                 EXPECT(loaded_sess.Succeeded() && loaded_sess->has_value() &&
                        loaded_sess.Value()->active_tab_uri == "file:///tmp/a.cpp" &&
                        loaded_sess.Value()->layout.left_visible);

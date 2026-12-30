@@ -248,7 +248,7 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
   const bool paused = (snap.status == DebugSessionStatus::Paused);
   const bool busy_start = (snap.status == DebugSessionStatus::Building || snap.status == DebugSessionStatus::Starting);
   const bool active = !idle;
-  const bool can_start = runtime->Debug()->CanDebugActiveProject();
+  const bool can_start = runtime->Debug()->CanDebugActive();
 
   const auto play_icon = ResolveIdeIcon("play", 13.0F);
   const auto pause_icon = ResolveIdeIcon("pause", 13.0F);

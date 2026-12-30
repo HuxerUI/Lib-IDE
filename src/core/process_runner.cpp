@@ -59,9 +59,9 @@ bool IdeProcessCancelToken::IsCancelled() const noexcept {
   return impl_ && impl_->cancelled.load(std::memory_order_acquire);
 }
 
-std::uint64_t IdeProcessCancelToken::AddCallback(std::function<void()> callback) {
+IdeSubscription IdeProcessCancelToken::Subscribe(std::function<void()> callback) {
   if (!impl_ || !callback) {
-    return 0;
+    return {};
   }
   bool already_cancelled = false;
   std::uint64_t token = 0;
@@ -79,16 +79,15 @@ std::uint64_t IdeProcessCancelToken::AddCallback(std::function<void()> callback)
       callback();
     } catch (...) {
     }
+    return {};
   }
-  return token;
-}
-
-void IdeProcessCancelToken::RemoveCallback(std::uint64_t token) noexcept {
-  if (!impl_ || token == 0) {
-    return;
-  }
-  std::lock_guard lock(impl_->mutex);
-  impl_->callbacks.erase(token);
+  std::weak_ptr<Impl> weak = impl_;
+  return IdeSubscription([weak, token]() {
+    if (auto self = weak.lock()) {
+      std::lock_guard lock(self->mutex);
+      self->callbacks.erase(token);
+    }
+  });
 }
 
 // Streaming & Capture Process Execution
@@ -211,9 +210,9 @@ Task<IoResult<std::int32_t>> RunProcessStreamingAsync(IdeProcessSpec spec, std::
 
   auto queue = std::make_shared<StreamQueue>();
   std::atomic<bool> timed_out{false};
-  std::uint64_t cancel_cb_token = 0;
+  IdeSubscription cancel_sub;
   if (cancel) {
-    cancel_cb_token = cancel->AddCallback([proc, queue] {
+    cancel_sub = cancel->Subscribe([proc, queue] {
       (void)proc->Terminate(true);
       queue->Wake();
     });
@@ -299,9 +298,7 @@ Task<IoResult<std::int32_t>> RunProcessStreamingAsync(IdeProcessSpec spec, std::
     return waited;
   });
 
-  if (cancel && cancel_cb_token != 0) {
-    cancel->RemoveCallback(cancel_cb_token);
-  }
+  cancel_sub.Reset();
 
   if (timed_out.load(std::memory_order_acquire)) {
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::Timeout, "Process timed out"});

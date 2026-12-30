@@ -40,7 +40,7 @@ inline Task<void> AwaitClipboardWriteAsync(std::shared_ptr<IdeRuntime> runtime, 
 
 /// Returns the local path for a `file://` URI, or the raw URI string otherwise.
 inline std::string DisplayPathForUri(std::string_view uri) {
-  if (const auto local = VfsRegistry::UriToLocalPath(uri)) {
+  if (const auto local = UriToLocalPath(uri)) {
     return *local;
   }
   return std::string(uri);
@@ -51,7 +51,7 @@ inline std::string DisplayPathForUri(std::string_view uri) {
 inline std::string RelativePathForUri(const std::shared_ptr<IdeRuntime>& runtime, std::string_view uri) {
   if (runtime) {
     const WorkspaceSnapshot ws = runtime->Workspace()->Snapshot();
-    const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+    const std::string norm_uri = NormalizeUri(uri);
     if (!ws.active_folder_uri.empty() && norm_uri.starts_with(ws.active_folder_uri)) {
       std::string_view rel(norm_uri.data() + ws.active_folder_uri.size(),
           norm_uri.size() - ws.active_folder_uri.size());

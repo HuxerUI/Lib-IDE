@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <huxerui/ide/receivers.h>
+#include <huxerui/ide/subscription.h>
 #include <huxerui/stream.h>
 #include <huxerui/task.h>
 
@@ -61,12 +62,8 @@ public:
 
   /// @brief Registers a callback executed immediately on `Cancel()` (or synchronously if already cancelled).
   /// @param callback Termination hook (must not throw).
-  /// @return Registration token passed to `RemoveCallback()` on normal completion.
-  std::uint64_t AddCallback(std::function<void()> callback);
-
-  /// @brief Unregisters a previously installed cancellation callback.
-  /// @param token Token returned by `AddCallback()`.
-  void RemoveCallback(std::uint64_t token) noexcept;
+  /// @return Move-only RAII `IdeSubscription` unregistering the callback on destruction or `Reset()`.
+  IdeSubscription Subscribe(std::function<void()> callback);
 
 private:
   struct Impl;

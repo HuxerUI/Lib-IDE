@@ -1,14 +1,14 @@
 #pragma once
 
 /// @file
-/// @brief Progressive L0/L1/L2 workspace service, Quick Open fuzzy path index, and workspace text search.
+/// @brief Progressive workspace service, Quick Open fuzzy path index, and workspace text search.
 ///
 /// Implements the three-tier progressive workspace model:
-/// - **L0 (`WorkspaceMode::L0_SingleFile`)**: Single file or scratch draft; zero `FileWatcher`
+/// - **SingleFile (`WorkspaceMode::SingleFile`)**: Single file or scratch draft; zero `FileWatcher`
 ///   and zero `ProjectSystem` overhead for 0 ms cold start.
-/// - **L1 (`WorkspaceMode::L1_Directory`)**: Plain folder mode with file tree, Quick Open index,
+/// - **Directory (`WorkspaceMode::Directory`)**: Plain folder mode with file tree, Quick Open index,
 ///   text search, debounced native `FileWatcher`, and optional Git/Terminal.
-/// - **L2 (`WorkspaceMode::L2_Projects`)**: Structured multi-project workspace hosting `0..N`
+/// - **Projects (`WorkspaceMode::Projects`)**: Structured multi-project workspace hosting `0..N`
 ///   coexisting `ProjectSnapshot`s (for example CMake + Android Gradle).
 ///
 /// @see huxerui/ide/vfs.h
@@ -31,19 +31,23 @@
 
 namespace huxerui::ide {
 
+namespace detail {
+struct WorkspaceInternal;
+} // namespace detail
+
 // Progressive Workspace (L0 Single File -> L1 Directory -> L2 0..N Projects)
 
 /// @brief Progressive workspace complexity tier controlling active background services.
 enum class WorkspaceMode : std::uint8_t {
-  /// L0: Single file or scratch draft (zero `FileWatcher`, zero `ProjectSystem`, 0 ms cold start).
-  L0_SingleFile = 0,
-  /// L1: Plain directory workspace (file tree, search, `FileWatcher`, optional Git/Terminal).
-  L1_Directory = 1,
-  /// L2: Structured project workspace with one or more synchronized `ProjectSnapshot`s.
-  L2_Projects = 2,
+  /// Single file or scratch draft (zero `FileWatcher`, zero `ProjectSystem`, 0 ms cold start).
+  SingleFile = 0,
+  /// Plain directory workspace (file tree, search, `FileWatcher`, optional Git/Terminal).
+  Directory = 1,
+  /// Structured project workspace with one or more synchronized `ProjectSnapshot`s.
+  Projects = 2,
 };
 
-/// @brief Root directory attached to an L1 or L2 workspace.
+/// @brief Root directory mounted in a directory or project workspace.
 struct WorkspaceFolder {
   /// Canonical `VirtualFile` URI of the folder root.
   std::string uri;
@@ -57,13 +61,13 @@ struct WorkspaceFolder {
 
 /// @brief Immutable observable snapshot of the current workspace state.
 struct WorkspaceSnapshot {
-  /// Active progressive workspace tier (`L0_SingleFile`, `L1_Directory`, or `L2_Projects`).
-  WorkspaceMode mode = WorkspaceMode::L0_SingleFile;
-  /// Mounted workspace root folders (empty in `L0_SingleFile`).
+  /// Active workspace tier (`SingleFile`, `Directory`, or `Projects`).
+  WorkspaceMode mode = WorkspaceMode::SingleFile;
+  /// Mounted workspace root folders (empty in `SingleFile`).
   std::vector<WorkspaceFolder> folders;
-  /// Canonical URI of the primary active folder (empty in `L0_SingleFile`).
+  /// Canonical URI of the primary active folder (empty in `SingleFile`).
   std::string active_folder_uri;
-  /// Synchronized project models (non-empty only in `L2_Projects`).
+  /// Synchronized project models (non-empty only in `Projects`).
   std::vector<ProjectSnapshot> projects;
   /// `true` while a directory scan or project synchronization is actively running.
   bool syncing = false;
@@ -85,15 +89,14 @@ struct WorkspaceFileChange {
 ///
 /// Snapshot queries (`Snapshot()`, `Mode()`, `FindFolderRoot()`, `IsWatching()`) are thread-safe.
 /// Observable `State<WorkspaceSnapshot>` updates and `SubscribeFileChanges()` callbacks are marshaled
-/// onto the UI thread when a `TaskScope` has been bound via `BindTaskScope()`.
+/// onto the UI thread when constructed with a `TaskScope`.
 class WorkspaceService final {
 public:
-  /// @brief Move-only RAII subscription handle that unsubscribes a workspace watcher listener on destruction.
-  using WatchSubscription = IdeSubscription;
-
-  /// @brief Constructs a workspace service initially in `WorkspaceMode::L0_SingleFile`.
+  /// @brief Constructs a workspace service initially in `WorkspaceMode::SingleFile`.
   /// @param vfs Shared VFS registry used to resolve local directories and URIs.
-  explicit WorkspaceService(std::shared_ptr<VfsRegistry> vfs);
+  /// @param task_scope Optional UI-thread `TaskScope` used to marshal background watcher events.
+  explicit WorkspaceService(std::shared_ptr<VfsRegistry> vfs,
+      std::optional<TaskScope> task_scope = std::nullopt);
   WorkspaceService(const WorkspaceService&) = delete;
   WorkspaceService& operator=(const WorkspaceService&) = delete;
   ~WorkspaceService();
@@ -114,24 +117,16 @@ public:
   /// @return Lazy `Task` resolving to the updated `WorkspaceSnapshot`, or an `IoError`.
   Task<IoResult<WorkspaceSnapshot>> OpenLocalDirectoryAsync(std::string directory_path);
 
-  /// @brief Resets the workspace back to `WorkspaceMode::L0_SingleFile`.
+  /// @brief Resets the workspace back to `WorkspaceMode::SingleFile`.
   ///
   /// Clears mounted folders, stops any running `FileWatcher`, and drops all project snapshots.
   void ResetToSingleFileMode();
-
-  /// @brief Replaces the synchronized project model set.
-  ///
-  /// Promotes an L1 workspace to `WorkspaceMode::L2_Projects` when `projects` is non-empty,
-  /// or demotes back to `WorkspaceMode::L1_Directory` when cleared (while mounted folders exist).
-  ///
-  /// @param projects Synchronized project snapshots from active `ProjectSystem`s.
-  void SetProjects(std::vector<ProjectSnapshot> projects);
 
   /// @brief Returns the latest workspace snapshot synchronously (thread-safe).
   /// @return Copy of the current `WorkspaceSnapshot`.
   WorkspaceSnapshot Snapshot() const;
 
-  /// @brief Returns the active progressive workspace tier (`L0_SingleFile`, `L1_Directory`, or `L2_Projects`).
+  /// @brief Returns the active progressive workspace tier (`SingleFile`, `Directory`, or `Projects`).
   /// @return Current `WorkspaceMode`.
   WorkspaceMode Mode() const;
 
@@ -141,7 +136,7 @@ public:
   std::shared_ptr<VirtualFile> FindFolderRoot(std::string_view folder_uri) const;
 
   /// @brief Reports whether a native `FileWatcher` is actively monitoring the workspace.
-  /// @return `true` when watching an L1/L2 local folder; always `false` in `L0_SingleFile` and on mobile/Web.
+  /// @return `true` when watching a local folder; always `false` in `SingleFile` and on mobile/Web.
   bool IsWatching() const noexcept;
 
   /// @brief Returns the reactive `State` cell updated whenever mode, folders, or projects change.
@@ -150,12 +145,8 @@ public:
 
   /// @brief Subscribes to debounced workspace filesystem change batches.
   /// @param listener Callback receiving non-empty batches of `WorkspaceFileChange`.
-  /// @return Move-only `WatchSubscription` that unsubscribes upon destruction or `Reset()`.
-  WatchSubscription SubscribeFileChanges(std::function<void(std::vector<WorkspaceFileChange>)> listener);
-
-  /// @brief Binds an application `TaskScope` used to marshal background watcher events onto the UI thread.
-  /// @param scope Active UI-thread `TaskScope` owned by the application lifecycle.
-  void BindTaskScope(TaskScope scope);
+  /// @return Move-only `IdeSubscription` that unsubscribes upon destruction or `Reset()`.
+  IdeSubscription SubscribeFileChanges(std::function<void(std::vector<WorkspaceFileChange>)> listener);
 
   /// @brief Returns the default directory names/prefix patterns ignored across indexing, watching, and scanning.
   ///
@@ -178,6 +169,7 @@ public:
   bool IsPathIgnored(std::string_view relative_path) const;
 
 private:
+  friend struct detail::WorkspaceInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

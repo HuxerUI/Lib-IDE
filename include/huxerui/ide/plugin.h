@@ -31,6 +31,10 @@
 
 namespace huxerui::ide {
 
+namespace detail {
+struct PluginInternal;
+} // namespace detail
+
 class CommandRegistry;
 class DebugManager;
 class DocumentViewRegistry;
@@ -178,7 +182,7 @@ struct PluginManagerSnapshot {
   bool operator==(const PluginManagerSnapshot&) const = default;
 };
 
-/// @brief Host-side service references wired into `IdePluginManager` by `IdeRuntime`.
+/// @brief Host-side service references and configuration wired into `IdePluginManager` by `IdeRuntime`.
 struct PluginHostServices {
   std::weak_ptr<WorkspaceService> workspace;
   std::weak_ptr<ProjectManager> projects;
@@ -190,6 +194,16 @@ struct PluginHostServices {
   std::weak_ptr<WorkbenchController> workbench;
   std::weak_ptr<CommandRegistry> commands;
   std::function<Task<bool>(std::string uri, TextPosition pos)> open_document;
+  /// Writable directory storing installed plugins and catalog state.
+  std::optional<File> profile_directory;
+  /// Optional explicit path to `hpk-worker` (auto-discovered beside host executable when absent).
+  std::optional<File> worker_executable;
+  /// Optional explicit directory of host-bundled plugins (auto-discovered beside host executable when absent).
+  std::optional<File> bundled_plugins_directory;
+  /// Preferred execution mode when synchronizing bundled plugins (`InProcess` by default).
+  PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess;
+  /// Optional UI-thread `TaskScope` required by `Lib-PluginKit` callbacks and IPC.
+  std::optional<TaskScope> task_scope;
 };
 
 /// @brief Coordinates external `Lib-PluginKit` v1 plugins and bridges their extensions and settings into `IdeRuntime`.
@@ -199,8 +213,8 @@ struct PluginHostServices {
 /// `DebugProviders`, `ToolPanelProviders`, `DocumentViewProviders`) and manifest metadata JSON.
 class IdePluginManager final {
 public:
-  /// @brief Constructs a plugin host manager bound to core IDE service references.
-  /// @param services Weak references to core IDE registries and workbench services.
+  /// @brief Constructs a plugin host manager bound to core IDE service references and profile configuration.
+  /// @param services Core IDE service references, profile paths, and optional `TaskScope`.
   explicit IdePluginManager(PluginHostServices services);
   IdePluginManager(const IdePluginManager&) = delete;
   IdePluginManager& operator=(const IdePluginManager&) = delete;
@@ -209,20 +223,6 @@ public:
   /// @brief Reports whether `Lib-PluginKit` external plugins are compiled into this build.
   /// @return `true` when built with `HUXERUI_IDE_ENABLE_PLUGINKIT=ON`, `false` otherwise.
   static bool IsSupported() noexcept;
-
-  /// @brief Configures the profile directory, optional explicit worker path, and bundled plugins directory.
-  /// @param profile_directory Writable directory storing installed plugins and catalog state.
-  /// @param worker_executable Optional explicit path to `hpk-worker` (auto-discovered beside host executable when absent).
-  /// @param bundled_plugins_directory Optional explicit directory of host-bundled plugins (auto-discovered beside
-  ///        the host executable when absent).
-  /// @param bundled_default_mode Preferred execution mode when synchronizing bundled plugins (`InProcess` by default).
-  void Initialize(std::optional<File> profile_directory, std::optional<File> worker_executable = std::nullopt,
-      std::optional<File> bundled_plugins_directory = std::nullopt,
-      PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess);
-
-  /// @brief Binds the owning application `TaskScope` required by `Lib-PluginKit` callbacks and IPC.
-  /// @param scope Active UI-thread `TaskScope`.
-  void BindTaskScope(TaskScope scope);
 
   /// @brief Opens the plugin profile, registers all extension points, applies pending upgrades,
   ///        and mounts all installed enabled plugin contributions into IDE registries.
@@ -272,9 +272,6 @@ public:
   /// @return Lazy `Task` resolving to success or an `IoError`.
   Task<IoResult<void>> UninstallPackageAsync(std::string plugin_id, bool delete_data = false);
 
-  /// @brief Refreshes the observable catalog snapshot and runtime diagnostics without activating idle plugins.
-  void RefreshSnapshot();
-
   /// @brief Returns the active plugin profile directory path (empty if uninitialized).
   std::string ProfileDirectory() const;
 
@@ -285,6 +282,7 @@ public:
   State<PluginManagerSnapshot> ObservableSnapshot() const;
 
 private:
+  friend struct detail::PluginInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

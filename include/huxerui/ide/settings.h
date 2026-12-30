@@ -158,11 +158,11 @@ struct SettingCategoryInfo {
 /// and asynchronously persist overrides to the attached `IdeStateStore` when bound.
 class SettingsRegistry final {
 public:
-  /// @brief Move-only RAII subscription handle automatically removing a change listener on destruction.
-  using Subscription = IdeSubscription;
-
-  /// @brief Constructs an empty settings registry.
-  SettingsRegistry();
+  /// @brief Constructs a settings registry with optional persistent storage and async write scope.
+  /// @param store Optional shared `IdeStateStore` used to persist and hydrate setting overrides.
+  /// @param task_scope Optional `TaskScope` used to launch background preference writes.
+  explicit SettingsRegistry(std::shared_ptr<IdeStateStore> store = nullptr,
+      std::optional<TaskScope> task_scope = std::nullopt);
   SettingsRegistry(const SettingsRegistry&) = delete;
   SettingsRegistry& operator=(const SettingsRegistry&) = delete;
   ~SettingsRegistry();
@@ -258,20 +258,15 @@ public:
 
   // Persistence & Change Subscriptions
 
-  /// @brief Binds an `IdeStateStore` and optional `TaskScope` so setting writes persist asynchronously.
-  /// @param store Shared state store (may be `nullptr` to detach).
-  /// @param scope Optional task scope used to launch background preference writes.
-  void AttachStore(std::shared_ptr<IdeStateStore> store, std::optional<TaskScope> scope = std::nullopt);
-
-  /// @brief Hydrates all registered settings from the attached `IdeStateStore` asynchronously.
+  /// @brief Hydrates all registered settings from the configured `IdeStateStore` asynchronously.
   /// @return Lazy `Task` completing once stored overrides have been applied and listeners notified.
   Task<void> LoadFromStoreAsync();
 
   /// @brief Subscribes to value changes for a single setting `id`, or all settings when `id` is empty.
   /// @param id Target setting identifier, or empty `""` for wildcard subscription.
   /// @param listener Callback invoked synchronously with `(id, new_value)`.
-  /// @return Move-only `Subscription` controlling listener lifetime.
-  Subscription Subscribe(std::string id, std::function<void(const std::string&, const SettingValue&)> listener);
+  /// @return Move-only `IdeSubscription` controlling listener lifetime.
+  IdeSubscription Subscribe(std::string id, std::function<void(const std::string&, const SettingValue&)> listener);
 
   /// @brief Observable revision counter bumped on every schema registration or value mutation.
   /// @return Reactive `State<std::uint64_t>` for Settings UI recomposition.

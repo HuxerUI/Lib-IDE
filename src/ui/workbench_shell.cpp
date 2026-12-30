@@ -79,7 +79,7 @@ std::vector<BreadcrumbSegment> BuildBreadcrumbSegments(const std::shared_ptr<Ide
       if (last) break;
       pos = slash + 1;
     }
-  } else if (const auto local = VfsRegistry::UriToLocalPath(doc->uri)) {
+  } else if (const auto local = UriToLocalPath(doc->uri)) {
     std::size_t pos = 0;
     while (pos < local->size()) {
       const std::size_t slash = local->find('/', pos);
@@ -191,7 +191,7 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
 
   namespace s = ::huxerui_ide::strings;
   std::string label = ui::UseIdeString(s::common_single_file, "Single File");
-  if (ws.mode != WorkspaceMode::L0_SingleFile) {
+  if (ws.mode != WorkspaceMode::SingleFile) {
     label = ws.folders.empty() ? ui::UseIdeString(s::common_workspace, "Workspace") : ws.folders.front().name;
   }
   const bool has_folder = !ws.active_folder_uri.empty();
@@ -237,14 +237,14 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
         }
         if (has_folder) {
           entries.push_back(MenuSection{});
-          entries.push_back(ui::MakeIdeMenuItem("close", lbl_close_ws, [runtime, tasks] {
-            detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, tasks] {
+          entries.push_back(ui::MakeIdeMenuItem("close", lbl_close_ws, [runtime] {
+            detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime] {
               runtime->Workspace()->ResetToSingleFileMode();
-              runtime->Projects()->ResetForWorkspaceChange();
-              runtime->Languages()->ResetForWorkspaceChange();
+              detail::ProjectInternal::ResetForWorkspaceChange(*runtime->Projects());
+              detail::LanguageInternal::ResetForWorkspaceChange(*runtime->Languages());
               runtime->Paths()->Clear();
               runtime->Commands()->SetContext("hasWorkspace", false);
-              tasks.Launch([runtime]() -> Task<void> { (void)co_await runtime->Git()->AttachWorkspaceAsync(nullptr); });
+              runtime->Git()->CloseRepository();
             });
           }));
         }
@@ -815,9 +815,9 @@ View StatusBar(std::shared_ptr<IdeRuntime> runtime) {
     StatusProblemsBadge(runtime),
     compact ? View{} : StatusDebugBadge(runtime),
     StatusPendingChordBadge(runtime->Commands()->ObservablePendingChordLabel()),
-    StatusMessageLeaf(wb, wb->ObservableStatusMessage(), wb->ObservableStatusIsError(),
-                      wb->ObservableStatusActionLabel()),
-    StatusCursorIndicator(runtime, wb->ObservableActiveCursor()),
+    StatusMessageLeaf(wb, detail::WorkbenchInternal::ObservableStatusMessage(*wb), detail::WorkbenchInternal::ObservableStatusIsError(*wb),
+                      detail::WorkbenchInternal::ObservableStatusActionLabel(*wb)),
+    StatusCursorIndicator(runtime, detail::WorkbenchInternal::ObservableActiveCursor(*wb)),
     !compact && custom_zoom
         ? StatusActionItem(
               std::to_string(static_cast<int>(font_size + 0.5F)) + "px",
@@ -1246,7 +1246,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
     (void)static_cast<std::uint64_t>(runtime->DocumentViews()->ObservableRevision());
   }
   const auto custom_view =
-      tab.is_synthetic ? runtime->DocumentViews()->MatchDocument(tab.uri, VfsRegistry::ExtractExtension(tab.uri))
+      tab.is_synthetic ? runtime->DocumentViews()->MatchDocument(tab.uri, ExtractExtension(tab.uri))
                        : std::nullopt;
   const bool has_custom_asset = custom_view && custom_view->descriptor.icon.has_value();
   const bool use_custom_icon = !has_custom_asset && custom_view && !custom_view->descriptor.icon_id.empty();
@@ -1586,11 +1586,11 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
                                               [runtime, u] { runtime->Workbench()->RevealInExplorer(u); },
                                               has_ws && !tab.is_synthetic));
 
-        const std::string ext = VfsRegistry::ExtractExtension(u);
+        const std::string ext = ExtractExtension(u);
         if (const auto custom = runtime->DocumentViews()->MatchDocument(u, ext);
             custom && custom->descriptor.supports_split) {
           auto wb = runtime->Workbench();
-          const auto cur = wb->GetDocumentViewMode(u, DocumentViewMode::Split);
+          const auto cur = wb->DocumentViewModeFor(u, DocumentViewMode::Split);
           entries.push_back(MenuSection{});
           entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::tab_view_source, "Source"),
                                      [wb, u] { wb->SetDocumentViewMode(u, DocumentViewMode::Source); })
@@ -1617,7 +1617,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
 [[huxerui::composable]]
 View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_selected_tab_id, std::string active_uri,
     bool is_active_group, bool has_multiple_groups, std::vector<View> items) {
-  const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
+  const std::uint64_t vm_rev = detail::WorkbenchInternal::ObservableViewModeRevision(*runtime->Workbench());
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -1638,11 +1638,11 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
   // Show sleek icon-only view mode switcher (Source / Split / Preview) when active document matches a custom viewer.
   View mode_controls;
   if (!active_uri.empty()) {
-    const std::string ext = VfsRegistry::ExtractExtension(active_uri);
+    const std::string ext = ExtractExtension(active_uri);
     if (const auto custom = runtime->DocumentViews()->MatchDocument(active_uri, ext)) {
       const DocumentViewMode default_mode =
           custom->descriptor.supports_split ? DocumentViewMode::Split : DocumentViewMode::Preview;
-      const DocumentViewMode current = runtime->Workbench()->GetDocumentViewMode(active_uri, default_mode);
+      const DocumentViewMode current = runtime->Workbench()->DocumentViewModeFor(active_uri, default_mode);
       auto wb = runtime->Workbench();
       if (custom->descriptor.supports_split) {
         const std::size_t idx =
@@ -2194,7 +2194,7 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto tasks = UseTaskScope();
 
-  const std::uint64_t nav_rev = wb->ObservableNavigationRevision();
+  const std::uint64_t nav_rev = detail::WorkbenchInternal::ObservableNavigationRevision(*wb);
   (void)nav_rev;
   const bool can_back = wb->CanNavigateBack();
   const bool can_forward = wb->CanNavigateForward();
@@ -2222,7 +2222,7 @@ View EditorBreadcrumbBar(std::shared_ptr<IdeRuntime> runtime, std::string active
     return [req] { req.Cancel(); };
   }, sym_key);
 
-  const TextPosition active_cursor = wb->ObservableActiveCursor();
+  const TextPosition active_cursor = detail::WorkbenchInternal::ObservableActiveCursor(*wb);
   const auto sym_ptr = cached_symbols.Get();
   const std::vector<std::size_t> sym_chain =
       (sym_ptr && runtime->Documents()->ActiveUri() == active_uri)
@@ -2328,31 +2328,31 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
 
   // Avoid duplicating stepping controls when the docked Debug panel is already visible on screen.
   const auto wb = runtime->Workbench();
-  (void)static_cast<std::uint64_t>(wb->ObservableLayoutRevision());
+  (void)static_cast<std::uint64_t>(detail::WorkbenchInternal::ObservableLayoutRevision(*wb));
   const PanelZone debug_zone = wb->EffectiveZone("ide.debug");
   const auto vp = UseViewportClass();
   bool debug_panel_visible = false;
   if (vp == ViewportClass::Compact) {
     if (debug_zone == PanelZone::Bottom) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableCompactBottomSheetOpen()) &&
-                            (static_cast<std::string>(wb->ObservableActiveBottomPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableCompactBottomSheetOpen(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveBottomPanel(*wb)) == "ide.debug");
     } else if (debug_zone == PanelZone::Left) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableCompactDrawerOpen()) &&
-                            (static_cast<std::string>(wb->ObservableActiveLeftPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableCompactDrawerOpen(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveLeftPanel(*wb)) == "ide.debug");
     } else if (debug_zone == PanelZone::Right) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableCompactDrawerOpen()) &&
-                            (static_cast<std::string>(wb->ObservableActiveRightPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableCompactDrawerOpen(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveRightPanel(*wb)) == "ide.debug");
     }
   } else {
     if (debug_zone == PanelZone::Bottom) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableBottomVisible()) &&
-                            (static_cast<std::string>(wb->ObservableActiveBottomPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableBottomVisible(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveBottomPanel(*wb)) == "ide.debug");
     } else if (debug_zone == PanelZone::Left) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableLeftVisible()) &&
-                            (static_cast<std::string>(wb->ObservableActiveLeftPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableLeftVisible(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveLeftPanel(*wb)) == "ide.debug");
     } else if (debug_zone == PanelZone::Right) {
-      debug_panel_visible = static_cast<bool>(wb->ObservableRightVisible()) &&
-                            (static_cast<std::string>(wb->ObservableActiveRightPanel()) == "ide.debug");
+      debug_panel_visible = static_cast<bool>(detail::WorkbenchInternal::ObservableRightVisible(*wb)) &&
+                            (static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveRightPanel(*wb)) == "ide.debug");
     }
   }
   if (debug_panel_visible) {
@@ -2483,7 +2483,7 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id, std::string uri,
     bool is_active_group) {
-  const std::uint64_t vm_rev = runtime->Workbench()->ObservableViewModeRevision();
+  const std::uint64_t vm_rev = detail::WorkbenchInternal::ObservableViewModeRevision(*runtime->Workbench());
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -2494,12 +2494,12 @@ View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id
   if (uri.empty()) {
     body = WelcomeSurface(runtime);
   } else {
-    const std::string ext = VfsRegistry::ExtractExtension(uri);
+    const std::string ext = ExtractExtension(uri);
     const auto custom = runtime->DocumentViews()->MatchDocument(uri, ext);
     if (custom && custom->factory) {
       const DocumentViewMode default_mode =
           custom->descriptor.supports_split ? DocumentViewMode::Split : DocumentViewMode::Preview;
-      const DocumentViewMode mode = runtime->Workbench()->GetDocumentViewMode(uri, default_mode);
+      const DocumentViewMode mode = runtime->Workbench()->DocumentViewModeFor(uri, default_mode);
       if (mode == DocumentViewMode::Preview) {
         body = custom->factory(runtime, uri).Key("preview-" + tab_id + "-" + uri);
       } else if (mode == DocumentViewMode::Split && custom->descriptor.supports_split) {
@@ -2553,8 +2553,8 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
   const auto tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
   const std::string active_uri = runtime->Documents()->ObservableActiveUri();
   const auto wb = runtime->Workbench();
-  const std::uint64_t editor_layout_rev = wb->ObservableEditorLayoutRevision();
-  const std::uint64_t vm_rev = wb->ObservableViewModeRevision();
+  const std::uint64_t editor_layout_rev = detail::WorkbenchInternal::ObservableEditorLayoutRevision(*wb);
+  const std::uint64_t vm_rev = detail::WorkbenchInternal::ObservableViewModeRevision(*wb);
   (void)editor_layout_rev;
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
@@ -2615,7 +2615,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
                                      : std::string{};
         if (safe_title.empty() && it != tab_by_uri.end() && it->second.is_synthetic) {
           if (const auto custom_view = runtime->DocumentViews()->MatchDocument(
-                  it->second.uri, VfsRegistry::ExtractExtension(it->second.uri))) {
+                  it->second.uri, ExtractExtension(it->second.uri))) {
             safe_title = ui::UseIdeText(custom_view->descriptor.title);
           }
         }
@@ -2795,7 +2795,7 @@ View PaletteRowItem(std::string primary, std::string secondary, std::optional<Ve
 [[huxerui::composable]]
 View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const bool visible = wb->ObservableQuickOpenVisible();
+  const bool visible = detail::WorkbenchInternal::ObservableQuickOpenVisible(*wb);
   if (!visible) {
     return View{};
   }
@@ -2995,7 +2995,7 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const bool visible = wb->ObservableCommandPaletteVisible();
+  const bool visible = detail::WorkbenchInternal::ObservableCommandPaletteVisible(*wb);
   if (!visible) {
     return View{};
   }
@@ -3158,7 +3158,7 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View GotoLineOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const bool visible = wb->ObservableGotoLineVisible();
+  const bool visible = detail::WorkbenchInternal::ObservableGotoLineVisible(*wb);
   if (!visible) {
     return View{};
   }
@@ -3308,7 +3308,7 @@ View SymbolPickerRow(std::string name, std::string secondary, std::string locati
 [[huxerui::composable]]
 View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const SymbolPickerMode mode = wb->ObservableSymbolPickerMode();
+  const SymbolPickerMode mode = detail::WorkbenchInternal::ObservableSymbolPickerMode(*wb);
   if (mode == SymbolPickerMode::Hidden) {
     return View{};
   }
@@ -3596,7 +3596,7 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
 [[huxerui::composable]]
 View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const bool visible = wb->ObservableRecentPickerVisible();
+  const bool visible = detail::WorkbenchInternal::ObservableRecentPickerVisible(*wb);
   if (!visible) {
     return View{};
   }
@@ -3654,7 +3654,7 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
     if (entry.is_directory) {
       detail::RuntimeInternal::RequestWorkspaceSwitchGuard(*runtime, [runtime, tasks, entry = std::move(entry)]() mutable {
         tasks.Launch([runtime, entry = std::move(entry)]() -> Task<void> {
-          if (auto local = VfsRegistry::UriToLocalPath(entry.uri)) {
+          if (auto local = UriToLocalPath(entry.uri)) {
             (void)co_await runtime->OpenLocalDirectoryAsync(*local);
             co_return;
           }
@@ -3825,7 +3825,7 @@ View CommandCenterPill(std::shared_ptr<IdeRuntime> runtime) {
   const std::uint64_t pill_cmd_rev = runtime->Commands()->ObservableRevision();
   (void)pill_cmd_rev;
   const std::string quick_open_sc = runtime->Commands()->ShortcutLabel("ide.quickOpen");
-  const bool has_projects = (ws.mode == WorkspaceMode::L2_Projects);
+  const bool has_projects = (ws.mode == WorkspaceMode::Projects);
   const float desired_w = has_projects ? 320.0F : 380.0F;
   View pill = Row {
     search_icon
@@ -4197,11 +4197,11 @@ View IdeTitleBar(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
   const auto& caps = runtime->Capabilities();
-  const bool left_open = wb->ObservableLeftVisible();
-  const bool bottom_open = wb->ObservableBottomVisible();
-  const bool right_open = wb->ObservableRightVisible();
+  const bool left_open = detail::WorkbenchInternal::ObservableLeftVisible(*wb);
+  const bool bottom_open = detail::WorkbenchInternal::ObservableBottomVisible(*wb);
+  const bool right_open = detail::WorkbenchInternal::ObservableRightVisible(*wb);
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   const std::uint64_t theme_rev = runtime->Themes()->ObservableRevision();
   (void)panel_rev;
   (void)layout_rev;
@@ -4343,20 +4343,20 @@ View ExpandedShell(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto wb = runtime->Workbench();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)panel_rev;
   (void)layout_rev;
 
   const bool has_left_rail = !ui::PanelsForEffectiveZone(runtime, PanelZone::Left).empty();
   const bool has_right_rail = !ui::PanelsForEffectiveZone(runtime, PanelZone::Right).empty();
-  const bool left_open = wb->ObservableLeftVisible() && has_left_rail;
-  const bool right_open = wb->ObservableRightVisible() && has_right_rail;
+  const bool left_open = detail::WorkbenchInternal::ObservableLeftVisible(*wb) && has_left_rail;
+  const bool right_open = detail::WorkbenchInternal::ObservableRightVisible(*wb) && has_right_rail;
   const bool bottom_open =
-      wb->ObservableBottomVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
+      detail::WorkbenchInternal::ObservableBottomVisible(*wb) && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
 
-  const float left_w = wb->ObservableLeftWidthDp();
-  const float right_w = wb->ObservableRightWidthDp();
-  const float bottom_h = wb->ObservableBottomHeightDp();
+  const float left_w = detail::WorkbenchInternal::ObservableLeftWidthDp(*wb);
+  const float right_w = detail::WorkbenchInternal::ObservableRightWidthDp(*wb);
+  const float bottom_h = detail::WorkbenchInternal::ObservableBottomHeightDp(*wb);
   const float gap = std::max(0.0F, wb_style.panel_gap);
   const float half_gap = gap * 0.5F;
 
@@ -4463,15 +4463,15 @@ View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const auto wb = runtime->Workbench();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)panel_rev;
   (void)layout_rev;
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
-  const bool drawer_open = wb->ObservableCompactDrawerOpen();
+  const bool drawer_open = detail::WorkbenchInternal::ObservableCompactDrawerOpen(*wb);
   const bool bottom_open =
-      wb->ObservableBottomVisible() && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
-  const float bottom_h = wb->ObservableBottomHeightDp();
+      detail::WorkbenchInternal::ObservableBottomVisible(*wb) && !ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom).empty();
+  const float bottom_h = detail::WorkbenchInternal::ObservableBottomHeightDp(*wb);
   const float gap = std::max(0.0F, wb_style.panel_gap);
   const float half_gap = gap * 0.5F;
   const auto menu_icon = ui::ResolveIdeIcon("menu", 16.0F);
@@ -4561,13 +4561,13 @@ View MediumShell(std::shared_ptr<IdeRuntime> runtime) {
 View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)panel_rev;
   (void)layout_rev;
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
-  const bool drawer_open = wb->ObservableCompactDrawerOpen();
-  const bool sheet_open = wb->ObservableCompactBottomSheetOpen();
+  const bool drawer_open = detail::WorkbenchInternal::ObservableCompactDrawerOpen(*wb);
+  const bool sheet_open = detail::WorkbenchInternal::ObservableCompactBottomSheetOpen(*wb);
   const auto menu_icon = ui::ResolveIdeIcon("menu", 17.0F);
   const auto search_icon = ui::ResolveIdeIcon("search", 16.0F);
   const auto term_icon = ui::ResolveIdeIcon("terminal", 16.0F);
@@ -4605,7 +4605,7 @@ View CompactShell(std::shared_ptr<IdeRuntime> runtime) {
   View sheet_body;
   if (sheet_open) {
     const auto bottom_panels = ui::PanelsForEffectiveZone(runtime, PanelZone::Bottom);
-    const std::string cur_bottom = static_cast<std::string>(wb->ObservableActiveBottomPanel());
+    const std::string cur_bottom = static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveBottomPanel(*wb));
     const std::string active_bottom =
         !cur_bottom.empty() ? cur_bottom : (bottom_panels.empty() ? std::string{} : bottom_panels.front().descriptor.id);
     const auto close_icon = ui::ResolveIdeIcon("close", 14.0F);

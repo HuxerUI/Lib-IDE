@@ -274,8 +274,9 @@ using IdeThemeBuilder = std::function<ThemeDefinition()>;
 /// automatically to the registered set and hide switcher chrome when fewer than two themes exist.
 class IdeThemeRegistry final {
 public:
-  /// @brief Constructs an empty theme registry.
-  IdeThemeRegistry();
+  /// @brief Constructs an empty theme registry with an optional preferred default theme identifier.
+  /// @param preferred_theme_id Canonical theme ID automatically activated once registered.
+  explicit IdeThemeRegistry(std::string preferred_theme_id = {});
   IdeThemeRegistry(const IdeThemeRegistry&) = delete;
   IdeThemeRegistry& operator=(const IdeThemeRegistry&) = delete;
   ~IdeThemeRegistry();
@@ -320,10 +321,6 @@ public:
   /// @param id Canonical theme identifier.
   /// @return `true` if `id` is registered (whether newly activated or already active); `false` if unknown.
   bool SetActiveTheme(std::string_view id);
-
-  /// @brief Records a preferred theme ID that activates immediately if registered, or once registered later.
-  /// @param id Preferred canonical theme identifier.
-  void SetPreferredThemeId(std::string_view id);
 
   /// @brief Switches to the active theme's opposite-brightness pair (`paired_theme_id`, or first opposite-brightness theme).
   /// @return `true` if the active theme changed to a different theme.

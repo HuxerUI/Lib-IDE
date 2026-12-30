@@ -179,22 +179,22 @@ int main() {
     EXPECT(already_clean.empty());
   }
 
-  auto runtime = std::make_shared<IdeRuntime>(IdeOptions{
-      .app_name = "SafetyTest",
-      .builtin_features = IdeBuiltinFeatures::MinimalEditor(),
-      .storage_directory_override = File(storage_dir.string()),
-  });
-  runtime->Initialize();
-
+  std::shared_ptr<IdeRuntime> runtime;
   std::optional<TaskScope> app_scope;
   const Application app{
       []() -> View { return IdeWorkbench(); },
       AppOptions{
-          .application_hooks = {[&](ApplicationContext& ctx) {
-            ctx.Provide(runtime);
-            app_scope = UseApplicationTaskScope();
-            runtime->BindApplicationTaskScope(*app_scope);
-          }},
+          .application_hooks = {
+              Install(IdeOptions{
+                  .app_name = "SafetyTest",
+                  .builtin_features = IdeBuiltinFeatures::MinimalEditor(),
+                  .storage_directory_override = File(storage_dir.string()),
+              }),
+              [&](ApplicationContext&) {
+                runtime = UseService<IdeRuntime>();
+                app_scope = UseApplicationTaskScope();
+              },
+          },
       },
   };
   testing::UiTestOptions ui_opts{.viewport = {1280.0F, 820.0F}};
@@ -222,7 +222,7 @@ int main() {
   {
     const auto cpp_path = ws_dir / "main.cpp";
     WriteTextFile(cpp_path, "int main() { return 0; }   ");
-    const std::string cpp_uri = VfsRegistry::LocalPathToUri(cpp_path.string());
+    const std::string cpp_uri = LocalPathToUri(cpp_path.string());
 
     auto mock_fmt = std::make_shared<MockFormatProvider>();
     mock_fmt->on_format = [](std::string, std::optional<sdk::TextRange>, sdk::FormattingOptions)
@@ -255,11 +255,11 @@ int main() {
       EXPECT(runtime->Documents()->UpdateDocumentText(
           cpp_uri, "int main() { return 0; }   ",
           {DocumentChange{.range = std::nullopt, .text = "int main() { return 0; }   "}}));
-      EXPECT(runtime->HasDirtyDocuments());
+      EXPECT(runtime->Documents()->HasDirtyDocuments());
 
       auto saved = co_await runtime->SaveDocumentAsync(cpp_uri);
       EXPECT(saved.Succeeded());
-      EXPECT(!runtime->HasDirtyDocuments());
+      EXPECT(!runtime->Documents()->HasDirtyDocuments());
       EXPECT(mock_fmt->format_calls.load() == 1);
       EXPECT(ReadTextFile(cpp_path) == "int main() {\n  return 0;\n}\n");
 
@@ -318,7 +318,7 @@ int main() {
       EXPECT(promoted.Succeeded());
       EXPECT(!promoted.Value()->is_untitled);
       EXPECT(!promoted.Value()->IsDirty());
-      EXPECT(promoted.Value()->uri == VfsRegistry::LocalPathToUri(promoted_path.string()));
+      EXPECT(promoted.Value()->uri == LocalPathToUri(promoted_path.string()));
       EXPECT(ReadTextFile(promoted_path) == "draft text\n");
       EXPECT(runtime->Workbench()->EditorGroups().front().tabs.size() == tabs_before);
       untitled_done = true;
@@ -332,8 +332,8 @@ int main() {
     const auto b_path = ws_dir / "auto_b.txt";
     WriteTextFile(a_path, "initial_a");
     WriteTextFile(b_path, "initial_b");
-    const std::string a_uri = VfsRegistry::LocalPathToUri(a_path.string());
-    const std::string b_uri = VfsRegistry::LocalPathToUri(b_path.string());
+    const std::string a_uri = LocalPathToUri(a_path.string());
+    const std::string b_uri = LocalPathToUri(b_path.string());
 
     std::atomic<bool> opened_both{false};
     app_scope->Launch([&]() -> Task<void> {
@@ -390,7 +390,7 @@ int main() {
     ui.Pump();
     const auto split_path = ws_dir / "split_dirty.txt";
     WriteTextFile(split_path, "original");
-    const std::string split_uri = VfsRegistry::LocalPathToUri(split_path.string());
+    const std::string split_uri = LocalPathToUri(split_path.string());
 
     std::atomic<bool> opened{false};
     app_scope->Launch([&]() -> Task<void> {
@@ -405,7 +405,7 @@ int main() {
 
     EXPECT(runtime->Documents()->UpdateDocumentText(
         split_uri, "unsaved_edit", {DocumentChange{.range = std::nullopt, .text = "unsaved_edit"}}));
-    EXPECT(runtime->HasDirtyDocuments());
+    EXPECT(runtime->Documents()->HasDirtyDocuments());
 
     // Closing one duplicate split tab must NOT prompt and must keep the other split tab + dirty document open.
     EXPECT(ide::detail::WorkbenchInternal::CollectClosingUrisForTab(*runtime->Workbench(), second_tab).empty());
@@ -467,8 +467,8 @@ int main() {
     const auto closed_path = ws_dir / "closed.cpp";
     WriteTextFile(open_path, "int oldName = 1;\nreturn oldName;\n");
     WriteTextFile(closed_path, "extern int oldName;\nint f() { return oldName; }\n");
-    const std::string open_uri = VfsRegistry::LocalPathToUri(open_path.string());
-    const std::string closed_uri = VfsRegistry::LocalPathToUri(closed_path.string());
+    const std::string open_uri = LocalPathToUri(open_path.string());
+    const std::string closed_uri = LocalPathToUri(closed_path.string());
 
     std::atomic<bool> ws_edit_done{false};
     app_scope->Launch([&]() -> Task<void> {
@@ -561,7 +561,7 @@ int main() {
       // Workspace reset clears undo stack.
       EXPECT((co_await runtime->Languages()->ApplyWorkspaceEditsAsync(batch, "Rename #5")).Succeeded());
       EXPECT(runtime->Languages()->CanUndoWorkspaceEdit());
-      runtime->Languages()->ResetForWorkspaceChange();
+      ide::detail::LanguageInternal::ResetForWorkspaceChange(*runtime->Languages());
       EXPECT(!runtime->Languages()->CanUndoWorkspaceEdit());
 
       ws_edit_done = true;

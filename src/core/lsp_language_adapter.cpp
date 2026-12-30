@@ -52,7 +52,7 @@ std::int64_t CurrentProcessId() {
 }
 
 std::string NormalizeLspUri(std::string_view raw) {
-  return VfsRegistry::NormalizeUri(raw);
+  return NormalizeUri(raw);
 }
 
 sdk::TextPosition ParsePosition(const Json& j) {
@@ -1286,7 +1286,8 @@ struct LspLanguageAdapter::Impl final : std::enable_shared_from_this<Impl> {
   std::shared_ptr<LspSession> session;
 #endif
 
-  explicit Impl(LspServerConfig cfg) : config(std::move(cfg)) {
+  Impl(LspServerConfig cfg, std::optional<TaskScope> scope)
+      : config(std::move(cfg)), task_scope(std::move(scope)) {
     advertised_triggers = config.trigger_characters;
   }
 
@@ -1311,8 +1312,8 @@ struct LspLanguageAdapter::Impl final : std::enable_shared_from_this<Impl> {
 #endif
 };
 
-LspLanguageAdapter::LspLanguageAdapter(LspServerConfig config)
-    : impl_(std::make_shared<Impl>(std::move(config))) {}
+LspLanguageAdapter::LspLanguageAdapter(LspServerConfig config, std::optional<TaskScope> task_scope)
+    : impl_(std::make_shared<Impl>(std::move(config), std::move(task_scope))) {}
 
 LspLanguageAdapter::~LspLanguageAdapter() {
 #if !defined(__EMSCRIPTEN__)
@@ -1334,12 +1335,12 @@ bool LspLanguageAdapter::IsAvailable() const {
   return FindExecutableOnPath(impl_->EffectiveExecutable()).has_value();
 }
 
-void LspLanguageAdapter::BindTaskScope(TaskScope scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->task_scope = scope;
+void detail::LanguageInternal::BindAdapterTaskScope(LspLanguageAdapter& adapter, TaskScope scope) {
+  std::lock_guard lock(adapter.impl_->mutex);
+  adapter.impl_->task_scope = scope;
 #if !defined(__EMSCRIPTEN__)
-  if (impl_->session) {
-    impl_->session->task_scope = scope;
+  if (adapter.impl_->session) {
+    adapter.impl_->session->task_scope = scope;
   }
 #endif
 }
@@ -1408,7 +1409,7 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(sdk::Language
                                                           : impl_->config.base_arguments;
   }
   if (!env.workspace_root_uri.empty()) {
-    if (auto local_root = VfsRegistry::UriToLocalPath(env.workspace_root_uri)) {
+    if (auto local_root = UriToLocalPath(env.workspace_root_uri)) {
       proc_opts.working_directory = *local_root;
     }
   }
@@ -1460,7 +1461,7 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(sdk::Language
   if (!env.workspace_root_uri.empty()) {
     const std::string root_uri = NormalizeLspUri(env.workspace_root_uri);
     init_params["rootUri"] = root_uri;
-    if (auto local_root = VfsRegistry::UriToLocalPath(root_uri)) {
+    if (auto local_root = UriToLocalPath(root_uri)) {
       init_params["rootPath"] = *local_root;
     }
     const std::size_t slash = root_uri.find_last_of('/');

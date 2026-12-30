@@ -90,9 +90,9 @@ public:
   LocalVirtualFile(File file, VirtualFileKind kind, std::optional<FileReference> retained_ref = std::nullopt)
       : file_(std::move(file)),
         retained_ref_(std::move(retained_ref)),
-        uri_(VfsRegistry::LocalPathToUri(file_.Path())),
+        uri_(LocalPathToUri(file_.Path())),
         name_(file_.Name().empty() ? file_.Path() : file_.Name()),
-        extension_(VfsRegistry::ExtractExtension(name_)),
+        extension_(ExtractExtension(name_)),
         kind_(kind) {
     caps_.can_read = true;
     caps_.can_write = retained_ref_ ? retained_ref_->CanWrite() : true;
@@ -106,7 +106,7 @@ public:
     caps_.is_local = true;
   }
 
-  const std::string& GetUri() const noexcept override { return uri_; }
+  const std::string& Uri() const noexcept override { return uri_; }
   std::string_view Scheme() const noexcept override { return "file"; }
   std::string_view Name() const noexcept override { return name_; }
   std::string_view Extension() const noexcept override { return extension_; }
@@ -230,7 +230,7 @@ public:
   std::string_view Scheme() const noexcept override { return "file"; }
 
   Task<IoResult<std::shared_ptr<VirtualFile>>> ResolveAsync(std::string uri) const override {
-    const auto local_path = VfsRegistry::UriToLocalPath(uri);
+    const auto local_path = UriToLocalPath(uri);
     if (!local_path) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
           {IoErrorCode::InvalidEncoding, "Malformed file:// URI"});
@@ -243,7 +243,7 @@ public:
   }
 
   Task<IoResult<bool>> ExistsAsync(std::string uri) const override {
-    const auto local_path = VfsRegistry::UriToLocalPath(uri);
+    const auto local_path = UriToLocalPath(uri);
     if (!local_path) {
       co_return IoResult<bool>::Success(false);
     }
@@ -265,7 +265,7 @@ public:
         parent_(std::move(parent)),
         owner_(std::move(owner)),
         name_(ref_.Name()),
-        extension_(VfsRegistry::ExtractExtension(name_)),
+        extension_(ExtractExtension(name_)),
         kind_(ConvertFileType(ref_.Type())) {
     caps_.can_read = true;
     caps_.can_write = ref_.CanWrite();
@@ -279,7 +279,7 @@ public:
     caps_.is_local = false;
   }
 
-  const std::string& GetUri() const noexcept override { return uri_; }
+  const std::string& Uri() const noexcept override { return uri_; }
   std::string_view Scheme() const noexcept override { return "ref"; }
   std::string_view Name() const noexcept override { return name_; }
   std::string_view Extension() const noexcept override { return extension_; }
@@ -340,7 +340,7 @@ public:
   }
 
   Task<IoResult<std::shared_ptr<VirtualFile>>> ResolveAsync(std::string uri) const override {
-    const std::string norm = VfsRegistry::NormalizeUri(uri);
+    const std::string norm = NormalizeUri(uri);
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(norm);
     if (it != entries_.end()) {
@@ -353,7 +353,7 @@ public:
   }
 
   Task<IoResult<bool>> ExistsAsync(std::string uri) const override {
-    const std::string norm = VfsRegistry::NormalizeUri(uri);
+    const std::string norm = NormalizeUri(uri);
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(norm);
     co_return IoResult<bool>::Success(it != entries_.end() && !it->second.expired());
@@ -509,7 +509,7 @@ struct MemoryFileSystem::Impl final {
           rel_path_(NormalizeRelativeMemoryPath(rel_path)),
           uri_(MemoryUriFromRelative(rel_path_)),
           name_(rel_path_.empty() ? "/" : BasenameOf(rel_path_)),
-          extension_(VfsRegistry::ExtractExtension(name_)),
+          extension_(ExtractExtension(name_)),
           kind_(kind) {
       caps_.can_read = true;
       caps_.can_write = true;
@@ -519,7 +519,7 @@ struct MemoryFileSystem::Impl final {
       caps_.is_local = false;
     }
 
-    const std::string& GetUri() const noexcept override { return uri_; }
+    const std::string& Uri() const noexcept override { return uri_; }
     std::string_view Scheme() const noexcept override { return "memory"; }
     std::string_view Name() const noexcept override { return name_; }
     std::string_view Extension() const noexcept override { return extension_; }
@@ -771,7 +771,7 @@ bool MemoryFileSystem::Remove(std::string_view relative_path) {
 }
 
 Task<IoResult<std::shared_ptr<VirtualFile>>> MemoryFileSystem::ResolveAsync(std::string uri) const {
-  const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+  const std::string norm_uri = NormalizeUri(uri);
   constexpr std::string_view kPrefix = "memory:///";
   if (!norm_uri.starts_with(kPrefix)) {
     co_return IoResult<std::shared_ptr<VirtualFile>>::Failure({IoErrorCode::InvalidEncoding, "Invalid memory:// URI"});
@@ -790,7 +790,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> MemoryFileSystem::ResolveAsync(std:
 }
 
 Task<IoResult<bool>> MemoryFileSystem::ExistsAsync(std::string uri) const {
-  const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+  const std::string norm_uri = NormalizeUri(uri);
   constexpr std::string_view kPrefix = "memory:///";
   if (!norm_uri.starts_with(kPrefix)) {
     co_return IoResult<bool>::Success(false);
@@ -816,26 +816,6 @@ VfsRegistry::VfsRegistry() : impl_(std::make_shared<Impl>()) {
 }
 
 VfsRegistry::~VfsRegistry() = default;
-
-std::string VfsRegistry::ExtractScheme(std::string_view uri) {
-  return huxerui::ide::ExtractScheme(uri);
-}
-
-std::string VfsRegistry::ExtractExtension(std::string_view name_or_uri) {
-  return huxerui::ide::ExtractExtension(name_or_uri);
-}
-
-std::string VfsRegistry::NormalizeUri(std::string_view uri) {
-  return huxerui::ide::NormalizeUri(uri);
-}
-
-std::string VfsRegistry::LocalPathToUri(std::string_view local_path) {
-  return huxerui::ide::LocalPathToUri(local_path);
-}
-
-std::optional<std::string> VfsRegistry::UriToLocalPath(std::string_view uri) {
-  return huxerui::ide::UriToLocalPath(uri);
-}
 
 void VfsRegistry::RegisterScheme(std::shared_ptr<VirtualFileSystem> file_system) {
   if (!file_system) {

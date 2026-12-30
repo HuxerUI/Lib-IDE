@@ -395,7 +395,7 @@ ce::DecorationResult BuildDebugDecorationResult(const IdeRuntime& runtime, const
       (snap.status == DebugSessionStatus::Running || snap.status == DebugSessionStatus::Paused);
   const bool paused_here =
       (snap.status == DebugSessionStatus::Paused && snap.active_frame.has_value() &&
-       VfsRegistry::NormalizeUri(snap.active_frame->source_uri) == norm_uri);
+       NormalizeUri(snap.active_frame->source_uri) == norm_uri);
 
   ce::LineDecorations<ce::GutterIcon> gutter_icons;
   for (const auto& bp : bps) {
@@ -2320,8 +2320,8 @@ std::optional<std::string> ResolveGitRepoRelativePath(const IdeGitService& git, 
   if (!summary.is_repository || summary.work_directory_uri.empty()) {
     return std::nullopt;
   }
-  std::string root = VfsRegistry::NormalizeUri(summary.work_directory_uri);
-  const std::string target = VfsRegistry::NormalizeUri(uri);
+  std::string root = NormalizeUri(summary.work_directory_uri);
+  const std::string target = NormalizeUri(uri);
   if (!root.empty() && root.back() != '/') {
     root.push_back('/');
   }
@@ -2329,8 +2329,8 @@ std::optional<std::string> ResolveGitRepoRelativePath(const IdeGitService& git, 
     return target.substr(root.size());
   }
   // Handle symlinked local roots (for example macOS /var -> /private/var) via weakly_canonical paths.
-  const auto root_local = VfsRegistry::UriToLocalPath(summary.work_directory_uri);
-  const auto target_local = VfsRegistry::UriToLocalPath(uri);
+  const auto root_local = UriToLocalPath(summary.work_directory_uri);
+  const auto target_local = UriToLocalPath(uri);
   if (root_local && target_local) {
     std::error_code ec1;
     std::error_code ec2;
@@ -2484,8 +2484,8 @@ std::vector<DocumentChange> ConvertChanges(const ce::TextChangedEvent& event) {
 [[huxerui::composable]]
 View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController controller, bool read_only) {
   const auto wb = runtime->Workbench();
-  const bool visible = wb->ObservableFindBarVisible();
-  const bool replace_mode = wb->ObservableFindBarReplaceMode();
+  const bool visible = detail::WorkbenchInternal::ObservableFindBarVisible(*wb);
+  const bool replace_mode = detail::WorkbenchInternal::ObservableFindBarReplaceMode(*wb);
   if (!visible) {
     return View{};
   }
@@ -2860,7 +2860,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto inlay_deco = inlay_deco_state.Get();
   const auto git_gutter_deco = git_gutter_deco_state.Get();
   const auto debug_deco = debug_deco_state.Get();
-  const std::string norm_uri = VfsRegistry::NormalizeUri(uri);
+  const std::string norm_uri = NormalizeUri(uri);
 
   state->git_gutter_enabled = git_gutter_enabled;
   state->git_added_color = pal.git_added;

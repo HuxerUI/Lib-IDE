@@ -99,7 +99,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> EnsureWorkspaceTargetFileAsync(cons
       dir = std::move(created).Value();
       continue;
     }
-    std::string child_uri = dir->GetUri();
+    std::string child_uri = dir->Uri();
     if (!child_uri.empty() && child_uri.back() != '/') {
       child_uri.push_back('/');
     }
@@ -113,7 +113,7 @@ Task<IoResult<std::shared_ptr<VirtualFile>>> EnsureWorkspaceTargetFileAsync(cons
   }
 
   const std::string& filename = segments.back();
-  std::string file_uri = dir->GetUri();
+  std::string file_uri = dir->Uri();
   if (!file_uri.empty() && file_uri.back() != '/') {
     file_uri.push_back('/');
   }
@@ -892,7 +892,7 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
         if (guard->close_prompt_active) {
           return true;
         }
-        auto dirty = runtime->DirtyDocuments();
+        auto dirty = runtime->Documents()->DirtyDocuments();
         if (dirty.empty()) {
           return false;
         }

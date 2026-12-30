@@ -93,8 +93,10 @@ struct WorkspaceService::Impl final {
   }
 };
 
-WorkspaceService::WorkspaceService(std::shared_ptr<VfsRegistry> vfs) : impl_(std::make_shared<Impl>()) {
+WorkspaceService::WorkspaceService(std::shared_ptr<VfsRegistry> vfs, std::optional<TaskScope> task_scope)
+    : impl_(std::make_shared<Impl>()) {
   impl_->vfs = std::move(vfs);
+  impl_->task_scope = std::move(task_scope);
 }
 
 WorkspaceService::~WorkspaceService() {
@@ -116,7 +118,7 @@ State<WorkspaceSnapshot> WorkspaceService::ObservableSnapshot() const {
 }
 
 std::shared_ptr<VirtualFile> WorkspaceService::FindFolderRoot(std::string_view folder_uri) const {
-  const std::string norm = VfsRegistry::NormalizeUri(folder_uri);
+  const std::string norm = NormalizeUri(folder_uri);
   std::lock_guard lock(impl_->mutex);
   const auto it = impl_->folder_roots.find(norm);
   return it != impl_->folder_roots.end() ? it->second : nullptr;
@@ -143,7 +145,7 @@ Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(std::shared_
 
   impl_->StopWatcher();
 
-  const std::string canonical_uri = VfsRegistry::NormalizeUri(folder->GetUri());
+  const std::string canonical_uri = NormalizeUri(folder->Uri());
   WorkspaceFolder entry{
       .uri = canonical_uri,
       .name = std::string(folder->Name()),
@@ -151,7 +153,7 @@ Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(std::shared_
   };
 
   WorkspaceSnapshot next;
-  next.mode = WorkspaceMode::L1_Directory;
+  next.mode = WorkspaceMode::Directory;
   next.folders = {entry};
   next.active_folder_uri = canonical_uri;
 
@@ -176,7 +178,7 @@ Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(std::shared_
             for (const auto& ev : batch) {
               changes.push_back(WorkspaceFileChange{
                   .kind = EventKindName(ev.kind),
-                  .uri = VfsRegistry::LocalPathToUri(ev.path),
+                  .uri = LocalPathToUri(ev.path),
               });
             }
             impl->DispatchChanges(std::move(changes));
@@ -198,17 +200,17 @@ Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenLocalDirectoryAsync(std:
   co_return co_await OpenFolderAsync(std::move(folder));
 }
 
-void WorkspaceService::SetProjects(std::vector<ProjectSnapshot> projects) {
-  WorkspaceSnapshot next = impl_->snapshot.Get();
+void detail::WorkspaceInternal::SetProjects(WorkspaceService& workspace, std::vector<ProjectSnapshot> projects) {
+  WorkspaceSnapshot next = workspace.impl_->snapshot.Get();
   if (next.folders.empty()) {
     return;
   }
   next.projects = std::move(projects);
-  next.mode = next.projects.empty() ? WorkspaceMode::L1_Directory : WorkspaceMode::L2_Projects;
-  impl_->snapshot.Set(std::move(next));
+  next.mode = next.projects.empty() ? WorkspaceMode::Directory : WorkspaceMode::Projects;
+  workspace.impl_->snapshot.Set(std::move(next));
 }
 
-WorkspaceService::WatchSubscription WorkspaceService::SubscribeFileChanges(
+IdeSubscription WorkspaceService::SubscribeFileChanges(
     std::function<void(std::vector<WorkspaceFileChange>)> listener) {
   if (!listener) {
     return {};
@@ -220,17 +222,12 @@ WorkspaceService::WatchSubscription WorkspaceService::SubscribeFileChanges(
     impl_->listeners.push_back({id, std::move(listener)});
   }
   std::weak_ptr<Impl> weak_impl = impl_;
-  return WatchSubscription([weak_impl, id] {
+  return IdeSubscription([weak_impl, id] {
     if (auto impl = weak_impl.lock()) {
       std::lock_guard lock(impl->mutex);
       std::erase_if(impl->listeners, [id](const Impl::ListenerEntry& e) { return e.id == id; });
     }
   });
-}
-
-void WorkspaceService::BindTaskScope(TaskScope scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->task_scope = std::move(scope);
 }
 
 bool WorkspaceService::IsWatching() const noexcept {

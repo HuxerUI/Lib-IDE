@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -443,7 +444,7 @@ View LazyPanelSlot(std::shared_ptr<IdeRuntime> runtime, std::string panel_id, bo
 View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const auto wb = runtime->Workbench();
   const std::uint64_t rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)rev;
   (void)layout_rev;
 
@@ -454,14 +455,14 @@ View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   }
 
   const bool visible = zone == PanelZone::Left
-                           ? static_cast<bool>(wb->ObservableLeftVisible())
-                           : (zone == PanelZone::Right ? static_cast<bool>(wb->ObservableRightVisible())
-                                                       : static_cast<bool>(wb->ObservableBottomVisible()));
+                           ? static_cast<bool>(detail::WorkbenchInternal::ObservableLeftVisible(*wb))
+                           : (zone == PanelZone::Right ? static_cast<bool>(detail::WorkbenchInternal::ObservableRightVisible(*wb))
+                                                       : static_cast<bool>(detail::WorkbenchInternal::ObservableBottomVisible(*wb)));
   const std::string active_id =
       zone == PanelZone::Left
-          ? static_cast<std::string>(wb->ObservableActiveLeftPanel())
-          : (zone == PanelZone::Right ? static_cast<std::string>(wb->ObservableActiveRightPanel())
-                                      : static_cast<std::string>(wb->ObservableActiveBottomPanel()));
+          ? static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveLeftPanel(*wb))
+          : (zone == PanelZone::Right ? static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveRightPanel(*wb))
+                                      : static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveBottomPanel(*wb)));
   const GitRepositorySummary git_status = runtime->Git()->ObservableStatus();
   const std::size_t git_dirty_count = git_status.is_repository ? git_status.changes.size() : 0U;
 
@@ -520,7 +521,7 @@ View ZoneActivityRail(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
 View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const auto wb = runtime->Workbench();
   const std::uint64_t rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)rev;
   (void)layout_rev;
 
@@ -530,18 +531,18 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   }
 
   const bool visible = zone == PanelZone::Left
-                           ? static_cast<bool>(wb->ObservableLeftVisible())
-                           : (zone == PanelZone::Right ? static_cast<bool>(wb->ObservableRightVisible())
-                                                       : static_cast<bool>(wb->ObservableBottomVisible()));
+                           ? static_cast<bool>(detail::WorkbenchInternal::ObservableLeftVisible(*wb))
+                           : (zone == PanelZone::Right ? static_cast<bool>(detail::WorkbenchInternal::ObservableRightVisible(*wb))
+                                                       : static_cast<bool>(detail::WorkbenchInternal::ObservableBottomVisible(*wb)));
   if (!visible) {
     return View{};
   }
 
   std::string active_id =
       zone == PanelZone::Left
-          ? static_cast<std::string>(wb->ObservableActiveLeftPanel())
-          : (zone == PanelZone::Right ? static_cast<std::string>(wb->ObservableActiveRightPanel())
-                                      : static_cast<std::string>(wb->ObservableActiveBottomPanel()));
+          ? static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveLeftPanel(*wb))
+          : (zone == PanelZone::Right ? static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveRightPanel(*wb))
+                                      : static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveBottomPanel(*wb)));
   const PanelRegistration* active_reg = &panels.front();
   for (const auto& reg : panels) {
     if (reg.descriptor.id == active_id) {
@@ -561,7 +562,7 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
   const auto close_icon = ResolveIdeIcon("close", 14.0F);
 
   const bool is_bottom = (zone == PanelZone::Bottom);
-  const float bottom_h = is_bottom ? static_cast<float>(wb->ObservableBottomHeightDp()) : 0.0F;
+  const float bottom_h = is_bottom ? static_cast<float>(detail::WorkbenchInternal::ObservableBottomHeightDp(*wb)) : 0.0F;
   const bool bottom_maximized = is_bottom && bottom_h >= 400.0F;
   const auto max_icon = ResolveIdeIcon(bottom_maximized ? "minimize" : "maximize", 13.5F);
 
@@ -663,17 +664,17 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
 View MobileDrawerContent(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
   const std::uint64_t panel_rev = runtime->Panels()->ObservableRevision();
-  const std::uint64_t layout_rev = wb->ObservableLayoutRevision();
+  const std::uint64_t layout_rev = detail::WorkbenchInternal::ObservableLayoutRevision(*wb);
   (void)panel_rev;
   (void)layout_rev;
-  const bool open = wb->ObservableCompactDrawerOpen();
+  const bool open = detail::WorkbenchInternal::ObservableCompactDrawerOpen(*wb);
   if (!open) {
     return View{};
   }
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto all_panels = runtime->Panels()->AllPanels();
-  std::string active_id = static_cast<std::string>(wb->ObservableActiveLeftPanel());
+  std::string active_id = static_cast<std::string>(detail::WorkbenchInternal::ObservableActiveLeftPanel(*wb));
   if (active_id.empty() && !all_panels.empty()) {
     active_id = all_panels.front().descriptor.id;
   }

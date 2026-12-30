@@ -40,19 +40,19 @@ std::string WorkspaceRunConfigsKey(const std::shared_ptr<WorkspaceService>& work
   }
   const std::string root = workspace->Snapshot().active_folder_uri;
   return root.empty() ? std::string("run.configs.global")
-                      : ("run.configs." + VfsRegistry::NormalizeUri(root));
+                      : ("run.configs." + NormalizeUri(root));
 }
 
 std::string ResolveWorkspaceDir(const std::shared_ptr<WorkspaceService>& workspace, std::string_view project_root_uri) {
   if (!project_root_uri.empty()) {
-    if (auto local = VfsRegistry::UriToLocalPath(project_root_uri); local && !local->empty()) {
+    if (auto local = UriToLocalPath(project_root_uri); local && !local->empty()) {
       return *local;
     }
   }
   if (workspace) {
     const std::string ws_uri = workspace->Snapshot().active_folder_uri;
     if (!ws_uri.empty()) {
-      if (auto local = VfsRegistry::UriToLocalPath(ws_uri); local && !local->empty()) {
+      if (auto local = UriToLocalPath(ws_uri); local && !local->empty()) {
         return *local;
       }
     }
@@ -222,7 +222,9 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   std::uint64_t next_log_parser_id = 1;
   std::vector<std::pair<std::uint64_t, BuildLogParser>> log_parsers;
 
-  explicit Impl(std::shared_ptr<WorkspaceService> ws) : workspace(std::move(ws)) {}
+  Impl(std::shared_ptr<WorkspaceService> ws, std::shared_ptr<IdeStateStore> store,
+      std::optional<TaskScope> scope)
+      : workspace(std::move(ws)), task_scope(std::move(scope)), state_store(std::move(store)) {}
 
   const sdk::RunTarget* FindTargetLocked(std::string_view project_key, std::string_view target_id) const {
     for (const auto& entry : detected) {
@@ -528,7 +530,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
     }
     snapshot_cell.Set(next);
     if (sync_workspace_projects && workspace) {
-      workspace->SetProjects(std::move(ws_projects));
+      detail::WorkspaceInternal::SetProjects(*workspace, std::move(ws_projects));
     }
     for (auto& fn : listeners) {
       fn(next);
@@ -812,7 +814,7 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
         }
         std::optional<BuildDiagnosticLink> link;
         if (!diagnostic.uri.empty()) {
-          const std::string norm_uri = VfsRegistry::NormalizeUri(diagnostic.uri);
+          const std::string norm_uri = NormalizeUri(diagnostic.uri);
           std::string display = diagnostic.display_location;
           if (display.empty()) {
             display = ExtractFilename(norm_uri) + ":" + std::to_string(diagnostic.line + 1U) + ":" +
@@ -986,8 +988,9 @@ struct ProjectManager::Impl final : std::enable_shared_from_this<Impl> {
   }
 };
 
-ProjectManager::ProjectManager(std::shared_ptr<WorkspaceService> workspace)
-    : impl_(std::make_shared<Impl>(std::move(workspace))) {}
+ProjectManager::ProjectManager(std::shared_ptr<WorkspaceService> workspace,
+    std::shared_ptr<IdeStateStore> state_store, std::optional<TaskScope> task_scope)
+    : impl_(std::make_shared<Impl>(std::move(workspace), std::move(state_store), std::move(task_scope))) {}
 
 ProjectManager::~ProjectManager() {
   StopActive();
@@ -1004,18 +1007,8 @@ std::string ProjectManager::MakeProjectKey(std::string_view system_id, std::stri
   key.reserve(system_id.size() + 1 + root_uri.size());
   key.append(system_id);
   key.push_back('|');
-  key.append(VfsRegistry::NormalizeUri(root_uri));
+  key.append(NormalizeUri(root_uri));
   return key;
-}
-
-void ProjectManager::BindTaskScope(TaskScope scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->task_scope = std::move(scope);
-}
-
-void ProjectManager::AttachStateStore(std::shared_ptr<IdeStateStore> store) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->state_store = std::move(store);
 }
 
 Task<void> ProjectManager::ReloadRunConfigsAsync() {
@@ -1290,8 +1283,8 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
     co_return std::vector<ProjectSnapshot>{};
   }
   const WorkspaceSnapshot ws = impl_->workspace->Snapshot();
-  if (ws.mode == WorkspaceMode::L0_SingleFile || ws.folders.empty()) {
-    ResetForWorkspaceChange();
+  if (ws.mode == WorkspaceMode::SingleFile || ws.folders.empty()) {
+    detail::ProjectInternal::ResetForWorkspaceChange(*this);
     co_await ReloadRunConfigsAsync();
     co_return std::vector<ProjectSnapshot>{};
   }
@@ -1318,8 +1311,8 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
   std::map<std::string, sdk::Subscription<>, std::less<>> next_subscriptions;
   auto event_sink = std::make_shared<Impl::EventSinkImpl>(impl_);
   for (const auto& folder : ws.folders) {
-    const std::string root_uri = VfsRegistry::NormalizeUri(folder.uri);
-    const std::string base_dir = VfsRegistry::UriToLocalPath(root_uri).value_or(std::string{});
+    const std::string root_uri = NormalizeUri(folder.uri);
+    const std::string base_dir = UriToLocalPath(root_uri).value_or(std::string{});
     for (const auto& reg : registered) {
       sdk::ProjectProbeResult probe;
       try {
@@ -1352,7 +1345,7 @@ Task<std::vector<ProjectSnapshot>> ProjectManager::ProbeAndSyncWorkspaceAsync() 
         std::vector<std::string> normalized_markers;
         normalized_markers.reserve(probe.marker_uris.size());
         for (const auto& m : probe.marker_uris) {
-          normalized_markers.push_back(VfsRegistry::NormalizeUri(m));
+          normalized_markers.push_back(NormalizeUri(m));
         }
         const std::string proj_key = MakeProjectKey(reg.descriptor.system_id, snap.root_uri);
         try {
@@ -1442,7 +1435,7 @@ Task<IoResult<ProjectSnapshot>> ProjectManager::SyncProjectAsync(std::string pro
     co_return IoResult<ProjectSnapshot>::Failure({IoErrorCode::NotFound, "Project not found: " + project_key});
   }
 
-  const std::string base_dir = VfsRegistry::UriToLocalPath(root_uri).value_or(std::string{});
+  const std::string base_dir = UriToLocalPath(root_uri).value_or(std::string{});
   auto cancel = std::make_shared<IdeProcessCancelToken>();
   const std::uint64_t exec_id = impl_->next_exec_id.fetch_add(1, std::memory_order_relaxed);
   {
@@ -1811,7 +1804,7 @@ Task<IoResult<std::int32_t>> ProjectManager::RunTaskAsync(std::string project_ke
     co_return IoResult<std::int32_t>::Failure({IoErrorCode::NotFound, "Project system unavailable"});
   }
 
-  const std::string base_dir = VfsRegistry::UriToLocalPath(root_uri).value_or(std::string{});
+  const std::string base_dir = UriToLocalPath(root_uri).value_or(std::string{});
   auto cancel = std::make_shared<IdeProcessCancelToken>();
   const std::uint64_t exec_id = impl_->next_exec_id.fetch_add(1, std::memory_order_relaxed);
   {
@@ -2114,8 +2107,9 @@ std::shared_ptr<IdeProcessCancelToken> ProjectManager::ActiveCancelToken() const
   return impl_->active_cancel;
 }
 
-void ProjectManager::HandleWorkspaceFileChange(std::string_view changed_uri) {
-  const std::string norm = VfsRegistry::NormalizeUri(changed_uri);
+void detail::ProjectInternal::HandleWorkspaceFileChange(ProjectManager& projects, std::string_view changed_uri) {
+  auto& impl_ = projects.impl_;
+  const std::string norm = NormalizeUri(changed_uri);
   bool marked = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -2136,8 +2130,9 @@ void ProjectManager::HandleWorkspaceFileChange(std::string_view changed_uri) {
   }
 }
 
-void ProjectManager::ResetForWorkspaceChange() {
-  StopActive();
+void detail::ProjectInternal::ResetForWorkspaceChange(ProjectManager& projects) {
+  auto& impl_ = projects.impl_;
+  projects.StopActive();
   std::map<std::string, sdk::Subscription<>, std::less<>> doomed_subs;
   {
     std::lock_guard lock(impl_->mutex);

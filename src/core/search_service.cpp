@@ -210,7 +210,7 @@ void PathIndex::ReplaceAll(std::vector<IndexedFileEntry> entries) {
 }
 
 void PathIndex::Upsert(IndexedFileEntry entry) {
-  entry.uri = VfsRegistry::NormalizeUri(entry.uri);
+  entry.uri = NormalizeUri(entry.uri);
   std::lock_guard lock(impl_->mutex);
   for (auto& existing : impl_->entries) {
     if (existing.uri == entry.uri) {
@@ -222,7 +222,7 @@ void PathIndex::Upsert(IndexedFileEntry entry) {
 }
 
 void PathIndex::RemoveByUri(std::string_view uri) {
-  const std::string norm = VfsRegistry::NormalizeUri(uri);
+  const std::string norm = NormalizeUri(uri);
   std::lock_guard lock(impl_->mutex);
   std::erase_if(impl_->entries, [&](const IndexedFileEntry& e) { return e.uri == norm; });
 }
@@ -329,7 +329,7 @@ Task<IoResult<std::size_t>> PathIndex::IndexDirectoryAsync(std::shared_ptr<Virtu
       } else if (child->Kind() == VirtualFileKind::File) {
         const std::string rel = rel_prefix.empty() ? name : rel_prefix + "/" + name;
         collected.push_back(IndexedFileEntry{
-            .uri = VfsRegistry::NormalizeUri(child->GetUri()),
+            .uri = NormalizeUri(child->Uri()),
             .relative_path = rel,
             .file_name = name,
         });

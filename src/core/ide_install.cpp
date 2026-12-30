@@ -216,7 +216,6 @@ struct IdeRuntime::Impl final {
   std::map<std::string, std::shared_ptr<detail::CachedEditorDocument>, std::less<>> editor_cache;
 #endif
   std::atomic<std::uint64_t> next_diff_id{1};
-  bool initialized = false;
 };
 
 // Internal UI Bridge (detail::RuntimeInternal)
@@ -224,7 +223,7 @@ struct IdeRuntime::Impl final {
 namespace detail {
 
 std::optional<DiffSessionRequest> RuntimeInternal::FindDiffSession(const IdeRuntime& runtime, std::string_view uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   if (const auto it = runtime.impl_->diff_sessions.find(canonical); it != runtime.impl_->diff_sessions.end()) {
     return it->second;
@@ -233,7 +232,7 @@ std::optional<DiffSessionRequest> RuntimeInternal::FindDiffSession(const IdeRunt
 }
 
 std::optional<TextPosition> RuntimeInternal::ConsumePendingNavigation(IdeRuntime& runtime, std::string_view uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   if (const auto it = runtime.impl_->pending_navigation.find(canonical);
       it != runtime.impl_->pending_navigation.end()) {
@@ -253,7 +252,7 @@ SettingsCategoryRequest RuntimeInternal::GetSettingsCategoryRequest(const IdeRun
 }
 
 void RuntimeInternal::SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHooks hooks) {
-  hooks.uri = VfsRegistry::NormalizeUri(hooks.uri);
+  hooks.uri = NormalizeUri(hooks.uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   auto& list = runtime.impl_->mounted_editor_hooks;
   if (!hooks.pane_id.empty()) {
@@ -275,7 +274,7 @@ void RuntimeInternal::SetActiveEditorHooks(IdeRuntime& runtime, ActiveEditorHook
 }
 
 void RuntimeInternal::ClearActiveEditorHooks(IdeRuntime& runtime, std::string_view pane_id_or_uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(pane_id_or_uri);
+  const std::string canonical = NormalizeUri(pane_id_or_uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   std::erase_if(runtime.impl_->mounted_editor_hooks, [&](const ActiveEditorHooks& h) {
     return (!h.pane_id.empty() && h.pane_id == pane_id_or_uri) || h.uri == canonical;
@@ -310,7 +309,7 @@ std::optional<ActiveEditorHooks> RuntimeInternal::GetActiveEditorHooks(const Ide
 }
 
 std::optional<std::string> RuntimeInternal::ReadLiveEditorText(const IdeRuntime& runtime, std::string_view uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   std::shared_ptr<CachedEditorDocument> cached;
   {
@@ -456,7 +455,7 @@ void RuntimeInternal::RequestCloseGuard(IdeRuntime& runtime, std::vector<std::st
   std::vector<std::shared_ptr<DocumentModel>> dirty;
   std::set<std::string, std::less<>> seen;
   for (const auto& raw_uri : closing_uris) {
-    const std::string canonical = VfsRegistry::NormalizeUri(raw_uri);
+    const std::string canonical = NormalizeUri(raw_uri);
     if (canonical.empty() || !seen.insert(canonical).second) {
       continue;
     }
@@ -586,7 +585,7 @@ void RuntimeInternal::RequestWorkspaceSwitchGuard(IdeRuntime& runtime, std::func
 void RuntimeInternal::RequestSaveDocumentInteractive(IdeRuntime& runtime, std::string uri,
     std::function<void(bool saved)> on_done) {
   namespace s = ::huxerui_ide::strings;
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   const auto doc = runtime.Documents()->Find(canonical);
   if (!doc || doc->is_read_only || doc->is_synthetic) {
     if (on_done) on_done(false);
@@ -638,7 +637,7 @@ void RuntimeInternal::RequestSaveAllInteractive(IdeRuntime& runtime, std::functi
     std::vector<std::string> untitled_uris;
     std::size_t saved_count = 0;
     bool all_ok = true;
-    for (const auto& doc : self->DirtyDocuments()) {
+    for (const auto& doc : self->Documents()->DirtyDocuments()) {
       if (doc->is_untitled) {
         untitled_uris.push_back(doc->uri);
         continue;
@@ -710,7 +709,7 @@ void RuntimeInternal::RequestApplyWorkspaceEditsInteractive(IdeRuntime& runtime,
     if (batch.uri.empty() || batch.edits.empty()) {
       continue;
     }
-    const std::string canonical = VfsRegistry::NormalizeUri(batch.uri);
+    const std::string canonical = NormalizeUri(batch.uri);
     if (unique_uris.insert(canonical).second) {
       if (!runtime.Documents()->Find(canonical)) {
         touches_closed_file = true;
@@ -850,7 +849,7 @@ std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(Id
   if (!doc) {
     return nullptr;
   }
-  const std::string canonical = VfsRegistry::NormalizeUri(doc->uri);
+  const std::string canonical = NormalizeUri(doc->uri);
   {
     std::lock_guard lock(runtime.impl_->runtime_mutex);
     if (const auto it = runtime.impl_->editor_cache.find(canonical); it != runtime.impl_->editor_cache.end()) {
@@ -911,7 +910,7 @@ huxerui::codeeditor::Document RuntimeInternal::CheckoutEditorDocument(IdeRuntime
 }
 
 void RuntimeInternal::ReleaseEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   const auto it = runtime.impl_->editor_cache.find(canonical);
   if (it == runtime.impl_->editor_cache.end() || !it->second) {
@@ -933,7 +932,7 @@ void RuntimeInternal::ReleaseEditorDocument(IdeRuntime& runtime, std::string_vie
 
 void RuntimeInternal::UpdatePaneEditorDocument(IdeRuntime& runtime, std::string_view uri, std::string_view pane_id,
     huxerui::codeeditor::Document reloaded_doc) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   const auto it = runtime.impl_->editor_cache.find(canonical);
   if (it == runtime.impl_->editor_cache.end() || !it->second) {
@@ -955,7 +954,7 @@ void RuntimeInternal::UpdatePaneEditorDocument(IdeRuntime& runtime, std::string_
 
 void RuntimeInternal::FinishLargeFileLoad(IdeRuntime& runtime, std::string_view uri,
     huxerui::codeeditor::Document loaded_doc) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   if (const auto it = runtime.impl_->editor_cache.find(canonical); it != runtime.impl_->editor_cache.end()) {
     it->second->document = std::move(loaded_doc);
@@ -966,50 +965,16 @@ void RuntimeInternal::FinishLargeFileLoad(IdeRuntime& runtime, std::string_view 
 
 } // namespace detail
 
-IdeRuntime::IdeRuntime(IdeOptions options) : impl_(std::make_shared<Impl>()) {
-  impl_->options = std::move(options);
-  impl_->capabilities = DetectHostCapabilities();
-  impl_->vfs = std::make_shared<VfsRegistry>();
-  impl_->workspace = std::make_shared<WorkspaceService>(impl_->vfs);
-  impl_->documents = std::make_shared<DocumentManager>(impl_->vfs, impl_->options.large_file_policy);
-  impl_->commands = std::make_shared<CommandRegistry>();
-  impl_->panels = std::make_shared<PanelRegistry>();
-  impl_->document_views = std::make_shared<DocumentViewRegistry>();
-  impl_->menus = std::make_shared<MenuRegistry>();
-  impl_->workbench = std::make_shared<WorkbenchController>(impl_->panels);
-  impl_->paths = std::make_shared<PathIndex>();
-  impl_->search = std::make_shared<TextSearchService>(impl_->vfs);
-  impl_->syntaxes = std::make_shared<SyntaxRegistry>();
-  impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
-  if (impl_->options.ignored_directories) {
-    impl_->workspace->SetIgnoredDirectories(*impl_->options.ignored_directories);
-  }
-  if (!impl_->options.fallback_git_author_name.empty() || !impl_->options.fallback_git_author_email.empty()) {
-    impl_->git->SetFallbackIdentity(impl_->options.fallback_git_author_name, impl_->options.fallback_git_author_email);
-  }
-  impl_->settings = std::make_shared<SettingsRegistry>();
-  impl_->themes = std::make_shared<IdeThemeRegistry>();
-  impl_->projects = std::make_shared<ProjectManager>(impl_->workspace);
-  impl_->languages = std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs);
-  impl_->languages->AttachDocumentViews(impl_->document_views);
-  impl_->debug = std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects);
-  std::weak_ptr<IdeRuntime> weak_self_init;
-  (void)weak_self_init;
-  impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
-      .workspace = impl_->workspace,
-      .projects = impl_->projects,
-      .languages = impl_->languages,
-      .debug = impl_->debug,
-      .panels = impl_->panels,
-      .document_views = impl_->document_views,
-      .settings = impl_->settings,
-      .workbench = impl_->workbench,
-      .commands = impl_->commands,
-      .open_document = {},
-  });
-}
+IdeRuntime::IdeRuntime() : impl_(std::make_shared<Impl>()) {}
 
 IdeRuntime::~IdeRuntime() = default;
+
+std::shared_ptr<IdeRuntime> IdeRuntime::Create(IdeOptions options, std::optional<File> app_data_directory,
+    std::optional<TaskScope> task_scope) {
+  std::shared_ptr<IdeRuntime> runtime(new IdeRuntime());
+  runtime->Initialize(std::move(options), std::move(app_data_directory), std::move(task_scope));
+  return runtime;
+}
 
 const IdeOptions& IdeRuntime::Options() const noexcept { return impl_->options; }
 const IdeHostCapabilities& IdeRuntime::Capabilities() const noexcept { return impl_->capabilities; }
@@ -1064,30 +1029,94 @@ std::optional<VectorAsset> IdeRuntime::ResolveIcon(std::string_view icon_id, flo
   return ui::ResolveIdeIcon(icon_id, size_dp, impl_->resources.get());
 }
 
-void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
-  if (impl_->initialized) {
-    return;
-  }
-  impl_->initialized = true;
+void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_directory,
+    std::optional<TaskScope> task_scope) {
+  impl_->options = std::move(options);
+  impl_->capabilities = DetectHostCapabilities();
+  impl_->app_task_scope = task_scope;
+
   try {
     impl_->resources = UseService<Resources>();
   } catch (...) {
   }
-  if (impl_->resources && impl_->settings) {
+
+  std::optional<File> base_storage_dir = impl_->options.storage_directory_override
+                                             ? impl_->options.storage_directory_override
+                                             : app_data_directory;
+  if (base_storage_dir) {
+    impl_->state_store = CreateDefaultStateStore(*base_storage_dir);
+  }
+
+  std::optional<File> plugin_dir = impl_->options.plugin_directory_override;
+  if (!plugin_dir && base_storage_dir) {
+    plugin_dir = base_storage_dir->Child("plugins");
+  }
+
+  impl_->vfs = std::make_shared<VfsRegistry>();
+  impl_->workspace = std::make_shared<WorkspaceService>(impl_->vfs, task_scope);
+  impl_->documents = std::make_shared<DocumentManager>(impl_->vfs, impl_->options.large_file_policy);
+  impl_->commands = std::make_shared<CommandRegistry>();
+  impl_->panels = std::make_shared<PanelRegistry>();
+  impl_->document_views = std::make_shared<DocumentViewRegistry>();
+  impl_->menus = std::make_shared<MenuRegistry>();
+  impl_->workbench = std::make_shared<WorkbenchController>(impl_->panels);
+  impl_->paths = std::make_shared<PathIndex>();
+  impl_->search = std::make_shared<TextSearchService>(impl_->vfs);
+  impl_->syntaxes = std::make_shared<SyntaxRegistry>();
+  impl_->git = std::make_shared<IdeGitService>(impl_->vfs);
+  if (impl_->options.ignored_directories) {
+    impl_->workspace->SetIgnoredDirectories(*impl_->options.ignored_directories);
+  }
+  if (!impl_->options.fallback_git_author_name.empty() || !impl_->options.fallback_git_author_email.empty()) {
+    impl_->git->SetFallbackIdentity(impl_->options.fallback_git_author_name, impl_->options.fallback_git_author_email);
+  }
+  impl_->settings = std::make_shared<SettingsRegistry>(impl_->state_store, task_scope);
+  if (impl_->resources) {
     detail::SettingsInternal::AttachResources(*impl_->settings, impl_->resources);
   }
+  impl_->themes = std::make_shared<IdeThemeRegistry>(impl_->options.default_theme_id);
+  impl_->projects = std::make_shared<ProjectManager>(impl_->workspace, impl_->state_store, task_scope);
+  impl_->languages =
+      std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs, impl_->document_views, task_scope);
+  impl_->debug =
+      std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects, impl_->state_store, task_scope);
+
+  std::weak_ptr<IdeRuntime> weak_rt = weak_from_this();
+  impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
+      .workspace = impl_->workspace,
+      .projects = impl_->projects,
+      .languages = impl_->languages,
+      .debug = impl_->debug,
+      .panels = impl_->panels,
+      .document_views = impl_->document_views,
+      .settings = impl_->settings,
+      .workbench = impl_->workbench,
+      .commands = impl_->commands,
+      .open_document =
+          [weak_rt](std::string uri, TextPosition pos) -> Task<bool> {
+            if (auto rt = weak_rt.lock()) {
+              co_return co_await rt->OpenFileAtPositionAsync(std::move(uri), pos);
+            }
+            co_return false;
+          },
+      .profile_directory = std::move(plugin_dir),
+      .worker_executable = impl_->options.plugin_worker_executable_override,
+      .bundled_plugins_directory = impl_->options.bundled_plugins_directory_override,
+      .bundled_default_mode = impl_->options.bundled_plugin_execution_mode,
+      .task_scope = task_scope,
+  });
+
   if (impl_->workbench) {
-    std::weak_ptr<IdeRuntime> weak_rt_for_status = weak_from_this();
     detail::WorkbenchInternal::SetStatusTextResolver(
         *impl_->workbench,
-        [weak_rt_for_status, resources = impl_->resources](const StringVariant& value) -> std::string {
+        [weak_rt, resources = impl_->resources](const StringVariant& value) -> std::string {
           if (value == StringVariant{}) {
             return {};
           }
           try {
             const auto res = resources ? resources : UseService<Resources>();
             if (res) {
-              if (auto rt = weak_rt_for_status.lock()) {
+              if (auto rt = weak_rt.lock()) {
                 if (const auto loc = ui::ResolveConfiguredLocale(rt.get())) {
                   ResourceConfiguration cfg = res->Configuration();
                   cfg.locale = *loc;
@@ -1103,39 +1132,6 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
     );
   }
 
-  std::optional<File> base_storage_dir = impl_->options.storage_directory_override
-                                             ? impl_->options.storage_directory_override
-                                             : app_data_directory;
-  if (base_storage_dir) {
-    impl_->state_store = CreateDefaultStateStore(*base_storage_dir);
-  }
-
-  std::optional<File> plugin_dir = impl_->options.plugin_directory_override;
-  if (!plugin_dir && base_storage_dir) {
-    plugin_dir = base_storage_dir->Child("plugins");
-  }
-  std::weak_ptr<IdeRuntime> weak_rt_for_plugins = weak_from_this();
-  impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
-      .workspace = impl_->workspace,
-      .projects = impl_->projects,
-      .languages = impl_->languages,
-      .debug = impl_->debug,
-      .panels = impl_->panels,
-      .document_views = impl_->document_views,
-      .settings = impl_->settings,
-      .workbench = impl_->workbench,
-      .commands = impl_->commands,
-      .open_document =
-          [weak_rt_for_plugins](std::string uri, TextPosition pos) -> Task<bool> {
-            if (auto rt = weak_rt_for_plugins.lock()) {
-              co_return co_await rt->OpenFileAtPositionAsync(std::move(uri), pos);
-            }
-            co_return false;
-          },
-  });
-  impl_->plugins->Initialize(std::move(plugin_dir), impl_->options.plugin_worker_executable_override,
-      impl_->options.bundled_plugins_directory_override, impl_->options.bundled_plugin_execution_mode);
-
   impl_->commands->SetContext("isWeb", impl_->capabilities.is_web);
   impl_->commands->SetContext("isMobile", impl_->capabilities.is_mobile);
   impl_->commands->SetContext("hasLocalShell", impl_->capabilities.local_shell);
@@ -1147,11 +1143,6 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 
   // Register built-in JetBrains (default), VS Code, Xcode, and Sublime Text keymap presets.
   detail::CommandInternal::RegisterBuiltinKeymapPresets(*impl_->commands);
-
-  // Apply preferred default theme ID before host modules register their themes.
-  if (!impl_->options.default_theme_id.empty()) {
-    impl_->themes->SetPreferredThemeId(impl_->options.default_theme_id);
-  }
 
   // Register core categorized & hierarchical built-in settings (plugins append via runtime->Settings()->Register()).
   {
@@ -1722,12 +1713,15 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 
   // Provide live in-memory editor text to LanguageManager when opening/restarting servers or applying edits.
   std::weak_ptr<IdeRuntime> weak_rt_for_lang = weak_from_this();
-  impl_->languages->SetLiveTextReader([weak_rt_for_lang](std::string_view uri) -> std::optional<std::string> {
-    if (auto rt = weak_rt_for_lang.lock()) {
-      return detail::RuntimeInternal::ReadLiveEditorText(*rt, uri);
-    }
-    return std::nullopt;
-  });
+  detail::LanguageInternal::SetLiveTextReader(
+      *impl_->languages,
+      [weak_rt_for_lang](std::string_view uri) -> std::optional<std::string> {
+        if (auto rt = weak_rt_for_lang.lock()) {
+          return detail::RuntimeInternal::ReadLiveEditorText(*rt, uri);
+        }
+        return std::nullopt;
+      }
+  );
   impl_->commands->SetContext("canUndoWorkspaceEdit", false);
   detail::LanguageInternal::SetWorkspaceEditUndoChangedCallback(
       *impl_->languages,
@@ -1738,7 +1732,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       }
   );
 
-  impl_->debug->SetSourceNavigator([weak_rt_for_lang](std::string uri, TextPosition position) {
+  detail::DebugInternal::SetSourceNavigator(*impl_->debug, [weak_rt_for_lang](std::string uri, TextPosition position) {
     auto rt = weak_rt_for_lang.lock();
     if (!rt) {
       return;
@@ -1749,15 +1743,14 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       });
     }
   });
-  impl_->debug->SetDiagnosticLogger([weak_impl](std::string_view source, std::string message, bool is_error) {
-    if (auto impl = weak_impl.lock(); impl && impl->workbench) {
-      impl->workbench->AppendOutput(std::string(source), std::move(message), is_error);
-    }
-  });
-  if (impl_->state_store) {
-    impl_->debug->AttachStateStore(impl_->state_store);
-    impl_->projects->AttachStateStore(impl_->state_store);
-  }
+  detail::DebugInternal::SetDiagnosticLogger(
+      *impl_->debug,
+      [weak_impl](std::string_view source, std::string message, bool is_error) {
+        if (auto impl = weak_impl.lock(); impl && impl->workbench) {
+          impl->workbench->AppendOutput(std::string(source), std::move(message), is_error);
+        }
+      }
+  );
 
   // Bind DocumentManager into WorkbenchController so split groups stay in lockstep with open documents.
   detail::WorkbenchInternal::BindDocuments(
@@ -1801,7 +1794,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       }
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     } else if (evt.kind == DocumentEventKind::DidActivate) {
-      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      const std::string canonical = NormalizeUri(evt.uri);
       std::string prev_uri;
       {
         std::lock_guard lock(impl->runtime_mutex);
@@ -1829,7 +1822,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         }
       }
     } else if (evt.kind == DocumentEventKind::DidChange) {
-      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      const std::string canonical = NormalizeUri(evt.uri);
       if (evt.origin_view_id.empty()) {
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
         // Keep cached CodeEditor documents synchronized for unmounted background tabs when a file
@@ -1903,11 +1896,11 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
         }
       }
     } else if (evt.kind == DocumentEventKind::DidSave) {
-      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      const std::string canonical = NormalizeUri(evt.uri);
       std::lock_guard lock(impl->runtime_mutex);
       impl->autosave_generations.erase(canonical);
     } else if (evt.kind == DocumentEventKind::DidClose) {
-      const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+      const std::string canonical = NormalizeUri(evt.uri);
       if (impl->workbench) {
         detail::WorkbenchInternal::OnDocumentClosed(*impl->workbench, canonical);
       }
@@ -1929,10 +1922,10 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       impl->commands->SetContext("hasActiveDocument", !impl->documents->ActiveUri().empty());
     }
     if (impl->languages) {
-      impl->languages->HandleDocumentEvent(evt);
+      detail::LanguageInternal::HandleDocumentEvent(*impl->languages, evt);
     }
     if (impl->debug) {
-      impl->debug->HandleDocumentEvent(evt);
+      detail::DebugInternal::HandleDocumentEvent(*impl->debug, evt);
     }
   });
 
@@ -1940,7 +1933,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
   impl_->project_envs_subscription = impl_->projects->SubscribeLanguageEnvsChanged(
       [weak_impl](std::vector<sdk::LanguageWorkspaceEnv> envs) {
         if (auto impl = weak_impl.lock(); impl && impl->languages) {
-          impl->languages->UpdateWorkspaceEnvs(std::move(envs));
+          detail::LanguageInternal::UpdateWorkspaceEnvs(*impl->languages, std::move(envs));
         }
       }
   );
@@ -2164,7 +2157,7 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
 
         for (const auto& ch : changes) {
           if (impl->projects) {
-            impl->projects->HandleWorkspaceFileChange(ch.uri);
+            detail::ProjectInternal::HandleWorkspaceFileChange(*impl->projects, ch.uri);
           }
           if (!impl->documents) {
             continue;
@@ -2201,19 +2194,13 @@ void IdeRuntime::Initialize(std::optional<File> app_data_directory) {
       module_cb(*this);
     }
   }
-}
 
-void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
-  impl_->app_task_scope = scope;
-  impl_->workspace->BindTaskScope(scope);
-  impl_->projects->BindTaskScope(scope);
-  impl_->languages->BindTaskScope(scope);
-  impl_->debug->BindTaskScope(scope);
-  impl_->plugins->BindTaskScope(scope);
+  if (!task_scope) {
+    return;
+  }
+
+  TaskScope scope = *task_scope;
   if (impl_->state_store) {
-    impl_->settings->AttachStore(impl_->state_store, scope);
-    impl_->debug->AttachStateStore(impl_->state_store);
-    impl_->projects->AttachStateStore(impl_->state_store);
     auto settings = impl_->settings;
     auto debug = impl_->debug;
     auto projects = impl_->projects;
@@ -2222,7 +2209,6 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
     auto workbench = impl_->workbench;
     auto languages = impl_->languages;
     auto state_store = impl_->state_store;
-    std::weak_ptr<Impl> weak_impl = impl_;
 
     impl_->language_override_subscription = languages->SubscribePrimaryOverrideChanged(
         [weak_impl, state_store, scope](std::string_view lang_id, std::string_view override_val) {
@@ -2350,7 +2336,7 @@ void IdeRuntime::BindApplicationTaskScope(TaskScope scope) {
       }
       if (workspace->Snapshot().active_folder_uri.empty()) {
         if (debug->Snapshot().status == DebugSessionStatus::Idle && debug->AllBreakpoints().empty()) {
-          co_await debug->ResetAndRestoreForWorkspaceAsync();
+          co_await detail::DebugInternal::ResetAndRestoreForWorkspaceAsync(*debug);
         }
         if (projects->RunConfigurations().empty()) {
           co_await projects->ReloadRunConfigsAsync();
@@ -2628,7 +2614,7 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const auto cur = self->Workbench()->GetSymbolPickerMode();
+          const auto cur = self->Workbench()->ActiveSymbolPickerMode();
           self->Workbench()->SetSymbolPickerMode(
               cur == SymbolPickerMode::Document ? SymbolPickerMode::Hidden : SymbolPickerMode::Document);
         }
@@ -2644,7 +2630,7 @@ void IdeRuntime::RegisterCoreCommands() {
       },
       [weak_self](std::string_view) {
         if (auto self = weak_self.lock()) {
-          const auto cur = self->Workbench()->GetSymbolPickerMode();
+          const auto cur = self->Workbench()->ActiveSymbolPickerMode();
           self->Workbench()->SetSymbolPickerMode(
               cur == SymbolPickerMode::Workspace ? SymbolPickerMode::Hidden : SymbolPickerMode::Workspace);
         }
@@ -3515,7 +3501,7 @@ void IdeRuntime::RegisterCoreCommands() {
           }
           self->Workbench()->SetStatusMessage(s::msg_debug_starting, false);
           self->impl_->app_task_scope->Launch([self]() -> Task<void> {
-            auto res = co_await self->Debug()->StartActiveProjectAsync();
+            auto res = co_await self->Debug()->StartActiveAsync();
             if (!res.Succeeded()) {
               self->Workbench()->SetStatusMessage(
                   StringVariant::Format(s::msg_debug_failed_fmt, res.Error().message), true);
@@ -3715,10 +3701,10 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("file", {.label = s::cmd_keymaps_ellipsis, .command_id = "ide.view.keymaps", .group = "3_prefs", .order = 25});
 
   impl_->menus->RegisterItem("edit", {.id = "ide.edit.undo", .label = s::cmd_undo, .action = [weak_self] {
-                                        if (auto self = weak_self.lock()) (void)self->UndoActiveEditor();
+                                        if (auto self = weak_self.lock()) (void)detail::RuntimeInternal::UndoActiveEditor(*self);
                                       }, .group = "1_history", .order = 10});
   impl_->menus->RegisterItem("edit", {.id = "ide.edit.redo", .label = s::cmd_redo, .action = [weak_self] {
-                                        if (auto self = weak_self.lock()) (void)self->RedoActiveEditor();
+                                        if (auto self = weak_self.lock()) (void)detail::RuntimeInternal::RedoActiveEditor(*self);
                                       }, .group = "1_history", .order = 20});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_undo_workspace_edit, .command_id = "ide.language.undoWorkspaceEdit", .group = "1_history", .order = 30, .when = "canUndoWorkspaceEdit"});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_find_in_file_ellipsis, .command_id = "ide.edit.find", .group = "2_find", .order = 10});
@@ -3759,17 +3745,17 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   if (!impl_->capabilities.is_mobile) {
     impl_->workbench->ShowPanel("ide.explorer", false);
   }
-  impl_->projects->ResetForWorkspaceChange();
-  impl_->languages->ResetForWorkspaceChange();
+  detail::ProjectInternal::ResetForWorkspaceChange(*impl_->projects);
+  detail::LanguageInternal::ResetForWorkspaceChange(*impl_->languages);
   impl_->workbench->ClearNavigationHistory();
-  co_await impl_->debug->ResetAndRestoreForWorkspaceAsync();
+  co_await detail::DebugInternal::ResetAndRestoreForWorkspaceAsync(*impl_->debug);
   impl_->commands->SetContext("hasProjects", false);
 
   // Start Git discovery and status scan immediately before persistence or full directory indexing
   // so Source Control and the Status Bar enter their indeterminate busy state with zero gap and
   // never flash "Not a Git Repository" while a newly opened folder is still being indexed.
   if (IdeGitService::IsSupported()) {
-    (void)co_await impl_->git->AttachWorkspaceAsync(folder);
+    (void)co_await impl_->git->OpenRepositoryAsync(folder);
   }
   auto detected_projects = co_await impl_->projects->ProbeAndSyncWorkspaceAsync();
   impl_->commands->SetContext("hasProjects", !detected_projects.empty());
@@ -3794,7 +3780,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenLocalDirectoryAsync(std::strin
 }
 
 Task<bool> IdeRuntime::OpenFileAtPositionAsync(std::string uri, TextPosition position) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (const std::string prev_uri = impl_->documents->ActiveUri(); !prev_uri.empty()) {
     impl_->workbench->RecordNavigationLocation(
         NavigationLocation{.uri = prev_uri, .position = impl_->workbench->ActiveCursor()}, true);
@@ -3860,7 +3846,7 @@ std::string IdeRuntime::OpenDiffView(DiffSessionRequest request) {
   if (request.uri.empty()) {
     request.uri = "diff://session/" + std::to_string(impl_->next_diff_id.fetch_add(1, std::memory_order_relaxed));
   }
-  const std::string canonical = VfsRegistry::NormalizeUri(request.uri);
+  const std::string canonical = NormalizeUri(request.uri);
   request.uri = canonical;
   const std::string title = request.title.empty() ? std::string("Diff") : request.title;
   const std::string lang = request.language_id;
@@ -3917,48 +3903,23 @@ void IdeRuntime::OpenExtensionTab(std::string_view plugin_id) {
   (void)impl_->documents->OpenSyntheticDocument(uri, std::move(title), "plaintext", true);
 }
 
-bool IdeRuntime::InsertTextIntoActiveEditor(std::string_view text) {
-  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+bool detail::RuntimeInternal::InsertTextIntoActiveEditor(IdeRuntime& runtime, std::string_view text) {
+  auto hooks = GetActiveEditorHooks(runtime);
   return (hooks && hooks->insert_text) ? hooks->insert_text(text) : false;
 }
 
-bool IdeRuntime::UndoActiveEditor() {
-  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+bool detail::RuntimeInternal::UndoActiveEditor(IdeRuntime& runtime) {
+  auto hooks = GetActiveEditorHooks(runtime);
   return (hooks && hooks->undo) ? hooks->undo() : false;
 }
 
-bool IdeRuntime::RedoActiveEditor() {
-  auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*this);
+bool detail::RuntimeInternal::RedoActiveEditor(IdeRuntime& runtime) {
+  auto hooks = GetActiveEditorHooks(runtime);
   return (hooks && hooks->redo) ? hooks->redo() : false;
 }
 
-bool IdeRuntime::HasDirtyDocuments() const {
-  if (!impl_->documents) {
-    return false;
-  }
-  for (const auto& doc : impl_->documents->OpenDocuments()) {
-    if (doc && doc->IsDirty() && !doc->is_read_only && !doc->is_synthetic) {
-      return true;
-    }
-  }
-  return false;
-}
-
-std::vector<std::shared_ptr<DocumentModel>> IdeRuntime::DirtyDocuments() const {
-  std::vector<std::shared_ptr<DocumentModel>> out;
-  if (!impl_->documents) {
-    return out;
-  }
-  for (const auto& doc : impl_->documents->OpenDocuments()) {
-    if (doc && doc->IsDirty() && !doc->is_read_only && !doc->is_synthetic) {
-      out.push_back(doc);
-    }
-  }
-  return out;
-}
-
 Task<IoResult<void>> IdeRuntime::SaveDocumentAsync(std::string uri, SaveDocumentOptions options) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
   if (!doc) {
     co_return IoResult<void>::Failure({IoErrorCode::NotFound, "Document is not open"});
@@ -4067,7 +4028,7 @@ Task<std::size_t> IdeRuntime::SaveAllDocumentsAsync(SaveDocumentOptions options)
   std::size_t saved_count = 0;
   SaveDocumentOptions per_file = options;
   per_file.refresh_git = false;
-  for (const auto& doc : DirtyDocuments()) {
+  for (const auto& doc : impl_->documents->DirtyDocuments()) {
     if (doc->is_untitled) {
       continue;
     }
@@ -4123,7 +4084,7 @@ Task<bool> IdeRuntime::HandleDeepLinkAsync(const Uri& uri) {
         col = static_cast<std::uint32_t>(parsed - 1);
       }
     }
-    co_return co_await OpenFileAtPositionAsync(VfsRegistry::LocalPathToUri(file_it->second), TextPosition{line, col});
+    co_return co_await OpenFileAtPositionAsync(LocalPathToUri(file_it->second), TextPosition{line, col});
   }
   co_return folder_it != params.end();
 }
@@ -4155,7 +4116,7 @@ Task<void> IdeRuntime::SaveSessionAsync() {
   session.workspace_uri = impl_->workspace->Snapshot().active_folder_uri;
   session.active_tab_uri = impl_->documents->ActiveUri();
   for (const auto& doc : impl_->documents->OpenDocuments()) {
-    const std::string scheme = VfsRegistry::ExtractScheme(doc->uri);
+    const std::string scheme = ExtractScheme(doc->uri);
     if (doc->is_untitled || doc->is_synthetic || scheme == "memory") {
       continue;
     }
@@ -4227,7 +4188,6 @@ Task<void> IdeRuntime::RestoreSessionAsync() {
 
 ApplicationHook Install(IdeOptions options) {
   return [opts = std::move(options)](ApplicationContext& context) {
-    auto runtime = std::make_shared<IdeRuntime>(opts);
     const auto app = UseApplication();
     std::optional<File> data_dir;
     try {
@@ -4235,10 +4195,8 @@ ApplicationHook Install(IdeOptions options) {
     } catch (...) {
       // Windowless test runtimes may not expose platform storage directories.
     }
-    runtime->Initialize(data_dir);
-
     auto app_scope = UseApplicationTaskScope();
-    runtime->BindApplicationTaskScope(app_scope);
+    auto runtime = IdeRuntime::Create(opts, std::move(data_dir), app_scope);
     context.Provide(runtime);
 
     // Handle cold-start activation if present.
@@ -4253,13 +4211,6 @@ ApplicationHook Install(IdeOptions options) {
       );
     });
   };
-}
-
-WindowHook InstallWindow() {
-  // Workbench keyboard shortcuts are dispatched dynamically inside IdeWorkbench() via
-  // root ViewEvents::KeyIntercept and native DesktopMenuBar shortcuts; keep this hook
-  // as a forward-compatible window attachment point.
-  return [](WindowContext&) {};
 }
 
 } // namespace huxerui::ide

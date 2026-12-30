@@ -59,14 +59,14 @@ struct DocumentEventBus::Impl final {
 DocumentEventBus::DocumentEventBus() : impl_(std::make_shared<Impl>()) {}
 DocumentEventBus::~DocumentEventBus() = default;
 
-DocumentEventBus::Subscription DocumentEventBus::Subscribe(std::function<void(const DocumentEvent&)> listener) {
+IdeSubscription DocumentEventBus::Subscribe(std::function<void(const DocumentEvent&)> listener) {
   if (!listener) {
     return {};
   }
   const std::uint64_t id = impl_->next_id++;
   impl_->listeners.push_back({id, std::move(listener)});
   std::weak_ptr<Impl> weak_impl = impl_;
-  return Subscription([weak_impl, id] {
+  return IdeSubscription([weak_impl, id] {
     if (auto impl = weak_impl.lock()) {
       std::erase_if(impl->listeners, [id](const Impl::ListenerEntry& e) { return e.id == id; });
     }
@@ -161,7 +161,7 @@ void DocumentManager::RegisterFileName(std::string filename, std::string languag
 
 std::string DocumentManager::DetectLanguageForPath(std::string_view name_or_uri) const {
   const std::string base = ToLowerAscii(BasenameOf(name_or_uri));
-  const std::string ext = VfsRegistry::ExtractExtension(base);
+  const std::string ext = ExtractExtension(base);
   {
     std::lock_guard lock(impl_->assoc_mutex);
     if (const auto it = impl_->custom_filenames.find(base); it != impl_->custom_filenames.end()) {
@@ -187,7 +187,7 @@ std::string DocumentManager::DetectLanguageId(std::string_view name_or_uri) {
   if (base == "dockerfile") {
     return "dockerfile";
   }
-  const std::string ext = VfsRegistry::ExtractExtension(base);
+  const std::string ext = ExtractExtension(base);
   if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "hxx" || ext == "ipp" ||
       ext == "cppm" || ext == "ixx" || ext == "mcpp") {
     return "cpp";
@@ -312,7 +312,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::OpenFileAsync(st
   if (!file) {
     co_return IoResult<std::shared_ptr<DocumentModel>>::Failure({IoErrorCode::NotFound, "VirtualFile is null"});
   }
-  const std::string canonical_uri = VfsRegistry::NormalizeUri(file->GetUri());
+  const std::string canonical_uri = NormalizeUri(file->Uri());
   if (auto existing = Find(canonical_uri)) {
     SetActive(canonical_uri);
     co_return IoResult<std::shared_ptr<DocumentModel>>::Success(std::move(existing));
@@ -397,7 +397,7 @@ std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(std::string initial_
   auto file = impl_->vfs->Memory()->PutFile("drafts/" + std::to_string(id) + "/" + name, initial_text);
 
   auto model = std::make_shared<DocumentModel>();
-  model->uri = file->GetUri();
+  model->uri = file->Uri();
   model->display_name = name;
   model->language_id = language_id.empty() ? DetectLanguageForPath(name) : std::move(language_id);
   model->file = std::move(file);
@@ -434,7 +434,7 @@ std::shared_ptr<DocumentModel> DocumentManager::CreateDraft(std::string initial_
 
 std::shared_ptr<DocumentModel> DocumentManager::OpenSyntheticDocument(std::string uri, std::string display_name,
     std::string language_id, bool read_only) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (auto existing = Find(canonical)) {
     existing->display_name = std::move(display_name);
     if (!language_id.empty()) {
@@ -533,7 +533,7 @@ void DocumentManager::MarkClean(std::string_view uri) {
 }
 
 bool DocumentManager::SetPinned(std::string_view uri, bool pinned) {
-  const std::string norm = VfsRegistry::NormalizeUri(uri);
+  const std::string norm = NormalizeUri(uri);
   const auto it = std::find_if(impl_->documents.begin(), impl_->documents.end(),
                                [&](const auto& d) { return d->uri == norm; });
   if (it == impl_->documents.end()) {
@@ -596,12 +596,12 @@ bool DocumentManager::NotifyFileRenamed(std::string_view old_uri, std::shared_pt
   if (!new_file) {
     return false;
   }
-  const std::string norm_old = VfsRegistry::NormalizeUri(old_uri);
+  const std::string norm_old = NormalizeUri(old_uri);
   auto model = Find(norm_old);
   if (!model) {
     return false;
   }
-  const std::string norm_new = VfsRegistry::NormalizeUri(new_file->GetUri());
+  const std::string norm_new = NormalizeUri(new_file->Uri());
   model->file = std::move(new_file);
   model->uri = norm_new;
   model->display_name = std::string(model->file->Name());
@@ -780,7 +780,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(std:
   }
 
   const std::string old_uri = model->uri;
-  const std::string new_uri = VfsRegistry::NormalizeUri(destination->GetUri());
+  const std::string new_uri = NormalizeUri(destination->Uri());
   if (old_uri != new_uri) {
     if (auto existing_target = Find(new_uri); existing_target && existing_target != model) {
       (void)Close(new_uri);
@@ -843,7 +843,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(std:
 }
 
 bool DocumentManager::Close(std::string_view uri) {
-  const std::string norm = VfsRegistry::NormalizeUri(uri);
+  const std::string norm = NormalizeUri(uri);
   const auto it = std::find_if(impl_->documents.begin(), impl_->documents.end(),
                                [&](const auto& d) { return d->uri == norm; });
   if (it == impl_->documents.end()) {
@@ -852,7 +852,7 @@ bool DocumentManager::Close(std::string_view uri) {
   auto closed = *it;
   const std::size_t idx = static_cast<std::size_t>(std::distance(impl_->documents.begin(), it));
   impl_->documents.erase(it);
-  if (!closed->is_untitled && !closed->is_synthetic && VfsRegistry::ExtractScheme(closed->uri) != "memory") {
+  if (!closed->is_untitled && !closed->is_synthetic && ExtractScheme(closed->uri) != "memory") {
     auto& hist = impl_->closed_history;
     hist.erase(std::remove(hist.begin(), hist.end(), closed->uri), hist.end());
     hist.push_back(closed->uri);
@@ -894,7 +894,7 @@ bool DocumentManager::Close(std::string_view uri) {
 }
 
 std::size_t DocumentManager::CloseOthers(std::string_view keep_uri) {
-  const std::string keep = VfsRegistry::NormalizeUri(keep_uri);
+  const std::string keep = NormalizeUri(keep_uri);
   std::vector<std::string> targets;
   for (const auto& doc : impl_->documents) {
     if (doc->uri != keep && !doc->is_pinned) {
@@ -914,7 +914,7 @@ std::size_t DocumentManager::CloseOthers(std::string_view keep_uri) {
 }
 
 std::size_t DocumentManager::CloseToRight(std::string_view anchor_uri) {
-  const std::string anchor = VfsRegistry::NormalizeUri(anchor_uri);
+  const std::string anchor = NormalizeUri(anchor_uri);
   bool past_anchor = false;
   std::vector<std::string> targets;
   for (const auto& doc : impl_->documents) {
@@ -983,7 +983,7 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::ReopenLastClosed
 }
 
 std::shared_ptr<DocumentModel> DocumentManager::Find(std::string_view uri) const {
-  const std::string norm = VfsRegistry::NormalizeUri(uri);
+  const std::string norm = NormalizeUri(uri);
   for (const auto& doc : impl_->documents) {
     if (doc->uri == norm) {
       return doc;
@@ -996,12 +996,31 @@ std::vector<std::shared_ptr<DocumentModel>> DocumentManager::OpenDocuments() con
   return impl_->documents;
 }
 
+bool DocumentManager::HasDirtyDocuments() const {
+  for (const auto& doc : impl_->documents) {
+    if (doc && doc->IsDirty() && !doc->is_synthetic && !doc->is_read_only) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::shared_ptr<DocumentModel>> DocumentManager::DirtyDocuments() const {
+  std::vector<std::shared_ptr<DocumentModel>> out;
+  for (const auto& doc : impl_->documents) {
+    if (doc && doc->IsDirty() && !doc->is_synthetic && !doc->is_read_only) {
+      out.push_back(doc);
+    }
+  }
+  return out;
+}
+
 std::string DocumentManager::ActiveUri() const {
   return impl_->active_uri;
 }
 
 bool DocumentManager::SetActive(std::string_view uri) {
-  const std::string norm = VfsRegistry::NormalizeUri(uri);
+  const std::string norm = NormalizeUri(uri);
   auto doc = Find(norm);
   if (!doc) {
     return false;

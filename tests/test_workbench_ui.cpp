@@ -2,6 +2,8 @@
 #include <huxerui/ide.h>
 #include <huxerui/testing/ui_test.h>
 
+#include "../src/core/runtime_internal.h"
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -103,7 +105,6 @@ int main() try {
                   }},
               }),
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -131,7 +132,7 @@ int main() try {
     EXPECT(ui.Find(testing::UiSelector::Text("LazyExplorerMounted")).Exists());
 
     // 2b. Move panel Left -> Right -> Left and verify reactive source-zone cleanup and recomposition.
-    const std::uint64_t rev_before = static_cast<std::uint64_t>(captured_runtime->Workbench()->ObservableLayoutRevision());
+    const std::uint64_t rev_before = static_cast<std::uint64_t>(ide::detail::WorkbenchInternal::ObservableLayoutRevision(*captured_runtime->Workbench()));
     EXPECT(captured_runtime->Workbench()->MovePanelToZone("test.explorer", PanelZone::Right));
     ui.Pump();
     EXPECT(captured_runtime->Workbench()->EffectiveZone("test.explorer") == PanelZone::Right);
@@ -140,10 +141,10 @@ int main() try {
     // Built-in panels still occupy Left, so Left remains visible and promotes another panel instead of showing test.explorer.
     EXPECT(captured_runtime->Workbench()->IsZoneVisible(PanelZone::Left));
     EXPECT(captured_runtime->Workbench()->ActivePanelInZone(PanelZone::Left) != "test.explorer");
-    EXPECT(static_cast<std::uint64_t>(captured_runtime->Workbench()->ObservableLayoutRevision()) > rev_before);
+    EXPECT(static_cast<std::uint64_t>(ide::detail::WorkbenchInternal::ObservableLayoutRevision(*captured_runtime->Workbench())) > rev_before);
     EXPECT(ui.Find(testing::UiSelector::Text("LazyExplorerMounted")).Exists());
 
-    const std::uint64_t rev_mid = static_cast<std::uint64_t>(captured_runtime->Workbench()->ObservableLayoutRevision());
+    const std::uint64_t rev_mid = static_cast<std::uint64_t>(ide::detail::WorkbenchInternal::ObservableLayoutRevision(*captured_runtime->Workbench()));
     EXPECT(captured_runtime->Workbench()->MovePanelToZone("test.explorer", PanelZone::Left));
     ui.Pump();
     EXPECT(captured_runtime->Workbench()->EffectiveZone("test.explorer") == PanelZone::Left);
@@ -151,7 +152,7 @@ int main() try {
     EXPECT(captured_runtime->Workbench()->ActivePanelInZone(PanelZone::Left) == "test.explorer");
     EXPECT(!captured_runtime->Workbench()->IsZoneVisible(PanelZone::Right));
     EXPECT(captured_runtime->Workbench()->ActivePanelInZone(PanelZone::Right).empty());
-    EXPECT(static_cast<std::uint64_t>(captured_runtime->Workbench()->ObservableLayoutRevision()) > rev_mid);
+    EXPECT(static_cast<std::uint64_t>(ide::detail::WorkbenchInternal::ObservableLayoutRevision(*captured_runtime->Workbench())) > rev_mid);
     EXPECT(ui.Find(testing::UiSelector::Text("LazyExplorerMounted")).Exists());
 
     // 3. Hide left panel -> content unmounts cleanly.
@@ -306,7 +307,6 @@ int main() try {
                   );
                 }},
             })},
-            .window_hooks = {InstallWindow()},
         },
     };
     testing::UiTestOptions multi_opts{.viewport = {1280.0F, 800.0F}};
@@ -469,7 +469,6 @@ int main() try {
         CustomDesignSystemRoot,
         AppOptions{
             .application_hooks = {Install({.app_name = "CustomIDE"})},
-            .window_hooks = {InstallWindow()},
         },
     };
     testing::UiTest custom_ui(custom_app, {.viewport = {1280.0F, 800.0F}});
@@ -491,7 +490,6 @@ int main() try {
                 .app_name = "SplitTestIDE",
                 .modules = {[&](IdeRuntime& runtime) { split_rt = runtime.shared_from_this(); }},
             })},
-            .window_hooks = {InstallWindow()},
         },
     };
     testing::UiTest ui(split_app, {.viewport = {1280.0F, 800.0F}});
@@ -534,7 +532,7 @@ int main() try {
     }
 
     // Same-file live editing in Group 2 must sync cleanly into Group 1 without double-applying edits.
-    const bool inserted = split_rt->InsertTextIntoActiveEditor("// split\n");
+    const bool inserted = ide::detail::RuntimeInternal::InsertTextIntoActiveEditor(*split_rt, "// split\n");
     ui.PumpAndSettle();
     EXPECT(inserted);
     const auto doc_a_model = docs->Find(doc_a->uri);
@@ -731,17 +729,11 @@ int main() try {
       std::ofstream out(file_c);
       out << "int c_0 = 0;\n";
     }
-    const std::string uri_a = VfsRegistry::LocalPathToUri(file_a.string());
-    const std::string uri_b = VfsRegistry::LocalPathToUri(file_b.string());
-    const std::string uri_c = VfsRegistry::LocalPathToUri(file_c.string());
+    const std::string uri_a = LocalPathToUri(file_a.string());
+    const std::string uri_b = LocalPathToUri(file_b.string());
+    const std::string uri_c = LocalPathToUri(file_c.string());
 
-    auto runtime = std::make_shared<IdeRuntime>(IdeOptions{
-        .app_name = "NavTest",
-        .storage_directory_override = File((nav_tmp / "store").string()),
-    });
-    runtime->Initialize();
-    auto wb = runtime->Workbench();
-
+    std::shared_ptr<IdeRuntime> runtime;
     std::atomic<bool> done{false};
     std::atomic<bool> ok{false};
     const Application nav_app{
@@ -751,8 +743,16 @@ int main() try {
         AppOptions{
             .application_hooks = {[&](ApplicationContext&) {
               auto scope = UseApplicationTaskScope();
-              runtime->BindApplicationTaskScope(scope);
-              scope.Launch([&]() -> Task<void> {
+              runtime = IdeRuntime::Create(
+                  IdeOptions{
+                      .app_name = "NavTest",
+                      .storage_directory_override = File((nav_tmp / "store").string()),
+                  },
+                  std::nullopt,
+                  scope
+              );
+              auto wb = runtime->Workbench();
+              scope.Launch([&, wb]() -> Task<void> {
                 EXPECT(!wb->CanNavigateBack());
                 EXPECT(!wb->CanNavigateForward());
                 EXPECT(co_await runtime->OpenFileAtPositionAsync(uri_a, huxerui::ide::TextPosition{2, 0}));
@@ -797,9 +797,9 @@ int main() try {
                 wb->SetQuickOpenVisible(true);
                 EXPECT(wb->IsQuickOpenVisible());
                 wb->SetSymbolPickerMode(SymbolPickerMode::Document);
-                EXPECT(!wb->IsQuickOpenVisible() && wb->GetSymbolPickerMode() == SymbolPickerMode::Document);
+                EXPECT(!wb->IsQuickOpenVisible() && wb->ActiveSymbolPickerMode() == SymbolPickerMode::Document);
                 wb->SetRecentPickerVisible(true);
-                EXPECT(wb->IsRecentPickerVisible() && wb->GetSymbolPickerMode() == SymbolPickerMode::Hidden);
+                EXPECT(wb->IsRecentPickerVisible() && wb->ActiveSymbolPickerMode() == SymbolPickerMode::Hidden);
                 wb->SetRecentPickerVisible(false);
                 EXPECT(!wb->IsRecentPickerVisible());
 
@@ -827,11 +827,10 @@ int main() try {
     std::filesystem::remove_all(km_tmp, ec);
     std::filesystem::create_directories(km_tmp, ec);
 
-    auto runtime = std::make_shared<IdeRuntime>(IdeOptions{
+    auto runtime = IdeRuntime::Create(IdeOptions{
         .app_name = "KeymapTest",
         .storage_directory_override = File((km_tmp / "store").string()),
     });
-    runtime->Initialize();
     auto cmds = runtime->Commands();
 
     // Default preset is JetBrains; all 4 built-in presets exist and have zero internal conflicts.
@@ -925,13 +924,17 @@ int main() try {
 
     // Live UI hot-swap across all 4 presets with DesktopMenuBar + WindowShortcutHost mounted,
     // verifying zero shortcut-collision exceptions and Keymap Settings UI rendering.
+    std::shared_ptr<IdeRuntime> km_runtime;
     const Application km_app{
         []() -> View { return IdeWorkbench(); },
         AppOptions{
-            .application_hooks = {[runtime](ApplicationContext& ctx) {
-              ctx.Provide(runtime);
-              runtime->BindApplicationTaskScope(UseApplicationTaskScope());
-            }},
+            .application_hooks = {
+                Install(IdeOptions{
+                    .app_name = "KeymapUiTest",
+                    .storage_directory_override = File((km_tmp / "ui_store").string()),
+                }),
+                [&](ApplicationContext&) { km_runtime = UseService<IdeRuntime>(); },
+            },
         },
     };
     testing::UiTestOptions km_opts{.viewport = {1280.0F, 820.0F}};
@@ -942,17 +945,18 @@ int main() try {
     km_ui.UpdateWindowLifecycleState(WindowLifecycleState::Active);
     km_ui.Pump();
     km_ui.Pump();
-    runtime->OpenSettingsTab("Keymap");
+    km_runtime->OpenSettingsTab("Keymap");
     km_ui.Pump();
     km_ui.Pump();
     EXPECT(km_ui.Find(testing::UiSelector::Key("keymap-settings-section")).Exists());
 
+    auto km_cmds = km_runtime->Commands();
     for (const char* preset_id : {"jetbrains", "vscode", "xcode", "sublime", "jetbrains"}) {
-      EXPECT(cmds->SetActiveKeymap(preset_id));
+      EXPECT(km_cmds->SetActiveKeymap(preset_id));
       km_ui.Pump();
       km_ui.Pump();
     }
-    EXPECT(cmds->ActiveKeymapId() == "jetbrains");
+    EXPECT(km_cmds->ActiveKeymapId() == "jetbrains");
 
     std::filesystem::remove_all(km_tmp, ec);
   }

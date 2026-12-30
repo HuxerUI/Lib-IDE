@@ -2,6 +2,8 @@
 #include <huxerui/ide.h>
 #include <huxerui/testing/ui_test.h>
 
+#include "../src/core/runtime_internal.h"
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -346,7 +348,7 @@ public:
       std::shared_ptr<sdk::OutputSink>) override {
     ProjectSnapshot snap;
     snap.system_id = "mock-build";
-    snap.root_uri = VfsRegistry::NormalizeUri(directory_uri);
+    snap.root_uri = NormalizeUri(directory_uri);
     snap.name = "DemoApp";
     snap.variants = {sdk::BuildVariant{.id = "debug", .name = "Debug", .target_platform = "macos"}};
     snap.active_variant_id = "debug";
@@ -423,7 +425,7 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
   const std::filesystem::path file_path = ws_dir / "main.cpp";
   WriteTextFile(file_path, "int a = 1;\nint b = 2;\nint c = 3;\nint d = 4;\nint e = 5;\n");
 
-  const std::string file_uri = VfsRegistry::LocalPathToUri(file_path.string());
+  const std::string file_uri = LocalPathToUri(file_path.string());
 
   {
     std::shared_ptr<IdeRuntime> runtime;
@@ -440,7 +442,6 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
                 }),
                 [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
             },
-            .window_hooks = {InstallWindow()},
         },
     };
     testing::UiTest ui(app, MakeUiTestOpts({1200.0F, 760.0F}));
@@ -473,7 +474,7 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
         .range = ide::TextRange{ide::TextPosition{1, 0}, ide::TextPosition{1, 0}},
         .text = "// line 1\n// line 2\n",
     });
-    runtime->Debug()->HandleDocumentEvent(edit_evt);
+    ide::detail::DebugInternal::HandleDocumentEvent(*runtime->Debug(), edit_evt);
 
     bps = runtime->Debug()->BreakpointsForUri(file_uri);
     EXPECT(bps.size() == 2);
@@ -509,7 +510,6 @@ void TestBreakpointsLineShiftAndPersistence(const std::filesystem::path& temp_ro
                 }),
                 [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
             },
-            .window_hooks = {InstallWindow()},
         },
     };
     testing::UiTest ui(app, MakeUiTestOpts({1200.0F, 760.0F}));
@@ -567,7 +567,7 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
   );
   WriteTextFile(script_path, MockDapPythonScript(src_path.string()));
 
-  const std::string src_uri = VfsRegistry::LocalPathToUri(src_path.string());
+  const std::string src_uri = LocalPathToUri(src_path.string());
 
   auto mock_project = std::make_shared<MockDebugProjectSystem>();
   auto mock_provider = std::make_shared<MockDebugProvider>(*python_exe, script_path.string());
@@ -601,7 +601,6 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -612,7 +611,8 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
   ui.Pump();
   EXPECT(runtime != nullptr && app_scope.has_value());
 
-  runtime->Debug()->SetSourceNavigator(
+  ide::detail::DebugInternal::SetSourceNavigator(
+      *runtime->Debug(),
       [runtime, &nav_hits, &last_nav_line, app_scope](std::string uri, ide::TextPosition pos) {
         last_nav_line = pos.line;
         ++nav_hits;
@@ -629,7 +629,7 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
     ws_opened.store(true);
   });
   EXPECT(WaitForCondition(ui, [&] { return ws_opened.load(); }));
-  EXPECT(runtime->Debug()->CanDebugActiveProject());
+  EXPECT(runtime->Debug()->CanDebugActive());
 
   // Set breakpoint on line 2 (0-based -> line 3 in DAP) and add watch expression.
   EXPECT(runtime->Debug()->ToggleBreakpoint(src_uri, 2));
@@ -644,7 +644,7 @@ void TestEndToEndMockDapAndWorkbenchUi(const std::filesystem::path& temp_root) {
   std::atomic<bool> launch_done{false};
   std::atomic<bool> launch_ok{false};
   app_scope->Launch([runtime, &launch_done, &launch_ok]() -> Task<void> {
-    auto res = co_await runtime->Debug()->StartActiveProjectAsync();
+    auto res = co_await runtime->Debug()->StartActiveAsync();
     launch_ok.store(res.Succeeded());
     launch_done.store(true);
   });

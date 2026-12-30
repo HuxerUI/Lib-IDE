@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -1024,7 +1025,7 @@ View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime) {
         "refresh",
         false,
         UseIdeString(s::ext_refresh_tooltip, "Refresh Extensions"),
-        [plugins] { plugins->RefreshSnapshot(); },
+        [plugins] { detail::PluginInternal::RefreshSnapshot(*plugins); },
         13.5F
     ).Key("ext-refresh"),
   }.With(

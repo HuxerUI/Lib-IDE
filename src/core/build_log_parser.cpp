@@ -65,7 +65,7 @@ std::string ResolveDiagnosticUri(std::string_view raw_path, std::string_view bas
     p = std::filesystem::path(base_dir) / p;
   }
   p = p.lexically_normal();
-  return VfsRegistry::LocalPathToUri(p.string());
+  return LocalPathToUri(p.string());
 }
 
 BuildLogSeverity ClassifySeverityFromTag(std::string_view tail_lower, bool default_error) {

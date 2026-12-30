@@ -145,9 +145,9 @@ struct IdeGitService::Impl final {
           repo_relative_path_(std::move(repo_relative_path)),
           uri_("git://head/" + repo_relative_path_),
           name_(ExtractLeafName(repo_relative_path_)),
-          extension_(VfsRegistry::ExtractExtension(name_)) {}
+          extension_(ExtractExtension(name_)) {}
 
-    const std::string& GetUri() const noexcept override { return uri_; }
+    const std::string& Uri() const noexcept override { return uri_; }
     std::string_view Scheme() const noexcept override { return "git"; }
     std::string_view Name() const noexcept override { return name_; }
     std::string_view Extension() const noexcept override { return extension_; }
@@ -334,7 +334,18 @@ void IdeGitService::SetFallbackIdentity(std::string name, std::string email) {
   }
 }
 
-Task<IoResult<GitRepositorySummary>> IdeGitService::AttachWorkspaceAsync(std::shared_ptr<VirtualFile> root) {
+void IdeGitService::CloseRepository() {
+#if defined(HUXERUI_IDE_HAS_GIT)
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->repository.reset();
+    impl_->last_commit_precondition = {};
+  }
+#endif
+  impl_->PublishSummary({});
+}
+
+Task<IoResult<GitRepositorySummary>> IdeGitService::OpenRepositoryAsync(std::shared_ptr<VirtualFile> root) {
 #if !defined(HUXERUI_IDE_HAS_GIT)
   (void)root;
   impl_->PublishSummary({});
@@ -342,12 +353,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::AttachWorkspaceAsync(std::sh
       {IoErrorCode::Unsupported, "Git integration is unavailable in this build"});
 #else
   if (!root) {
-    {
-      std::lock_guard lock(impl_->mutex);
-      impl_->repository.reset();
-      impl_->last_commit_precondition = {};
-    }
-    impl_->PublishSummary({});
+    CloseRepository();
     co_return IoResult<GitRepositorySummary>::Success(GitRepositorySummary{});
   }
 
@@ -358,17 +364,12 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::AttachWorkspaceAsync(std::sh
     source = *ref;
   }
   if (!source) {
-    {
-      std::lock_guard lock(impl_->mutex);
-      impl_->repository.reset();
-      impl_->last_commit_precondition = {};
-    }
-    impl_->PublishSummary({});
+    CloseRepository();
     co_return IoResult<GitRepositorySummary>::Success(GitRepositorySummary{});
   }
 
   const Impl::BusyGuard busy_guard(impl_);
-  const std::string next_root_uri = VfsRegistry::NormalizeUri(root->GetUri());
+  const std::string next_root_uri = NormalizeUri(root->Uri());
   const GitRepositorySummary prev_summary = impl_->status.Get();
   if (prev_summary.is_repository && !prev_summary.work_directory_uri.empty() &&
       next_root_uri != prev_summary.work_directory_uri &&
@@ -450,7 +451,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::RefreshStatusAsync() {
   GitRepositorySummary summary;
   summary.is_repository = true;
   if (info->work_directory) {
-    summary.work_directory_uri = VfsRegistry::LocalPathToUri(info->work_directory->Path());
+    summary.work_directory_uri = LocalPathToUri(info->work_directory->Path());
   }
   summary.branch_name = FormatBranchLabel(status->head);
   summary.detached = (status->head.kind == git::HeadKind::Detached);

@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -39,7 +40,7 @@ struct ExplorerController final {
   std::set<std::string, std::less<>> expanded_uris;
   std::string selected_uri;
   std::string last_revealed_uri;
-  WorkspaceService::WatchSubscription watch_subscription;
+  IdeSubscription watch_subscription;
   TaskHandle pending_refresh;
 };
 
@@ -76,7 +77,7 @@ std::vector<std::shared_ptr<ExplorerNode>> BuildChildNodes(const std::vector<std
     if (!vf) {
       continue;
     }
-    const std::string uri = VfsRegistry::NormalizeUri(vf->GetUri());
+    const std::string uri = NormalizeUri(vf->Uri());
     auto node = std::make_shared<ExplorerNode>();
     node->uri = uri;
     node->name = std::string(vf->Name());
@@ -135,7 +136,7 @@ Task<void> ReloadRootAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<
     co_return;
   }
   ctrl->root_file = resolved.Value();
-  ctrl->root_uri = VfsRegistry::NormalizeUri(folder_uri);
+  ctrl->root_uri = NormalizeUri(folder_uri);
   auto listed = co_await ctrl->root_file->ListChildrenAsync();
   if (listed.Succeeded()) {
     ctrl->roots = BuildChildNodes(listed.Value(), *ctrl);
@@ -154,7 +155,7 @@ Task<void> ReloadRootAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<
 
 Task<void> RevealUriInTreeAsync(std::shared_ptr<ExplorerController> ctrl, std::string target_uri,
     State<std::uint64_t> revision) {
-  const std::string norm = VfsRegistry::NormalizeUri(target_uri);
+  const std::string norm = NormalizeUri(target_uri);
   const std::string rel = ExtractRelativePath(ctrl->root_uri, norm);
   if (rel.empty()) {
     co_return;
@@ -171,7 +172,7 @@ Task<void> RevealUriInTreeAsync(std::shared_ptr<ExplorerController> ctrl, std::s
       accum_uri.push_back('/');
     }
     accum_uri.append(rel, pos, slash - pos);
-    const std::string dir_uri = VfsRegistry::NormalizeUri(accum_uri);
+    const std::string dir_uri = NormalizeUri(accum_uri);
     ctrl->expanded_uris.insert(dir_uri);
     if (const auto it = ctrl->nodes_by_uri.find(dir_uri); it != ctrl->nodes_by_uri.end()) {
       if (!it->second->loaded) {
@@ -200,7 +201,7 @@ Task<void> ApplyFileChangesToPathIndexAsync(std::shared_ptr<IdeRuntime> runtime,
     co_return;
   }
   for (const auto& ch : changes) {
-    const std::string norm = VfsRegistry::NormalizeUri(ch.uri);
+    const std::string norm = NormalizeUri(ch.uri);
     if (ch.kind == "removed") {
       runtime->Paths()->RemoveByUri(norm);
     } else if (ch.kind == "created" || ch.kind == "renamed") {
@@ -339,7 +340,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
 
   // React to RevealInExplorer requests cleanly via side-effect state tracking (not launching in composition directly
   // except deferred via reveal_target check).
-  const std::string reveal_uri = runtime->Workbench()->ObservableRevealExplorerUri();
+  const std::string reveal_uri = detail::WorkbenchInternal::ObservableRevealExplorerUri(*runtime->Workbench());
   if (!reveal_uri.empty() && reveal_uri != ctrl->last_revealed_uri && !ctrl->root_uri.empty()) {
     ctrl->last_revealed_uri = reveal_uri;
     ctrl->selected_uri = reveal_uri;
@@ -352,7 +353,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       if (slash == std::string::npos) break;
       if (!accum_uri.empty() && accum_uri.back() != '/') accum_uri.push_back('/');
       accum_uri.append(rel, pos, slash - pos);
-      ctrl->expanded_uris.insert(VfsRegistry::NormalizeUri(accum_uri));
+      ctrl->expanded_uris.insert(NormalizeUri(accum_uri));
       pos = slash + 1;
     }
   }
@@ -424,7 +425,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         if (renamed.Succeeded()) {
           (void)runtime->Documents()->NotifyFileRenamed(old_uri, renamed.Value());
           runtime->Paths()->RemoveByUri(old_uri);
-          const std::string new_uri = VfsRegistry::NormalizeUri(renamed.Value()->GetUri());
+          const std::string new_uri = NormalizeUri(renamed.Value()->Uri());
           const std::string rel = ExtractRelativePath(folder_uri, new_uri);
           if (!target_node->is_directory && !rel.empty()) {
             runtime->Paths()->Upsert(IndexedFileEntry{
@@ -464,7 +465,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       if (res.Succeeded()) {
         co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
         if (!is_dir) {
-          const std::string child_uri = VfsRegistry::NormalizeUri(res.Value()->GetUri());
+          const std::string child_uri = NormalizeUri(res.Value()->Uri());
           const std::string rel = ExtractRelativePath(folder_uri, child_uri);
           if (!rel.empty()) {
             runtime->Paths()->Upsert(IndexedFileEntry{

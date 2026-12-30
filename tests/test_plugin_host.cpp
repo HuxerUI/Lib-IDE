@@ -81,7 +81,7 @@ std::optional<std::string> ReadEnvVar(const char* name) {
 class MockCoexistingSystem final : public sdk::ProjectSystem {
 public:
   Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
-    const auto local = VfsRegistry::UriToLocalPath(directory_uri);
+    const auto local = UriToLocalPath(directory_uri);
     if (!local || !std::filesystem::is_regular_file(std::filesystem::path(*local) / "CMakeLists.txt")) {
       co_return sdk::ProjectProbeResult{};
     }
@@ -89,7 +89,7 @@ public:
         .detected = true,
         .project_name = "CoexistNative",
         .confidence = 85,
-        .marker_uris = {VfsRegistry::LocalPathToUri((std::filesystem::path(*local) / "CMakeLists.txt").string())},
+        .marker_uris = {LocalPathToUri((std::filesystem::path(*local) / "CMakeLists.txt").string())},
     };
   }
 
@@ -181,7 +181,6 @@ int main() {
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -207,7 +206,7 @@ int main() {
     const std::filesystem::path lock_dir = temp_root / "lock_check";
     const std::filesystem::path open_manifest = lock_dir / "mcpp.toml";
     WriteTextFile(open_manifest, "[package]\nname = \"lock-check\"\nversion = \"0.1.0\"\n");
-    const std::string open_uri = VfsRegistry::LocalPathToUri(open_manifest.string());
+    const std::string open_uri = LocalPathToUri(open_manifest.string());
     std::atomic<bool> open_done{false};
     app_scope->Launch([&]() -> Task<void> {
       auto dir_res = co_await runtime->OpenLocalDirectoryAsync(lock_dir.string());
@@ -607,7 +606,7 @@ int main() {
       app_scope->Launch([&]() -> Task<void> {
         auto opened_ws = co_await runtime->OpenLocalDirectoryAsync(lsp_ws.string());
         EXPECT(opened_ws.Succeeded());
-        const std::string file_uri = VfsRegistry::LocalPathToUri(sample_cpp.string());
+        const std::string file_uri = LocalPathToUri(sample_cpp.string());
         auto opened_doc = co_await runtime->Documents()->OpenUriAsync(file_uri);
         EXPECT(opened_doc.Succeeded());
         auto symbols = co_await runtime->Languages()->DocumentSymbolsAsync(file_uri);
@@ -733,7 +732,6 @@ int main() {
                   }),
                   [&](ApplicationContext&) { scope1 = UseApplicationTaskScope(); },
               },
-              .window_hooks = {InstallWindow()},
           },
       };
       testing::UiTestOptions opts1{.viewport = {1280.0F, 820.0F}};
@@ -874,7 +872,6 @@ int main() {
                   }),
                   [&](ApplicationContext&) { scope2 = UseApplicationTaskScope(); },
               },
-              .window_hooks = {InstallWindow()},
           },
       };
       testing::UiTestOptions opts2{.viewport = {1280.0F, 820.0F}};
@@ -932,7 +929,6 @@ int main() {
                   }),
                   [&](ApplicationContext&) { scope3 = UseApplicationTaskScope(); },
               },
-              .window_hooks = {InstallWindow()},
           },
       };
       testing::UiTestOptions opts3{.viewport = {1280.0F, 820.0F}};

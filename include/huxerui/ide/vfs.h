@@ -9,7 +9,7 @@
 /// and remote workspaces (`remote://`).
 ///
 /// Design invariants:
-/// - Cheap metadata accessors (`GetUri`, `Scheme`, `Name`, `Extension`, `Kind`, `Capabilities`)
+/// - Cheap metadata accessors (`Uri`, `Scheme`, `Name`, `Extension`, `Kind`, `Capabilities`)
 ///   are synchronous, immutable, and thread-safe for background indexing and search.
 /// - All real storage I/O is asynchronous via HuxerUI `Task<IoResult<...>>`.
 /// - Implementations must never retain strong parent-child reference cycles.
@@ -28,6 +28,7 @@
 
 #include <huxerui/data.h>
 #include <huxerui/file.h>
+#include <huxerui/ide/uri.h>
 #include <huxerui/stream.h>
 #include <huxerui/task.h>
 
@@ -82,7 +83,7 @@ struct VirtualFileStat {
 
 /// @brief Polymorphic handle representing a file or directory across any VFS scheme.
 ///
-/// Immutable metadata accessors (`GetUri`, `Scheme`, `Name`, `Extension`, `Kind`, `Capabilities`)
+/// Immutable metadata accessors (`Uri`, `Scheme`, `Name`, `Extension`, `Kind`, `Capabilities`)
 /// are synchronous and safe to invoke from any thread. All I/O operations return lazy HuxerUI
 /// `Task<IoResult<...>>` coroutines and report unsupported operations with
 /// `IoErrorCode::Unsupported`. Implementations must never store strong parent-child cycles.
@@ -92,7 +93,7 @@ public:
 
   /// @brief Returns the canonical URI uniquely identifying this entry (for example `file:///tmp/a.cpp`).
   /// @return Reference to the immutable canonical URI string.
-  virtual const std::string& GetUri() const noexcept = 0;
+  virtual const std::string& Uri() const noexcept = 0;
 
   /// @brief Returns the lowercase URI scheme without `://` (for example `"file"`, `"ref"`, `"memory"`, `"git"`).
   /// @return Lowercase scheme view valid for the lifetime of this handle.
@@ -324,38 +325,6 @@ public:
   /// @brief Returns the built-in `memory://` filesystem used for scratch drafts and unit tests.
   /// @return Non-null shared pointer to the built-in `MemoryFileSystem`.
   std::shared_ptr<MemoryFileSystem> Memory() const noexcept;
-
-  /// @brief Normalizes a URI string into a canonical lookup key.
-  ///
-  /// Lowercases the scheme, collapses redundant path slashes, normalizes Windows drive letters,
-  /// and strips trailing slashes except at root paths.
-  ///
-  /// @param uri Raw URI text.
-  /// @return Canonicalized URI string.
-  static std::string NormalizeUri(std::string_view uri);
-
-  /// @brief Extracts the lowercase scheme prefix preceding `://`.
-  /// @param uri Raw or canonical URI text.
-  /// @return Lowercase scheme string, or empty string when `://` is absent.
-  static std::string ExtractScheme(std::string_view uri);
-
-  /// @brief Extracts the lowercase file extension (without leading dot) from a filename or URI.
-  ///
-  /// Handles query strings and dot-files (for example `.gitignore` returns empty string).
-  ///
-  /// @param name_or_uri Basename, path, or URI.
-  /// @return Lowercase extension without `.`, or empty string when none is present.
-  static std::string ExtractExtension(std::string_view name_or_uri);
-
-  /// @brief Converts a local filesystem path into a canonical `file://` URI.
-  /// @param local_path Native POSIX or Windows path.
-  /// @return Canonical `file://` URI string.
-  static std::string LocalPathToUri(std::string_view local_path);
-
-  /// @brief Converts a `file://` URI back into a native local filesystem path.
-  /// @param uri Canonical or raw URI string.
-  /// @return Native local path, or `std::nullopt` for non-`file://` schemes.
-  static std::optional<std::string> UriToLocalPath(std::string_view uri);
 
 private:
   struct Impl;

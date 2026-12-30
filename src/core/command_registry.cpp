@@ -1245,60 +1245,6 @@ std::optional<KeyChord> CommandRegistry::PendingChord() const {
   return impl_->pending_chord;
 }
 
-void CommandRegistry::BindShortcutsToWindow(const WindowHandle& window) const {
-  std::vector<KeyChord> unique_chords;
-  {
-    std::lock_guard lock(impl_->mutex);
-    for (const auto& entry : impl_->commands) {
-      const auto [bindings, source] = impl_->ResolveBindingsLocked(entry.descriptor.id, &entry.descriptor);
-      (void)source;
-      for (const auto& b : bindings) {
-        if (!b.IsSingleChord()) {
-          continue;
-        }
-        if (std::find(unique_chords.begin(), unique_chords.end(), b.first) == unique_chords.end()) {
-          unique_chords.push_back(b.first);
-        }
-      }
-    }
-  }
-
-  std::weak_ptr<Impl> weak_impl = impl_;
-  for (const KeyChord& chord : unique_chords) {
-    window.OnShortcut(chord.key, chord.modifiers, [weak_impl, chord]() -> bool {
-      auto impl = weak_impl.lock();
-      if (!impl || impl->dispatch_suppressed.load(std::memory_order_acquire) > 0) {
-        return false;
-      }
-      CommandHandler handler;
-      {
-        std::lock_guard lock(impl->mutex);
-        for (const auto& entry : impl->commands) {
-          if (!impl->context.EvaluateWhen(entry.descriptor.when)) {
-            continue;
-          }
-          const auto [bindings, source] = impl->ResolveBindingsLocked(entry.descriptor.id, &entry.descriptor);
-          (void)source;
-          for (const auto& b : bindings) {
-            if (b.IsSingleChord() && b.first == chord) {
-              handler = entry.handler;
-              break;
-            }
-          }
-          if (handler) {
-            break;
-          }
-        }
-      }
-      if (!handler) {
-        return false;
-      }
-      handler({});
-      return true;
-    });
-  }
-}
-
 // Fine-Grained Reactive Observables
 
 State<std::uint64_t> CommandRegistry::ObservableRevision() const {

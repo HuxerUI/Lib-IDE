@@ -126,6 +126,5 @@ const Application application{
             .fallback_git_author_email = "nib@huxerui.local",
             .modules = {RegisterNibModules},
         })},
-        .window_hooks = {ide::InstallWindow()},
     },
 };

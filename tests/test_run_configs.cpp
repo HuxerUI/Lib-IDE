@@ -91,7 +91,7 @@ public:
         mock_program_(std::move(mock_program)) {}
 
   Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
-    const auto local = VfsRegistry::UriToLocalPath(directory_uri);
+    const auto local = UriToLocalPath(directory_uri);
     std::error_code ec;
     if (!local || !std::filesystem::is_regular_file(std::filesystem::path(*local) / marker_, ec)) {
       co_return sdk::ProjectProbeResult{};
@@ -100,7 +100,7 @@ public:
         .detected = true,
         .project_name = proj_name_,
         .confidence = 80,
-        .marker_uris = {VfsRegistry::LocalPathToUri((std::filesystem::path(*local) / marker_).string())},
+        .marker_uris = {LocalPathToUri((std::filesystem::path(*local) / marker_).string())},
     };
   }
 
@@ -108,7 +108,7 @@ public:
       std::shared_ptr<sdk::OutputSink>) override {
     ProjectSnapshot snap;
     snap.system_id = sys_id_;
-    snap.root_uri = VfsRegistry::NormalizeUri(directory_uri);
+    snap.root_uri = NormalizeUri(directory_uri);
     snap.name = proj_name_;
     snap.tasks = {
         sdk::ProjectTask{.id = "build:app", .name = "Build App", .category = "build"},
@@ -138,7 +138,7 @@ public:
 
   Task<std::optional<sdk::LaunchPlan>> ResolveLaunchAsync(std::string directory_uri, std::string,
       std::optional<std::string>) override {
-    const std::string local = VfsRegistry::UriToLocalPath(directory_uri).value_or(std::string{});
+    const std::string local = UriToLocalPath(directory_uri).value_or(std::string{});
     if (mode_ == sdk::LaunchMode::CustomRunner) {
       co_return sdk::LaunchPlan{.mode = sdk::LaunchMode::CustomRunner};
     }
@@ -290,7 +290,6 @@ void TestUnifiedModelPersistenceAndExecution(const std::filesystem::path& temp_r
                 app_scope = UseApplicationTaskScope();
               }),
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -440,8 +439,8 @@ void TestUnifiedModelPersistenceAndExecution(const std::filesystem::path& temp_r
     }
 
     runtime->Projects()->SetActiveRunConfig(saved_attach.id);
-    EXPECT(runtime->Debug()->CanDebugActiveProject());
-    (void)co_await runtime->Debug()->StartActiveProjectAsync();
+    EXPECT(runtime->Debug()->CanDebugActive());
+    (void)co_await runtime->Debug()->StartActiveAsync();
     EXPECT(auto_dbg->resolve_count.load() >= 1);
     EXPECT(auto_dbg->last_requested_adapter_id == "auto-dap");
 
@@ -508,7 +507,6 @@ void TestRunConfigurationsDialogAndTitleBarUi(const std::filesystem::path& temp_
                 app_scope = UseApplicationTaskScope();
               }),
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 

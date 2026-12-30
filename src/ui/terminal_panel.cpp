@@ -68,7 +68,7 @@ std::optional<std::filesystem::path> ResolveWorkspaceDirectory(const std::shared
   if (snap.active_folder_uri.empty()) {
     return std::nullopt;
   }
-  if (const auto local = VfsRegistry::UriToLocalPath(snap.active_folder_uri)) {
+  if (const auto local = UriToLocalPath(snap.active_folder_uri)) {
     return std::filesystem::path(*local);
   }
   return std::nullopt;

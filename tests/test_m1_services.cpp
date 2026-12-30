@@ -107,7 +107,7 @@ int main() {
                   }
 
                   // 2a-settings. Extensible categorized SettingsRegistry + plugin extension + store round-trip.
-                  SettingsRegistry settings;
+                  SettingsRegistry settings(store2);
                   settings.Register(SettingDescriptor{
                       .id = "editor.fontSize",
                       .category = "Editor",
@@ -145,7 +145,6 @@ int main() {
                   EXPECT(settings.Search("clang", false).size() == 1);
                   EXPECT(settings.Search("", true).size() == 1);
                   EXPECT((co_await store2->SetPreferenceAsync("setting.plugin.clice.inlayHints", "false")).Succeeded());
-                  settings.AttachStore(store2);
                   co_await settings.LoadFromStoreAsync();
                   EXPECT(!settings.GetBool("plugin.clice.inlayHints", true));
                   EXPECT(settings.ResetAll() == 2);
@@ -188,7 +187,7 @@ int main() {
                   const std::string old_u = d2->uri;
                   auto renamed_vf =
                       vfs->FromLocalFile(File((temp_dir / "renamed_two.cpp").string()), VirtualFileKind::File);
-                  const std::string new_u = renamed_vf->GetUri();
+                  const std::string new_u = renamed_vf->Uri();
                   EXPECT(tab_docs.NotifyFileRenamed(old_u, renamed_vf));
                   EXPECT(tab_docs.Find(old_u) == nullptr);
                   auto renamed_doc = tab_docs.Find(new_u);
@@ -227,12 +226,12 @@ int main() {
 
                   std::vector<IndexedFileEntry> entries = {
                       IndexedFileEntry{
-                          .uri = vfs->FromLocalFile(File((search_dir / "src" / "app.cpp").string()), VirtualFileKind::File)->GetUri(),
+                          .uri = vfs->FromLocalFile(File((search_dir / "src" / "app.cpp").string()), VirtualFileKind::File)->Uri(),
                           .relative_path = "src/app.cpp",
                           .file_name = "app.cpp",
                       },
                       IndexedFileEntry{
-                          .uri = vfs->FromLocalFile(File((search_dir / "docs" / "notes.md").string()), VirtualFileKind::File)->GetUri(),
+                          .uri = vfs->FromLocalFile(File((search_dir / "docs" / "notes.md").string()), VirtualFileKind::File)->Uri(),
                           .relative_path = "docs/notes.md",
                           .file_name = "notes.md",
                       },

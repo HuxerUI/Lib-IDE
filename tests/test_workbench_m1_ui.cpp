@@ -140,7 +140,6 @@ int main() {
               }),
               [&](ApplicationContext&) { app_scope = UseApplicationTaskScope(); },
           },
-          .window_hooks = {InstallWindow()},
       },
   };
 
@@ -627,11 +626,10 @@ int main() {
     EXPECT(runtime->Commands()->ObservableRevision().Get() > rev2);
 
     // Granular IdeBuiltinFeatures::MinimalEditor() excludes Build/Debug/Terminal/Extensions.
-    auto minimal_rt = std::make_shared<IdeRuntime>(IdeOptions{
+    auto minimal_rt = IdeRuntime::Create(IdeOptions{
         .app_name = "MinimalPad",
         .builtin_features = IdeBuiltinFeatures::MinimalEditor(),
     });
-    minimal_rt->Initialize();
     EXPECT(minimal_rt->Panels()->Find("ide.explorer").has_value());
     EXPECT(minimal_rt->Panels()->Find("ide.search").has_value());
     EXPECT(!minimal_rt->Panels()->Find("ide.build").has_value());
@@ -801,7 +799,7 @@ int main() {
         EXPECT((co_await runtime->Git()->CommitAsync("initial commit")).Succeeded());
         WriteTextFile(tracked, "int alpha() {\n  return 42;\n}\n");
         (void)co_await runtime->Git()->RefreshStatusAsync();
-        EXPECT((co_await runtime->Documents()->OpenUriAsync(VfsRegistry::LocalPathToUri(tracked.string()))).Succeeded());
+        EXPECT((co_await runtime->Documents()->OpenUriAsync(LocalPathToUri(tracked.string()))).Succeeded());
         git_ready = true;
       });
       EXPECT(WaitForCondition(ui, [&] { return git_ready.load(); }));

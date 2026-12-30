@@ -73,8 +73,9 @@ void PanelRegistry::RegisterPanel(PanelDescriptor descriptor, PanelViewFactory f
   impl_->BumpRevision();
 }
 
-bool PanelRegistry::UpdatePanelPresentation(std::string_view panel_id, StringVariant title,
-    std::optional<ImageVariant> icon) {
+bool detail::WorkbenchInternal::UpdatePanelPresentation(PanelRegistry& panels, std::string_view panel_id,
+    StringVariant title, std::optional<ImageVariant> icon) {
+  auto& impl_ = panels.impl_;
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -183,8 +184,9 @@ void DocumentViewRegistry::RegisterView(DocumentViewDescriptor descriptor, Docum
   impl_->BumpRevision();
 }
 
-bool DocumentViewRegistry::UpdateViewPresentation(std::string_view view_id, StringVariant title,
-    std::optional<ImageVariant> icon) {
+bool detail::WorkbenchInternal::UpdateViewPresentation(DocumentViewRegistry& views, std::string_view view_id,
+    StringVariant title, std::optional<ImageVariant> icon) {
+  auto& impl_ = views.impl_;
   bool found = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -221,7 +223,7 @@ bool DocumentViewRegistry::UnregisterView(std::string_view view_id) {
 
 std::optional<DocumentViewRegistration> DocumentViewRegistry::MatchDocument(std::string_view uri,
     std::string_view extension) const {
-  const std::string scheme = VfsRegistry::ExtractScheme(uri);
+  const std::string scheme = ExtractScheme(uri);
   const std::string ext = ToLowerAscii(extension);
 
   std::lock_guard lock(impl_->mutex);
@@ -716,7 +718,7 @@ struct WorkbenchController::Impl final {
         continue;
       }
       const auto doc = docs.Find(it->second);
-      if (!doc || doc->is_untitled || doc->is_synthetic || VfsRegistry::ExtractScheme(doc->uri) == "memory") {
+      if (!doc || doc->is_untitled || doc->is_synthetic || ExtractScheme(doc->uri) == "memory") {
         continue;
       }
       if (std::find(out.tab_uris.begin(), out.tab_uris.end(), doc->uri) == out.tab_uris.end()) {
@@ -765,12 +767,12 @@ struct WorkbenchController::Impl final {
     std::string selected_id;
     std::set<std::string, std::less<>> seen_uris;
     for (const auto& raw_uri : session_node.tab_uris) {
-      const std::string norm = VfsRegistry::NormalizeUri(raw_uri);
+      const std::string norm = NormalizeUri(raw_uri);
       if (!docs.Find(norm) || !seen_uris.insert(norm).second) {
         continue;
       }
       const std::string tid = AllocateTabIdLocked(norm);
-      if (norm == VfsRegistry::NormalizeUri(session_node.active_uri)) {
+      if (norm == NormalizeUri(session_node.active_uri)) {
         selected_id = tid;
       }
       ids.push_back(tid);
@@ -1012,14 +1014,14 @@ void WorkbenchController::SetZoneExtentDp(PanelZone zone, float extent_dp) {
 void WorkbenchController::SetDocumentViewMode(std::string_view uri, DocumentViewMode mode) {
   {
     std::lock_guard lock(impl_->mutex);
-    impl_->doc_view_modes[VfsRegistry::NormalizeUri(uri)] = mode;
+    impl_->doc_view_modes[NormalizeUri(uri)] = mode;
   }
   impl_->view_mode_revision.Set(impl_->view_mode_revision.Get() + 1);
 }
 
-DocumentViewMode WorkbenchController::GetDocumentViewMode(std::string_view uri, DocumentViewMode fallback) const {
+DocumentViewMode WorkbenchController::DocumentViewModeFor(std::string_view uri, DocumentViewMode fallback) const {
   std::lock_guard lock(impl_->mutex);
-  const auto it = impl_->doc_view_modes.find(VfsRegistry::NormalizeUri(uri));
+  const auto it = impl_->doc_view_modes.find(NormalizeUri(uri));
   return it != impl_->doc_view_modes.end() ? it->second : fallback;
 }
 
@@ -1486,7 +1488,7 @@ void WorkbenchController::SetGotoLineVisible(bool visible) {
   impl_->goto_line_visible.Set(visible);
 }
 
-SymbolPickerMode WorkbenchController::GetSymbolPickerMode() const { return impl_->symbol_picker_mode.Get(); }
+SymbolPickerMode WorkbenchController::ActiveSymbolPickerMode() const { return impl_->symbol_picker_mode.Get(); }
 void WorkbenchController::SetSymbolPickerMode(SymbolPickerMode mode) {
   if (mode != SymbolPickerMode::Hidden) {
     impl_->DismissAllModalOverlaysExcept(4);
@@ -1506,7 +1508,7 @@ void WorkbenchController::RecordNavigationLocation(NavigationLocation location, 
   if (impl_->nav_suppress.load(std::memory_order_acquire) > 0) {
     return;
   }
-  location.uri = VfsRegistry::NormalizeUri(location.uri);
+  location.uri = NormalizeUri(location.uri);
   if (!Impl::IsNavigableUri(location.uri)) {
     return;
   }
@@ -1568,7 +1570,7 @@ void WorkbenchController::RevealInExplorer(std::string uri) {
   if (uri.empty()) {
     return;
   }
-  impl_->reveal_explorer_uri.Set(VfsRegistry::NormalizeUri(uri));
+  impl_->reveal_explorer_uri.Set(NormalizeUri(uri));
   ShowPanel("ide.explorer", false);
 }
 
@@ -1600,70 +1602,92 @@ void WorkbenchController::AppendOutput(std::string source, std::string message, 
 
 void WorkbenchController::ClearOutput() { impl_->output_logs.Set({}); }
 
-State<bool> WorkbenchController::ObservableLeftVisible() const { return impl_->left_visible.Observable(); }
-State<bool> WorkbenchController::ObservableRightVisible() const { return impl_->right_visible.Observable(); }
-State<bool> WorkbenchController::ObservableBottomVisible() const { return impl_->bottom_visible.Observable(); }
-State<std::string> WorkbenchController::ObservableActiveLeftPanel() const {
-  return impl_->active_left_panel.Observable();
-}
-State<std::string> WorkbenchController::ObservableActiveRightPanel() const {
-  return impl_->active_right_panel.Observable();
-}
-State<std::string> WorkbenchController::ObservableActiveBottomPanel() const {
-  return impl_->active_bottom_panel.Observable();
-}
-State<float> WorkbenchController::ObservableLeftWidthDp() const { return impl_->left_width_dp.Observable(); }
-State<float> WorkbenchController::ObservableRightWidthDp() const { return impl_->right_width_dp.Observable(); }
-State<float> WorkbenchController::ObservableBottomHeightDp() const { return impl_->bottom_height_dp.Observable(); }
-State<std::uint64_t> WorkbenchController::ObservableLayoutRevision() const {
-  return impl_->layout_revision.Observable();
-}
-State<std::uint64_t> WorkbenchController::ObservableEditorLayoutRevision() const {
-  return impl_->editor_layout_revision.Observable();
-}
-
-State<bool> WorkbenchController::ObservableCompactDrawerOpen() const {
-  return impl_->compact_drawer_open.Observable();
-}
-State<bool> WorkbenchController::ObservableCompactBottomSheetOpen() const {
-  return impl_->compact_bottom_sheet_open.Observable();
-}
-State<bool> WorkbenchController::ObservableQuickOpenVisible() const { return impl_->quick_open_visible.Observable(); }
-State<bool> WorkbenchController::ObservableCommandPaletteVisible() const {
-  return impl_->command_palette_visible.Observable();
-}
-
-State<TextPosition> WorkbenchController::ObservableActiveCursor() const { return impl_->active_cursor.Observable(); }
-State<StringVariant> WorkbenchController::ObservableStatusMessage() const { return impl_->status_message.Observable(); }
-State<bool> WorkbenchController::ObservableStatusIsError() const { return impl_->status_is_error.Observable(); }
-State<StringVariant> WorkbenchController::ObservableStatusActionLabel() const {
-  return impl_->status_action_label.Observable();
-}
-State<std::uint64_t> WorkbenchController::ObservableViewModeRevision() const {
-  return impl_->view_mode_revision.Observable();
-}
-State<bool> WorkbenchController::ObservableFindBarVisible() const { return impl_->find_bar_visible.Observable(); }
-State<bool> WorkbenchController::ObservableFindBarReplaceMode() const {
-  return impl_->find_bar_replace_mode.Observable();
-}
-State<bool> WorkbenchController::ObservableGotoLineVisible() const { return impl_->goto_line_visible.Observable(); }
-State<SymbolPickerMode> WorkbenchController::ObservableSymbolPickerMode() const {
-  return impl_->symbol_picker_mode.Observable();
-}
-State<bool> WorkbenchController::ObservableRecentPickerVisible() const {
-  return impl_->recent_picker_visible.Observable();
-}
-State<std::uint64_t> WorkbenchController::ObservableNavigationRevision() const {
-  return impl_->nav_revision.Observable();
-}
-State<std::string> WorkbenchController::ObservableRevealExplorerUri() const {
-  return impl_->reveal_explorer_uri.Observable();
-}
-State<std::vector<OutputLogEntry>> WorkbenchController::ObservableOutputLogs() const {
-  return impl_->output_logs.Observable();
-}
-
 namespace detail {
+
+State<bool> WorkbenchInternal::ObservableLeftVisible(const WorkbenchController& c) {
+  return c.impl_->left_visible.Observable();
+}
+State<bool> WorkbenchInternal::ObservableRightVisible(const WorkbenchController& c) {
+  return c.impl_->right_visible.Observable();
+}
+State<bool> WorkbenchInternal::ObservableBottomVisible(const WorkbenchController& c) {
+  return c.impl_->bottom_visible.Observable();
+}
+State<std::string> WorkbenchInternal::ObservableActiveLeftPanel(const WorkbenchController& c) {
+  return c.impl_->active_left_panel.Observable();
+}
+State<std::string> WorkbenchInternal::ObservableActiveRightPanel(const WorkbenchController& c) {
+  return c.impl_->active_right_panel.Observable();
+}
+State<std::string> WorkbenchInternal::ObservableActiveBottomPanel(const WorkbenchController& c) {
+  return c.impl_->active_bottom_panel.Observable();
+}
+State<float> WorkbenchInternal::ObservableLeftWidthDp(const WorkbenchController& c) {
+  return c.impl_->left_width_dp.Observable();
+}
+State<float> WorkbenchInternal::ObservableRightWidthDp(const WorkbenchController& c) {
+  return c.impl_->right_width_dp.Observable();
+}
+State<float> WorkbenchInternal::ObservableBottomHeightDp(const WorkbenchController& c) {
+  return c.impl_->bottom_height_dp.Observable();
+}
+State<std::uint64_t> WorkbenchInternal::ObservableLayoutRevision(const WorkbenchController& c) {
+  return c.impl_->layout_revision.Observable();
+}
+State<std::uint64_t> WorkbenchInternal::ObservableEditorLayoutRevision(const WorkbenchController& c) {
+  return c.impl_->editor_layout_revision.Observable();
+}
+State<bool> WorkbenchInternal::ObservableCompactDrawerOpen(const WorkbenchController& c) {
+  return c.impl_->compact_drawer_open.Observable();
+}
+State<bool> WorkbenchInternal::ObservableCompactBottomSheetOpen(const WorkbenchController& c) {
+  return c.impl_->compact_bottom_sheet_open.Observable();
+}
+State<bool> WorkbenchInternal::ObservableQuickOpenVisible(const WorkbenchController& c) {
+  return c.impl_->quick_open_visible.Observable();
+}
+State<bool> WorkbenchInternal::ObservableCommandPaletteVisible(const WorkbenchController& c) {
+  return c.impl_->command_palette_visible.Observable();
+}
+State<TextPosition> WorkbenchInternal::ObservableActiveCursor(const WorkbenchController& c) {
+  return c.impl_->active_cursor.Observable();
+}
+State<StringVariant> WorkbenchInternal::ObservableStatusMessage(const WorkbenchController& c) {
+  return c.impl_->status_message.Observable();
+}
+State<bool> WorkbenchInternal::ObservableStatusIsError(const WorkbenchController& c) {
+  return c.impl_->status_is_error.Observable();
+}
+State<StringVariant> WorkbenchInternal::ObservableStatusActionLabel(const WorkbenchController& c) {
+  return c.impl_->status_action_label.Observable();
+}
+State<std::uint64_t> WorkbenchInternal::ObservableViewModeRevision(const WorkbenchController& c) {
+  return c.impl_->view_mode_revision.Observable();
+}
+State<bool> WorkbenchInternal::ObservableFindBarVisible(const WorkbenchController& c) {
+  return c.impl_->find_bar_visible.Observable();
+}
+State<bool> WorkbenchInternal::ObservableFindBarReplaceMode(const WorkbenchController& c) {
+  return c.impl_->find_bar_replace_mode.Observable();
+}
+State<bool> WorkbenchInternal::ObservableGotoLineVisible(const WorkbenchController& c) {
+  return c.impl_->goto_line_visible.Observable();
+}
+State<SymbolPickerMode> WorkbenchInternal::ObservableSymbolPickerMode(const WorkbenchController& c) {
+  return c.impl_->symbol_picker_mode.Observable();
+}
+State<bool> WorkbenchInternal::ObservableRecentPickerVisible(const WorkbenchController& c) {
+  return c.impl_->recent_picker_visible.Observable();
+}
+State<std::uint64_t> WorkbenchInternal::ObservableNavigationRevision(const WorkbenchController& c) {
+  return c.impl_->nav_revision.Observable();
+}
+State<std::string> WorkbenchInternal::ObservableRevealExplorerUri(const WorkbenchController& c) {
+  return c.impl_->reveal_explorer_uri.Observable();
+}
+State<std::vector<OutputLogEntry>> WorkbenchInternal::ObservableOutputLogs(const WorkbenchController& c) {
+  return c.impl_->output_logs.Observable();
+}
 
 void WorkbenchInternal::BindDocuments(WorkbenchController& controller, std::shared_ptr<DocumentManager> documents,
     std::function<void(std::size_t)> on_group_count_changed) {
@@ -1825,7 +1849,7 @@ void WorkbenchInternal::SyncTabPinnedOrder(WorkbenchController& controller) {
 }
 
 void WorkbenchInternal::OnDocumentOpened(WorkbenchController& controller, std::string_view uri) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (canonical.empty()) {
     return;
   }
@@ -1886,7 +1910,7 @@ void WorkbenchInternal::OnDocumentActivated(WorkbenchController& controller, std
   if (controller.impl_->suppress_doc_activate.load(std::memory_order_relaxed) > 0) {
     return;
   }
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (canonical.empty()) {
     return;
   }
@@ -1959,7 +1983,7 @@ void WorkbenchInternal::OnDocumentClosed(WorkbenchController& controller, std::s
   if (controller.impl_->suppress_doc_close.load(std::memory_order_relaxed) > 0) {
     return;
   }
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (canonical.empty()) {
     return;
   }
@@ -2238,7 +2262,7 @@ void WorkbenchInternal::RestoreEditorLayoutSession(WorkbenchController& controll
 
 void WorkbenchInternal::SetEditorGitDiffStats(WorkbenchController& controller, std::string_view uri,
     EditorGitDiffStats stats) {
-  const std::string key = VfsRegistry::NormalizeUri(uri);
+  const std::string key = NormalizeUri(uri);
   bool changed = false;
   {
     std::lock_guard lock(controller.impl_->mutex);
@@ -2254,7 +2278,7 @@ void WorkbenchInternal::SetEditorGitDiffStats(WorkbenchController& controller, s
 }
 
 void WorkbenchInternal::ClearEditorGitDiffStats(WorkbenchController& controller, std::string_view uri) {
-  const std::string key = VfsRegistry::NormalizeUri(uri);
+  const std::string key = NormalizeUri(uri);
   bool changed = false;
   {
     std::lock_guard lock(controller.impl_->mutex);
@@ -2267,7 +2291,7 @@ void WorkbenchInternal::ClearEditorGitDiffStats(WorkbenchController& controller,
 
 EditorGitDiffStats WorkbenchInternal::GetEditorGitDiffStats(const WorkbenchController& controller,
     std::string_view uri) {
-  const std::string key = VfsRegistry::NormalizeUri(uri);
+  const std::string key = NormalizeUri(uri);
   std::lock_guard lock(controller.impl_->mutex);
   if (const auto it = controller.impl_->git_diff_stats.find(key); it != controller.impl_->git_diff_stats.end()) {
     return it->second;
@@ -2289,7 +2313,7 @@ std::optional<NavigationLocation> WorkbenchInternal::StepNavigateBack(WorkbenchC
     }
     std::optional<NavigationLocation> departure = controller.impl_->nav_current;
     if (current) {
-      current->uri = VfsRegistry::NormalizeUri(current->uri);
+      current->uri = NormalizeUri(current->uri);
       if (WorkbenchController::Impl::IsNavigableUri(current->uri)) {
         departure = std::move(current);
       }
@@ -2320,7 +2344,7 @@ std::optional<NavigationLocation> WorkbenchInternal::StepNavigateForward(Workben
     }
     std::optional<NavigationLocation> departure = controller.impl_->nav_current;
     if (current) {
-      current->uri = VfsRegistry::NormalizeUri(current->uri);
+      current->uri = NormalizeUri(current->uri);
       if (WorkbenchController::Impl::IsNavigableUri(current->uri)) {
         departure = std::move(current);
       }
@@ -2351,8 +2375,8 @@ void WorkbenchInternal::SetNavigationSuppress(WorkbenchController& controller, b
 
 void WorkbenchInternal::OnDocumentUriChanged(WorkbenchController& controller, std::string_view old_uri,
     std::string_view new_uri) {
-  const std::string norm_old = VfsRegistry::NormalizeUri(old_uri);
-  const std::string norm_new = VfsRegistry::NormalizeUri(new_uri);
+  const std::string norm_old = NormalizeUri(old_uri);
+  const std::string norm_new = NormalizeUri(new_uri);
   if (norm_old.empty() || norm_new.empty() || norm_old == norm_new) {
     return;
   }

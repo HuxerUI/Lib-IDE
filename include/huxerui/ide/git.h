@@ -121,7 +121,7 @@ struct GitStashEntry {
 /// and `ObservableBranch()` atomically on completion.
 ///
 /// @code{.cpp}
-/// auto status = co_await runtime->Git()->AttachWorkspaceAsync(workspace_root);
+/// auto status = co_await runtime->Git()->OpenRepositoryAsync(workspace_root);
 /// if (status.Succeeded() && status->is_repository) {
 ///   auto head_text = co_await runtime->Git()->ReadHeadFileTextAsync("src/main.cpp");
 /// }
@@ -144,14 +144,17 @@ public:
   /// @param email Fallback author email address (ignored when empty).
   void SetFallbackIdentity(std::string name, std::string email);
 
-  /// @brief Discovers and attaches the Git repository enclosing `root`, then refreshes status.
+  /// @brief Discovers and opens the Git repository enclosing `root`, then refreshes status.
   ///
-  /// Passing `nullptr` or a directory outside any Git repository detaches the active repository
+  /// Passing `nullptr` or a directory outside any Git repository closes any active repository
   /// and resets observable state without error.
   ///
-  /// @param root Workspace root directory handle, or `nullptr` to detach.
+  /// @param root Workspace root directory handle, or `nullptr` to close.
   /// @return Lazy `Task` resolving to the updated `GitRepositorySummary`, or an `IoError`.
-  Task<IoResult<GitRepositorySummary>> AttachWorkspaceAsync(std::shared_ptr<VirtualFile> root);
+  Task<IoResult<GitRepositorySummary>> OpenRepositoryAsync(std::shared_ptr<VirtualFile> root);
+
+  /// @brief Closes any currently open Git repository and clears observable status synchronously.
+  void CloseRepository();
 
   /// @brief Initializes a new Git repository at `directory` and attaches it as active.
   /// @param directory Local filesystem directory in which to create `.git/`.

@@ -5,7 +5,7 @@
 ///
 /// Orchestrates `0..N` coexisting `sdk::ProjectSystem` implementations (both built-in host systems
 /// such as CMake, HuxerUI CLI, or Makefile and future `Lib-PluginKit` worker plugins such as Gradle),
-/// promotes directory workspaces to `WorkspaceMode::L2_Projects`, streams build/run output with clickable
+/// promotes directory workspaces to `WorkspaceMode::Projects`, streams build/run output with clickable
 /// compiler error links, manages cooperative process-tree cancellation, and publishes aggregated
 /// `LanguageWorkspaceEnv` updates for downstream language servers.
 ///
@@ -35,6 +35,10 @@
 #include <huxerui/task.h>
 
 namespace huxerui::ide {
+
+namespace detail {
+struct ProjectInternal;
+} // namespace detail
 
 // ProjectManager & Observable Project State
 
@@ -292,13 +296,17 @@ struct ProjectServiceSnapshot {
 ///        device selection, streaming Build/Run execution, and `LanguageWorkspaceEnv` publication.
 ///
 /// Completely build-tool-agnostic: host applications or plugins register concrete
-/// `sdk::ProjectSystem` implementations via `RegisterSystem()`. In `WorkspaceMode::L0_SingleFile`
+/// `sdk::ProjectSystem` implementations via `RegisterSystem()`. In `WorkspaceMode::SingleFile`
 /// the manager remains completely dormant with zero background work.
 class ProjectManager final {
 public:
   /// @brief Constructs a `ProjectManager` coupled to `workspace` for project discovery and promotion.
   /// @param workspace Shared `WorkspaceService` updated via `SetProjects()` on sync.
-  explicit ProjectManager(std::shared_ptr<WorkspaceService> workspace);
+  /// @param state_store Optional persistent `IdeStateStore` for saving/restoring workspace run configurations.
+  /// @param task_scope Optional UI-thread `TaskScope` for background notifications, device refresh, and persistence.
+  explicit ProjectManager(std::shared_ptr<WorkspaceService> workspace,
+      std::shared_ptr<IdeStateStore> state_store = nullptr,
+      std::optional<TaskScope> task_scope = std::nullopt);
   ProjectManager(const ProjectManager&) = delete;
   ProjectManager& operator=(const ProjectManager&) = delete;
   ~ProjectManager();
@@ -315,14 +323,6 @@ public:
   /// @param target_id Underlying `sdk::RunTarget::id` within `project_key`.
   /// @return Stable run configuration identifier.
   static std::string MakeRunConfigId(std::string_view project_key, std::string_view target_id);
-
-  /// @brief Binds the owning application `TaskScope` so background notifications marshal onto the UI thread.
-  /// @param scope Active UI-thread `TaskScope`.
-  void BindTaskScope(TaskScope scope);
-
-  /// @brief Attaches the persistent `IdeStateStore` used to save/restore workspace run/debug configurations.
-  /// @param store Shared persistent state store.
-  void AttachStateStore(std::shared_ptr<IdeStateStore> store);
 
   /// @brief Loads persisted run/debug configurations and active selection for the current workspace.
   /// @return Lazy `Task` completing once persistence load finishes.
@@ -385,7 +385,7 @@ public:
 
   /// @brief Probes all mounted workspace folders and performs initial lightweight sync for detected systems.
   ///
-  /// Does nothing and returns an empty vector when the workspace is in `L0_SingleFile` or no
+  /// Does nothing and returns an empty vector when the workspace is in `SingleFile` or no
   /// `ProjectSystem`s are registered. Updates `WorkspaceService::SetProjects()` automatically.
   ///
   /// @return Lazy `Task` resolving to all synchronized `ProjectSnapshot`s.
@@ -471,17 +471,6 @@ public:
   /// @return Shared cancellation token for the in-flight execution, or `nullptr` when idle.
   std::shared_ptr<IdeProcessCancelToken> ActiveCancelToken() const noexcept;
 
-  /// @brief Marks matching projects stale when an external build file changes (called from `WorkspaceService` watcher).
-  ///
-  /// Evaluates each detected project independently against its `sdk::ProjectProbeResult::marker_uris`
-  /// and its registered `ProjectSystemDescriptor::manifest_patterns`.
-  ///
-  /// @param changed_uri Canonical URI of a modified/created/deleted file in the workspace.
-  void HandleWorkspaceFileChange(std::string_view changed_uri);
-
-  /// @brief Clears detected projects, devices, stale markers, and active execution state when closing a workspace.
-  void ResetForWorkspaceChange();
-
   /// @brief Returns a thread-safe copy of the latest `ProjectServiceSnapshot`.
   /// @return Immutable snapshot copy.
   ProjectServiceSnapshot Snapshot() const;
@@ -522,6 +511,7 @@ public:
   IdeSubscription RegisterLogParser(BuildLogParser parser);
 
 private:
+  friend struct detail::ProjectInternal;
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };

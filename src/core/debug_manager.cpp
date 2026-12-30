@@ -31,7 +31,7 @@ std::string WorkspacePersistenceKey(const std::shared_ptr<WorkspaceService>& wor
     return "global";
   }
   const std::string root = workspace->Snapshot().active_folder_uri;
-  return root.empty() ? std::string("global") : VfsRegistry::NormalizeUri(root);
+  return root.empty() ? std::string("global") : NormalizeUri(root);
 }
 
 std::string ShortFileName(std::string_view uri_or_path) {
@@ -70,9 +70,9 @@ std::string NormalizeSourcePathToUri(std::string_view path_str) {
     return {};
   }
   if (path_str.find("://") != std::string_view::npos) {
-    return VfsRegistry::NormalizeUri(path_str);
+    return NormalizeUri(path_str);
   }
-  return VfsRegistry::LocalPathToUri(std::string(path_str));
+  return LocalPathToUri(std::string(path_str));
 }
 
 struct RegisteredDebugProvider final {
@@ -141,8 +141,13 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
   std::map<std::uint64_t, std::function<void(const std::optional<DebugStackFrame>&)>> frame_listeners;
 
   Impl(std::shared_ptr<WorkspaceService> ws, std::shared_ptr<DocumentManager> docs,
-      std::shared_ptr<ProjectManager> projs)
-      : workspace(std::move(ws)), documents(std::move(docs)), projects(std::move(projs)) {}
+      std::shared_ptr<ProjectManager> projs, std::shared_ptr<IdeStateStore> store,
+      std::optional<TaskScope> scope)
+      : workspace(std::move(ws)),
+        documents(std::move(docs)),
+        projects(std::move(projs)),
+        state_store(std::move(store)),
+        task_scope(std::move(scope)) {}
 
   DebugServiceSnapshot BuildSnapshotLocked() const {
     DebugServiceSnapshot snap;
@@ -298,8 +303,8 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
     if (!self) {
       co_return;
     }
-    const std::string canonical = VfsRegistry::NormalizeUri(uri);
-    const auto local_opt = VfsRegistry::UriToLocalPath(canonical);
+    const std::string canonical = NormalizeUri(uri);
+    const auto local_opt = UriToLocalPath(canonical);
     if (!local_opt || local_opt->empty()) {
       co_return;
     }
@@ -948,8 +953,10 @@ struct DebugManager::Impl final : std::enable_shared_from_this<Impl> {
 };
 
 DebugManager::DebugManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
-    std::shared_ptr<ProjectManager> projects)
-    : impl_(std::make_shared<Impl>(std::move(workspace), std::move(documents), std::move(projects))) {}
+    std::shared_ptr<ProjectManager> projects, std::shared_ptr<IdeStateStore> state_store,
+    std::optional<TaskScope> task_scope)
+    : impl_(std::make_shared<Impl>(std::move(workspace), std::move(documents), std::move(projects),
+          std::move(state_store), std::move(task_scope))) {}
 
 DebugManager::~DebugManager() {
   if (impl_) {
@@ -964,25 +971,16 @@ DebugManager::~DebugManager() {
   }
 }
 
-void DebugManager::BindTaskScope(TaskScope scope) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->task_scope = scope;
+void detail::DebugInternal::SetSourceNavigator(DebugManager& manager,
+    std::function<void(std::string uri, TextPosition position)> callback) {
+  std::lock_guard lock(manager.impl_->mutex);
+  manager.impl_->source_navigator = std::move(callback);
 }
 
-void DebugManager::AttachStateStore(std::shared_ptr<IdeStateStore> store) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->state_store = std::move(store);
-}
-
-void DebugManager::SetSourceNavigator(std::function<void(std::string uri, TextPosition position)> callback) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->source_navigator = std::move(callback);
-}
-
-void DebugManager::SetDiagnosticLogger(
+void detail::DebugInternal::SetDiagnosticLogger(DebugManager& manager,
     std::function<void(std::string_view source, std::string message, bool is_error)> callback) {
-  std::lock_guard lock(impl_->mutex);
-  impl_->diagnostic_logger = std::move(callback);
+  std::lock_guard lock(manager.impl_->mutex);
+  manager.impl_->diagnostic_logger = std::move(callback);
 }
 
 void DebugManager::SetBuildBeforeLaunch(bool enabled) {
@@ -1053,7 +1051,7 @@ std::vector<DebugProviderDescriptor> DebugManager::RegisteredProviders() const {
   return out;
 }
 
-bool DebugManager::CanDebugActiveProject() const {
+bool DebugManager::CanDebugActive() const {
   if (!IsSubprocessSupported() || !impl_->projects) {
     return false;
   }
@@ -1061,7 +1059,7 @@ bool DebugManager::CanDebugActiveProject() const {
   return active.has_value() && active->supports_debug;
 }
 
-Task<IoResult<void>> DebugManager::StartActiveProjectAsync() {
+Task<IoResult<void>> DebugManager::StartActiveAsync() {
   if (!impl_->projects) {
     co_return IoResult<void>::Failure({IoErrorCode::Unsupported, "Project service unavailable"});
   }
@@ -1219,7 +1217,7 @@ Task<IoResult<void>> DebugManager::StartSessionAsync(sdk::DapLaunchSpec spec, st
   std::optional<TaskScope> scope;
   std::optional<std::string> cwd;
   if (impl_->workspace) {
-    cwd = VfsRegistry::UriToLocalPath(impl_->workspace->Snapshot().active_folder_uri);
+    cwd = UriToLocalPath(impl_->workspace->Snapshot().active_folder_uri);
   }
   {
     std::lock_guard lock(impl_->mutex);
@@ -1493,7 +1491,7 @@ Task<IoResult<void>> DebugManager::RestartAsync() {
     title = impl_->last_session_title;
   }
   if (!spec) {
-    co_return co_await StartActiveProjectAsync();
+    co_return co_await StartActiveAsync();
   }
   co_return co_await StartSessionAsync(std::move(*spec), std::move(title));
 }
@@ -1520,7 +1518,7 @@ Task<void> DebugManager::StopAsync() {
 }
 
 bool DebugManager::ToggleBreakpoint(std::string_view uri, std::uint32_t line) {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   if (canonical.empty()) {
     return false;
   }
@@ -1550,7 +1548,7 @@ bool DebugManager::ToggleBreakpoint(std::string_view uri, std::uint32_t line) {
 }
 
 DebugBreakpoint DebugManager::AddOrUpdateBreakpoint(DebugBreakpoint breakpoint) {
-  breakpoint.uri = VfsRegistry::NormalizeUri(breakpoint.uri);
+  breakpoint.uri = NormalizeUri(breakpoint.uri);
   if (breakpoint.uri.empty()) {
     return breakpoint;
   }
@@ -1699,7 +1697,7 @@ void DebugManager::ClearAllBreakpoints() {
 }
 
 std::vector<DebugBreakpoint> DebugManager::BreakpointsForUri(std::string_view uri) const {
-  const std::string canonical = VfsRegistry::NormalizeUri(uri);
+  const std::string canonical = NormalizeUri(uri);
   std::vector<DebugBreakpoint> out;
   {
     std::lock_guard lock(impl_->mutex);
@@ -1923,11 +1921,12 @@ void DebugManager::ClearConsole() {
   impl_->PublishSnapshot();
 }
 
-void DebugManager::HandleDocumentEvent(const DocumentEvent& evt) {
+void detail::DebugInternal::HandleDocumentEvent(DebugManager& manager, const DocumentEvent& evt) {
+  auto& impl_ = manager.impl_;
   if (evt.kind != DocumentEventKind::DidChange || evt.changes.empty()) {
     return;
   }
-  const std::string canonical = VfsRegistry::NormalizeUri(evt.uri);
+  const std::string canonical = NormalizeUri(evt.uri);
   bool moved = false;
   {
     std::lock_guard lock(impl_->mutex);
@@ -1989,8 +1988,9 @@ void DebugManager::HandleDocumentEvent(const DocumentEvent& evt) {
   }
 }
 
-Task<void> DebugManager::ResetAndRestoreForWorkspaceAsync() {
-  co_await StopAsync();
+Task<void> detail::DebugInternal::ResetAndRestoreForWorkspaceAsync(DebugManager& manager) {
+  auto& impl_ = manager.impl_;
+  co_await manager.StopAsync();
 
   std::shared_ptr<IdeStateStore> store;
   std::string ws_key;
@@ -2023,7 +2023,7 @@ Task<void> DebugManager::ResetAndRestoreForWorkspaceAsync() {
           }
           DebugBreakpoint bp;
           bp.id = impl_->next_bp_id++;
-          bp.uri = VfsRegistry::NormalizeUri(item["uri"].get<std::string>());
+          bp.uri = NormalizeUri(item["uri"].get<std::string>());
           bp.line = item.value("line", std::uint32_t{0});
           bp.enabled = item.value("enabled", true);
           bp.condition = item.value("condition", std::string{});

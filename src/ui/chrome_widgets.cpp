@@ -1,4 +1,5 @@
 #include "ui/internal_ui.h"
+#include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
@@ -251,7 +252,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
               Foreground(theme.colors.on_surface),
               CornerRadius(theme.shapes.extra_small)
           )
-          .OnClick([runtime] { (void)runtime->UndoActiveEditor(); })
+          .OnClick([runtime] { (void)detail::RuntimeInternal::UndoActiveEditor(*runtime); })
   );
   items.push_back(
       Button(UseIdeString(::huxerui_ide::strings::cmd_redo, "Redo"))
@@ -261,7 +262,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
               Foreground(theme.colors.on_surface),
               CornerRadius(theme.shapes.extra_small)
           )
-          .OnClick([runtime] { (void)runtime->RedoActiveEditor(); })
+          .OnClick([runtime] { (void)detail::RuntimeInternal::RedoActiveEditor(*runtime); })
   );
   for (const auto& sym : kSymbols) {
     items.push_back(
@@ -272,7 +273,7 @@ View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime) {
                 Foreground(theme.colors.on_surface),
                 CornerRadius(theme.shapes.extra_small)
             )
-            .OnClick([runtime, txt = std::string(sym.text)] { (void)runtime->InsertTextIntoActiveEditor(txt); })
+            .OnClick([runtime, txt = std::string(sym.text)] { (void)detail::RuntimeInternal::InsertTextIntoActiveEditor(*runtime, txt); })
     );
   }
 
@@ -361,7 +362,7 @@ View OutputAutoScrollObserver(ScrollController scroll_ctrl, State<bool> auto_fol
 [[huxerui::composable]]
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
-  const auto logs = static_cast<std::vector<OutputLogEntry>>(wb->ObservableOutputLogs());
+  const auto logs = static_cast<std::vector<OutputLogEntry>>(detail::WorkbenchInternal::ObservableOutputLogs(*wb));
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   auto only_errors = UseState(false);
