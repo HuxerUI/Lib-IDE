@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
@@ -40,6 +41,8 @@ struct ExplorerController final {
   std::set<std::string, std::less<>> expanded_uris;
   std::string selected_uri;
   std::string last_revealed_uri;
+  std::string clipboard_uri;
+  bool clipboard_cut = false;
   IdeSubscription watch_subscription;
   TaskHandle pending_refresh;
 };
@@ -67,6 +70,114 @@ std::string ExtractRelativePath(std::string_view root_uri, std::string_view chil
 std::string BasenameOfUri(std::string_view uri) {
   const std::size_t slash = uri.find_last_of('/');
   return slash == std::string_view::npos ? std::string(uri) : std::string(uri.substr(slash + 1));
+}
+
+bool IsPathGitIgnored(std::string_view rel_path, const std::vector<std::string>& ignored_paths) {
+  if (rel_path.empty() || ignored_paths.empty()) {
+    return false;
+  }
+  for (const auto& ig : ignored_paths) {
+    if (ig.empty()) {
+      continue;
+    }
+    if (rel_path == ig) {
+      return true;
+    }
+    if (rel_path.size() > ig.size() && rel_path.starts_with(ig) && rel_path[ig.size()] == '/') {
+      return true;
+    }
+  }
+  return false;
+}
+
+Task<std::string> ComputeUniqueCopyNameAsync(std::shared_ptr<VirtualFile> target_dir, std::string original_name,
+    bool is_directory) {
+  std::set<std::string, std::less<>> existing;
+  if (target_dir) {
+    if (auto listed = co_await target_dir->ListChildrenAsync(); listed.Succeeded()) {
+      for (const auto& child : listed.Value()) {
+        if (child) {
+          existing.insert(LowerAscii(child->Name()));
+        }
+      }
+    }
+  }
+  if (!existing.contains(LowerAscii(original_name))) {
+    co_return original_name;
+  }
+  std::string stem = original_name;
+  std::string ext;
+  if (!is_directory) {
+    const std::size_t dot = original_name.rfind('.');
+    if (dot != std::string::npos && dot > 0) {
+      stem = original_name.substr(0, dot);
+      ext = original_name.substr(dot);
+    }
+  }
+  std::string first = stem + " copy" + ext;
+  if (!existing.contains(LowerAscii(first))) {
+    co_return first;
+  }
+  for (int idx = 2; idx < 1000; ++idx) {
+    std::string candidate = stem + " copy " + std::to_string(idx) + ext;
+    if (!existing.contains(LowerAscii(candidate))) {
+      co_return candidate;
+    }
+  }
+  co_return stem + " copy" + ext;
+}
+
+Task<IoResult<std::shared_ptr<VirtualFile>>> ResolveOrCreateRelativeDirectoryAsync(
+    std::shared_ptr<VirtualFile> root_dir, std::string rel_path) {
+  if (!root_dir || root_dir->Kind() != VirtualFileKind::Directory) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::NotDirectory, "Workspace root is not a directory"});
+  }
+  std::replace(rel_path.begin(), rel_path.end(), '\\', '/');
+  std::vector<std::string> segments;
+  std::size_t pos = 0;
+  while (pos < rel_path.size()) {
+    const std::size_t slash = rel_path.find('/', pos);
+    const std::string seg =
+        (slash == std::string::npos) ? rel_path.substr(pos) : rel_path.substr(pos, slash - pos);
+    if (!seg.empty() && seg != ".") {
+      if (seg == "..") {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+            {IoErrorCode::InvalidEncoding, "Target folder cannot escape workspace root"});
+      }
+      segments.push_back(seg);
+    }
+    if (slash == std::string::npos) {
+      break;
+    }
+    pos = slash + 1;
+  }
+  std::shared_ptr<VirtualFile> current = std::move(root_dir);
+  for (const auto& seg : segments) {
+    std::shared_ptr<VirtualFile> found;
+    if (auto listed = co_await current->ListChildrenAsync(); listed.Succeeded()) {
+      for (const auto& child : listed.Value()) {
+        if (child && child->Name() == seg) {
+          found = child;
+          break;
+        }
+      }
+    }
+    if (found) {
+      if (found->Kind() != VirtualFileKind::Directory) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+            {IoErrorCode::NotDirectory, "Target path segment is a file: " + seg});
+      }
+      current = std::move(found);
+    } else {
+      auto created = co_await current->CreateChildDirectoryAsync(seg);
+      if (!created.Succeeded()) {
+        co_return created;
+      }
+      current = std::move(created).Value();
+    }
+  }
+  co_return IoResult<std::shared_ptr<VirtualFile>>::Success(std::move(current));
 }
 
 std::vector<std::shared_ptr<ExplorerNode>> BuildChildNodes(const std::vector<std::shared_ptr<VirtualFile>>& files,
@@ -262,12 +373,19 @@ std::vector<std::shared_ptr<ExplorerNode>> FilterNodes(const std::vector<std::sh
 
 [[huxerui::composable]]
 View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::optional<GitDecoration> git_deco,
-    std::function<void(Point)> on_context_menu) {
+    bool dimmed_ignored, bool cut_pending, std::function<void(Point)> on_context_menu) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
   const auto icon = ResolveFileIcon(node->name, node->is_directory, expanded, 14.0F);
-  const Color icon_tint = ResolveFileIconTint(node->name, node->is_directory, pal, theme.colors);
-  const Color name_color = git_deco ? git_deco->color : theme.colors.on_surface;
+  Color icon_tint = ResolveFileIconTint(node->name, node->is_directory, pal, theme.colors);
+  Color name_color = git_deco ? git_deco->color : theme.colors.on_surface;
+  if (cut_pending) {
+    icon_tint = WithAlpha(icon_tint, 0.42F);
+    name_color = WithAlpha(name_color, 0.45F);
+  } else if (dimmed_ignored) {
+    icon_tint = WithAlpha(icon_tint, 0.50F);
+    name_color = WithAlpha(theme.colors.on_surface_variant, 0.56F);
+  }
 
   return Row {
     icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 14.0F, .height = 14.0F})) : View{},
@@ -279,7 +397,7 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::
     git_deco
         ? View(Text(git_deco->letter)
                    .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
-                                    .foreground = git_deco->color})
+                                    .foreground = cut_pending ? WithAlpha(git_deco->color, 0.45F) : git_deco->color})
                    .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))))
         : View{},
   }.With(
@@ -300,13 +418,15 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   const auto clipboard = TryUseClipboard();
 
   auto revision = UseState<std::uint64_t>(0);
-  // Inline editor bar mode: 0 = none, 1 = new file, 2 = new folder, 3 = rename
+  // Inline editor bar mode: 0 = none, 1 = new file, 2 = new folder, 3 = rename, 4 = move to folder
   auto inline_mode = UseState(0);
   auto inline_target_uri = UseState<std::string>(std::string{});
   auto inline_input = UseState(TextEditingValue{});
   auto filter_open = UseState(false);
   auto filter_query = UseState(TextEditingValue{});
   auto inline_focus = UseViewHandle();
+  (void)static_cast<std::uint64_t>(runtime->Settings()->ObservableRevision());
+  const bool dim_ignored_enabled = runtime->Settings()->GetBool("explorer.dimIgnoredFiles", true);
 
   auto ctrl_state = UseState<std::shared_ptr<ExplorerController>>(nullptr);
   if (!ctrl_state.Get()) {
@@ -401,13 +521,151 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
     inline_focus.RequestFocus();
   };
 
+  auto begin_move = [inline_mode, inline_target_uri, inline_input, inline_focus](std::string node_uri,
+      std::string current_parent_rel) {
+    inline_target_uri = std::move(node_uri);
+    inline_input = TextEditingValue{.text = std::move(current_parent_rel)};
+    inline_mode = 4;
+    inline_focus.RequestFocus();
+  };
+
+  auto paste_into_dir = [runtime, ctrl, tasks, folder_uri, revision](std::shared_ptr<VirtualFile> target_dir) {
+    if (!target_dir || ctrl->clipboard_uri.empty()) {
+      return;
+    }
+    const std::string src_uri = ctrl->clipboard_uri;
+    const bool is_cut = ctrl->clipboard_cut;
+    tasks.Launch([runtime, ctrl, folder_uri, revision, target_dir, src_uri, is_cut]() -> Task<void> {
+      auto resolved = co_await runtime->Vfs()->ResolveAsync(src_uri);
+      if (!resolved.Succeeded() || !resolved.Value()) {
+        runtime->Workbench()->SetStatusMessage("Paste failed: source no longer exists", true);
+        ctrl->clipboard_uri.clear();
+        ctrl->clipboard_cut = false;
+        revision = static_cast<std::uint64_t>(revision) + 1;
+        co_return;
+      }
+      auto src_file = resolved.Value();
+      const bool is_dir = (src_file->Kind() == VirtualFileKind::Directory);
+      std::string dest_name = std::string(src_file->Name());
+      if (!is_cut) {
+        dest_name = co_await ComputeUniqueCopyNameAsync(target_dir, dest_name, is_dir);
+      }
+      auto res = is_cut ? co_await src_file->MoveToAsync(target_dir, dest_name)
+                        : co_await src_file->CopyToAsync(target_dir, dest_name);
+      if (!res.Succeeded()) {
+        runtime->Workbench()->SetStatusMessage(
+            (is_cut ? "Move failed: " : "Paste failed: ") + res.Error().message, true);
+        co_return;
+      }
+      const std::string new_uri = NormalizeUri(res.Value()->Uri());
+      if (is_cut) {
+        (void)runtime->Documents()->NotifyFileRenamed(src_uri, res.Value());
+        runtime->Paths()->RemoveByUri(src_uri);
+        ctrl->clipboard_uri.clear();
+        ctrl->clipboard_cut = false;
+      }
+      const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+      if (!is_dir && !rel.empty()) {
+        runtime->Paths()->Upsert(IndexedFileEntry{
+            .uri = new_uri,
+            .relative_path = rel,
+            .file_name = std::string(res.Value()->Name()),
+        });
+      }
+      ctrl->expanded_uris.insert(NormalizeUri(target_dir->Uri()));
+      ctrl->selected_uri = new_uri;
+      co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+      if (IdeGitService::IsSupported()) {
+        (void)co_await runtime->Git()->RefreshStatusAsync();
+      }
+      runtime->Workbench()->SetStatusMessage(
+          (is_cut ? "Moved " : "Copied ") + std::string(res.Value()->Name()), false);
+    });
+  };
+
+  auto duplicate_node = [runtime, ctrl, tasks, folder_uri, revision](std::shared_ptr<ExplorerNode> node) {
+    if (!node || !node->file) {
+      return;
+    }
+    tasks.Launch([runtime, ctrl, folder_uri, revision, node]() -> Task<void> {
+      auto parent_res = co_await node->file->ParentAsync();
+      std::shared_ptr<VirtualFile> target_dir =
+          (parent_res.Succeeded() && parent_res.Value().has_value()) ? *parent_res.Value() : ctrl->root_file;
+      if (!target_dir) {
+        co_return;
+      }
+      const std::string copy_name = co_await ComputeUniqueCopyNameAsync(target_dir, node->name, node->is_directory);
+      auto copied = co_await node->file->CopyToAsync(target_dir, copy_name);
+      if (!copied.Succeeded()) {
+        runtime->Workbench()->SetStatusMessage("Duplicate failed: " + copied.Error().message, true);
+        co_return;
+      }
+      const std::string new_uri = NormalizeUri(copied.Value()->Uri());
+      const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+      if (!node->is_directory && !rel.empty()) {
+        runtime->Paths()->Upsert(IndexedFileEntry{
+            .uri = new_uri,
+            .relative_path = rel,
+            .file_name = std::string(copied.Value()->Name()),
+        });
+      }
+      ctrl->selected_uri = new_uri;
+      co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+      if (IdeGitService::IsSupported()) {
+        (void)co_await runtime->Git()->RefreshStatusAsync();
+      }
+      runtime->Workbench()->SetStatusMessage("Duplicated as " + copy_name, false);
+    });
+  };
+
   auto commit_inline = [runtime, ctrl, tasks, folder_uri, revision, inline_mode, inline_target_uri, inline_input] {
     const int mode = inline_mode;
     const std::string target_uri = inline_target_uri;
     const std::string name = inline_input->text;
     inline_mode = 0;
     inline_input = TextEditingValue{};
-    if (name.empty() || mode == 0) {
+    if (mode == 0 || (name.empty() && mode != 4)) {
+      return;
+    }
+    if (mode == 4) {
+      std::shared_ptr<ExplorerNode> target_node;
+      if (const auto it = ctrl->nodes_by_uri.find(target_uri); it != ctrl->nodes_by_uri.end()) {
+        target_node = it->second;
+      }
+      if (!target_node || !target_node->file || !ctrl->root_file) {
+        return;
+      }
+      tasks.Launch([runtime, ctrl, folder_uri, revision, target_node, rel_dest = name]() -> Task<void> {
+        auto dest_dir_res = co_await ResolveOrCreateRelativeDirectoryAsync(ctrl->root_file, rel_dest);
+        if (!dest_dir_res.Succeeded()) {
+          runtime->Workbench()->SetStatusMessage("Move failed: " + dest_dir_res.Error().message, true);
+          co_return;
+        }
+        const std::string old_uri = target_node->uri;
+        auto moved = co_await target_node->file->MoveToAsync(dest_dir_res.Value(), target_node->name);
+        if (!moved.Succeeded()) {
+          runtime->Workbench()->SetStatusMessage("Move failed: " + moved.Error().message, true);
+          co_return;
+        }
+        (void)runtime->Documents()->NotifyFileRenamed(old_uri, moved.Value());
+        runtime->Paths()->RemoveByUri(old_uri);
+        const std::string new_uri = NormalizeUri(moved.Value()->Uri());
+        const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+        if (!target_node->is_directory && !rel.empty()) {
+          runtime->Paths()->Upsert(IndexedFileEntry{
+              .uri = new_uri,
+              .relative_path = rel,
+              .file_name = std::string(moved.Value()->Name()),
+          });
+        }
+        ctrl->expanded_uris.insert(NormalizeUri(dest_dir_res.Value()->Uri()));
+        ctrl->selected_uri = new_uri;
+        co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+        if (IdeGitService::IsSupported()) {
+          (void)co_await runtime->Git()->RefreshStatusAsync();
+        }
+        runtime->Workbench()->SetStatusMessage("Moved to " + (rel.empty() ? target_node->name : rel), false);
+      });
       return;
     }
     if (mode == 3) {
@@ -518,8 +776,8 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   };
 
   auto open_node_context_menu = [runtime, ctrl, tasks, menu, clipboard, folder_uri, revision, git_summary,
-                                 begin_create, begin_rename, confirm_delete](const std::shared_ptr<ExplorerNode>& node,
-                                     Point pt) {
+                                 begin_create, begin_rename, begin_move, paste_into_dir, duplicate_node,
+                                 confirm_delete](const std::shared_ptr<ExplorerNode>& node, Point pt) {
     if (!node || !node->file) {
       return;
     }
@@ -559,12 +817,70 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       entries.push_back(MenuSection{});
     }
 
-    if (caps.can_mutate_tree) {
-      entries.push_back(MakeIdeMenuItem("rename", GetIdeString(runtime.get(), s::explorer_ctx_rename, "Rename..."),
-                                        [begin_rename, u = node->uri, n = node->name] { begin_rename(u, n); }));
-      entries.push_back(MakeIdeMenuItem("delete", GetIdeString(runtime.get(), s::explorer_ctx_delete, "Delete..."), [confirm_delete, node] { confirm_delete(node); }));
+    // Clipboard & file tree operations (Cut / Copy / Paste / Duplicate / Move To / Rename / Delete).
+    if (caps.can_mutate_tree || caps.can_read) {
+      if (caps.can_mutate_tree) {
+        entries.push_back(MakeIdeMenuItem("cut", GetIdeString(runtime.get(), s::explorer_ctx_cut, "Cut"),
+                                          [ctrl, revision, u = node->uri] {
+                                            ctrl->clipboard_uri = u;
+                                            ctrl->clipboard_cut = true;
+                                            revision = static_cast<std::uint64_t>(revision) + 1;
+                                          }));
+      }
+      entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_copy, "Copy"),
+                                        [ctrl, revision, u = node->uri] {
+                                          ctrl->clipboard_uri = u;
+                                          ctrl->clipboard_cut = false;
+                                          revision = static_cast<std::uint64_t>(revision) + 1;
+                                        }));
+      if (!ctrl->clipboard_uri.empty()) {
+        entries.push_back(MakeIdeMenuItem("paste", GetIdeString(runtime.get(), s::explorer_ctx_paste, "Paste"),
+                                          [tasks, node, ctrl, paste_into_dir] {
+                                            if (node->is_directory) {
+                                              paste_into_dir(node->file);
+                                            } else {
+                                              tasks.Launch([node, ctrl, paste_into_dir]() -> Task<void> {
+                                                auto parent = co_await node->file->ParentAsync();
+                                                auto dest = (parent.Succeeded() && parent.Value().has_value())
+                                                                ? *parent.Value()
+                                                                : ctrl->root_file;
+                                                if (dest) {
+                                                  paste_into_dir(std::move(dest));
+                                                }
+                                              });
+                                            }
+                                          }));
+      }
+      if (caps.can_mutate_tree) {
+        entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_duplicate, "Duplicate"),
+                                          [duplicate_node, node] { duplicate_node(node); }));
+        std::string cur_parent_rel;
+        if (const std::size_t slash = node->rel_path.rfind('/'); slash != std::string::npos) {
+          cur_parent_rel = node->rel_path.substr(0, slash);
+        }
+        entries.push_back(MakeIdeMenuItem("folder_open", GetIdeString(runtime.get(), s::explorer_ctx_move_to, "Move To..."),
+                                          [begin_move, u = node->uri, cur_parent_rel] { begin_move(u, cur_parent_rel); }));
+        entries.push_back(MakeIdeMenuItem("rename", GetIdeString(runtime.get(), s::explorer_ctx_rename, "Rename..."),
+                                          [begin_rename, u = node->uri, n = node->name] { begin_rename(u, n); }));
+        entries.push_back(MakeIdeMenuItem("delete", GetIdeString(runtime.get(), s::explorer_ctx_delete, "Delete..."),
+                                          [confirm_delete, node] { confirm_delete(node); }));
+      }
       entries.push_back(MenuSection{});
     }
+
+#if defined(HUXERUI_IDE_HAS_TERMINAL)
+    if (const auto local_f = node->file->TryLocalFile()) {
+      const std::filesystem::path p(local_f->Path());
+      const std::string term_dir = node->is_directory ? p.string() : p.parent_path().string();
+      entries.push_back(MakeIdeMenuItem("terminal",
+                                        GetIdeString(runtime.get(), s::explorer_ctx_open_terminal,
+                                                     "Open in Integrated Terminal"),
+                                        [runtime, term_dir] {
+                                          detail::RuntimeInternal::RequestOpenTerminalInDirectory(*runtime, term_dir);
+                                        }));
+      entries.push_back(MenuSection{});
+    }
+#endif
 
     entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_copy_path, "Copy Path"), [runtime, clipboard, u = node->uri] {
       CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(u), "path");
@@ -605,9 +921,10 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   if (static_cast<int>(inline_mode) != 0) {
     const int mode = inline_mode;
     const std::string placeholder =
-        mode == 3 ? UseIdeString(s::explorer_rename_placeholder, "New name...")
-                  : (mode == 2 ? UseIdeString(s::explorer_new_folder_placeholder, "Folder name...")
-                               : UseIdeString(s::explorer_new_file_placeholder, "File name..."));
+        mode == 4 ? UseIdeString(s::explorer_move_placeholder, "Target folder (relative path, empty for root)...")
+                  : (mode == 3 ? UseIdeString(s::explorer_rename_placeholder, "New name...")
+                               : (mode == 2 ? UseIdeString(s::explorer_new_folder_placeholder, "Folder name...")
+                                            : UseIdeString(s::explorer_new_file_placeholder, "File name...")));
     inline_bar = Row {
       TextField(inline_input)
           .Placeholder(placeholder)
@@ -722,8 +1039,11 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
     std::move(inline_bar),
     TreeView<std::shared_ptr<ExplorerNode>>(
         visible_roots,
-        [ctrl, git_decos, open_node_context_menu](const std::shared_ptr<ExplorerNode>& node) {
+        [ctrl, git_decos, ignored_paths = git_summary.ignored_paths, dim_ignored_enabled,
+         open_node_context_menu](const std::shared_ptr<ExplorerNode>& node) {
           const bool exp = ctrl->expanded_uris.count(node->uri) > 0;
+          const bool is_ignored = dim_ignored_enabled && IsPathGitIgnored(node->rel_path, ignored_paths);
+          const bool is_cut = ctrl->clipboard_cut && !ctrl->clipboard_uri.empty() && ctrl->clipboard_uri == node->uri;
           std::optional<GitDecoration> deco;
           if (!node->rel_path.empty()) {
             if (!node->is_directory) {
@@ -741,7 +1061,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
               }
             }
           }
-          return ExplorerRow(node, exp, std::move(deco), [open_node_context_menu, node](Point pt) {
+          return ExplorerRow(node, exp, std::move(deco), is_ignored, is_cut, [open_node_context_menu, node](Point pt) {
                    open_node_context_menu(node, pt);
                  }).Key("exp-node-" + node->uri);
         },

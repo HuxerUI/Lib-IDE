@@ -103,6 +103,8 @@ struct ActiveEditorHooks final {
   std::function<bool(TextPosition)> goto_position;
   /// Optional fallback text reader for non-CodeEditor surfaces.
   std::function<std::optional<std::string>()> read_text;
+  /// Returns the currently selected text (or active line when selection is collapsed).
+  std::function<std::string()> selected_text;
   /// Triggers interactive completion popup at the active caret.
   std::function<void()> trigger_completion;
   /// Displays hover documentation and diagnostics at the active caret.
@@ -520,6 +522,37 @@ struct CallHierarchySessionState final {
   bool operator==(const CallHierarchySessionState&) const = default;
 };
 
+/// Cross-module imperative terminal action delivered to the lazy-mounted `TerminalPanelView`.
+enum class TerminalActionKind : std::uint8_t {
+  None = 0,
+  NewInDirectory,
+  SendText,
+};
+
+struct TerminalActionRequest final {
+  std::uint64_t revision = 0;
+  TerminalActionKind kind = TerminalActionKind::None;
+  std::string directory_path;
+  std::string text;
+  bool execute = true;
+
+  bool operator==(const TerminalActionRequest&) const = default;
+};
+
+struct DetectedTerminalFileLink final {
+  std::size_t start = 0;
+  std::size_t length = 0;
+  std::string uri;
+  std::uint32_t line0 = 0;
+  std::uint32_t col0 = 0;
+
+  bool operator==(const DetectedTerminalFileLink&) const = default;
+};
+
+/// Resolves clickable `file:line:col`, `file(line,col)`, or existing workspace file paths in a terminal line.
+std::optional<DetectedTerminalFileLink> DetectTerminalFileLinkInLine(std::string_view line, std::size_t byte_offset,
+    std::string_view tab_cwd, std::string_view workspace_dir);
+
 /// Active remote Git transfer category reported to the UI chrome.
 enum class GitTransferKind : std::uint8_t {
   None = 0,
@@ -651,6 +684,10 @@ struct RuntimeInternal final {
   static void SetCallHierarchyDirection(IdeRuntime& runtime, CallHierarchyDirection direction);
   static void ClearCallHierarchy(IdeRuntime& runtime);
   static State<CallHierarchySessionState> ObservableCallHierarchy(const IdeRuntime& runtime);
+
+  static void RequestOpenTerminalInDirectory(IdeRuntime& runtime, std::string directory_path = {});
+  static void RequestSendTextToTerminal(IdeRuntime& runtime, std::string text, bool execute = true);
+  static State<TerminalActionRequest> ObservableTerminalActionRequest(const IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,

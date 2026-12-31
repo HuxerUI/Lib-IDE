@@ -118,6 +118,8 @@ struct GitRepositorySummary {
   std::size_t conflict_count = 0;
   /// Ordered list of staged, unstaged, untracked, and conflicted repository paths.
   std::vector<GitFileChange> changes;
+  /// Repository-relative POSIX paths ignored by `.gitignore` / global ignore rules (directories without trailing slash).
+  std::vector<std::string> ignored_paths;
 
   bool operator==(const GitRepositorySummary&) const = default;
 };

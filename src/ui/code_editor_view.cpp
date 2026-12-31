@@ -3727,6 +3727,19 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                   }
                   return std::nullopt;
                 },
+            .selected_text =
+                [controller]() -> std::string {
+                  std::string sel = controller.GetSelectedText();
+                  if (!sel.empty()) {
+                    return sel;
+                  }
+                  if (const auto active_doc = controller.GetDocument()) {
+                    if (const auto pos = controller.GetCursorPosition()) {
+                      return active_doc->GetLineText(pos->line);
+                    }
+                  }
+                  return {};
+                },
             .trigger_completion = [controller]() { (void)controller.TriggerCompletion(); },
             .show_hover = invoke_show_hover,
             .goto_definition = invoke_goto_def,
@@ -4058,6 +4071,11 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                               if (req.has_selection) {
                                 dbg_items.push_back({.id = "ide.debug.add_watch",
                                                      .label = GetIdeString(runtime.get(), s::debug_add_watch, "Add to Watch")});
+#if defined(HUXERUI_IDE_HAS_TERMINAL)
+                                dbg_items.push_back({.id = "ide.terminal.send_selection",
+                                                     .label = GetIdeString(runtime.get(), s::cmd_terminal_send_selection,
+                                                                           "Send Selection to Terminal")});
+#endif
                               }
                               sections.push_back(ce::ContextMenuSection{.items = std::move(dbg_items)});
                             }
@@ -4149,6 +4167,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                               runtime->Workbench()->ShowPanel("ide.debug", false);
                               runtime->Workbench()->SetStatusMessage("Added to Watch", false);
                             }
+                          } else if (id == "ide.terminal.send_selection") {
+                            (void)runtime->Commands()->Execute("ide.terminal.sendSelection");
                           } else if (id == "ide.git.next_change") {
                             (void)runtime->Commands()->Execute("ide.git.nextChange");
                           } else if (id == "ide.git.revert_hunk") {

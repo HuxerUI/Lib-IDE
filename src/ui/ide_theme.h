@@ -549,15 +549,18 @@ inline codeeditor::EditorTheme BuildIdeEditorTheme(const ThemeSpec& theme, const
 
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
 /// Builds a harmonized `TerminalStyle` with a curated 16-color ANSI palette aligned with the ambient theme.
-inline terminal::TerminalStyle BuildIdeTerminalStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal) {
+inline terminal::TerminalStyle BuildIdeTerminalStyle(const ThemeSpec& theme, const IdeWorkbenchPalette& pal,
+    float font_size_px = 12.5F) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   terminal::TerminalStyle style;
-  style.font = Font::Monospace(12.5F);
+  style.font = Font::Monospace(std::clamp(font_size_px, 9.0F, 24.0F));
   style.line_height_scale = 1.28F;
   style.background = pal.editor_bg;
   style.foreground = theme.colors.on_surface;
   style.cursor = theme.colors.primary;
   style.selection = WithAlpha(theme.colors.primary, 0.28F);
+  style.search_match = dark ? Color::Rgb(234, 179, 8, 0.30F) : Color::Rgb(234, 179, 8, 0.34F);
+  style.active_search_match = dark ? Color::Rgb(249, 115, 22, 0.62F) : Color::Rgb(234, 88, 12, 0.45F);
   if (dark) {
     style.ansi = std::array<Color, 16>{
         Color::Rgb(39, 39, 46),    // Black

@@ -188,6 +188,20 @@ public:
   /// @return Lazy `Task` resolving to the renamed `VirtualFile` handle, or `IoErrorCode::Unsupported`.
   virtual Task<IoResult<std::shared_ptr<VirtualFile>>> RenameAsync(std::string new_name) const;
 
+  /// @brief Copies this file or directory recursively into `target_directory` asynchronously.
+  /// @param target_directory Destination directory handle.
+  /// @param new_name Optional destination basename inside `target_directory` (defaults to `Name()` when empty).
+  /// @return Lazy `Task` resolving to the created destination handle, or an `IoError`.
+  virtual Task<IoResult<std::shared_ptr<VirtualFile>>> CopyToAsync(
+      std::shared_ptr<VirtualFile> target_directory, std::string new_name = {}) const;
+
+  /// @brief Moves this file or directory into `target_directory` asynchronously.
+  /// @param target_directory Destination directory handle.
+  /// @param new_name Optional destination basename inside `target_directory` (defaults to `Name()` when empty).
+  /// @return Lazy `Task` resolving to the moved destination handle, or an `IoError`.
+  virtual Task<IoResult<std::shared_ptr<VirtualFile>>> MoveToAsync(
+      std::shared_ptr<VirtualFile> target_directory, std::string new_name = {}) const;
+
   /// @brief Resolves the parent directory handle asynchronously without retaining strong upward pointers.
   /// @return Lazy `Task` resolving to the parent handle, `std::nullopt` at a filesystem root, or an `IoError`.
   virtual Task<IoResult<std::optional<std::shared_ptr<VirtualFile>>>> ParentAsync() const;

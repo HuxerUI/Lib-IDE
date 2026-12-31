@@ -829,7 +829,7 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::RefreshStatusAsync() {
   if (!info.Succeeded()) {
     co_return IoResult<GitRepositorySummary>::Failure(ToIoError(info.Error()));
   }
-  auto status = co_await repo->StatusAsync(git::StatusQuery{.include_untracked = true, .include_ignored = false});
+  auto status = co_await repo->StatusAsync(git::StatusQuery{.include_untracked = true, .include_ignored = true});
   if (!status.Succeeded()) {
     co_return IoResult<GitRepositorySummary>::Failure(ToIoError(status.Error()));
   }
@@ -858,6 +858,16 @@ Task<IoResult<GitRepositorySummary>> IdeGitService::RefreshStatusAsync() {
 
   summary.changes.reserve(status->files.size());
   for (const git::FileStatus& entry : status->files) {
+    if (entry.ignored && !entry.staged && !entry.unstaged && !entry.conflicted && !entry.deleted) {
+      std::string ignored = entry.path;
+      while (!ignored.empty() && ignored.back() == '/') {
+        ignored.pop_back();
+      }
+      if (!ignored.empty()) {
+        summary.ignored_paths.push_back(std::move(ignored));
+      }
+      continue;
+    }
     if (entry.conflicted) {
       ++summary.conflict_count;
     }

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -83,6 +84,27 @@ std::string NormalizeRelativeMemoryPath(std::string_view input) {
 std::string MemoryUriFromRelative(std::string_view rel) {
   const std::string norm = NormalizeRelativeMemoryPath(rel);
   return norm.empty() ? "memory:///" : "memory:///" + norm;
+}
+
+bool IsValidSingleSegmentName(std::string_view name) {
+  return !name.empty() && name != "." && name != ".." &&
+         name.find('/') == std::string_view::npos &&
+         name.find('\\') == std::string_view::npos;
+}
+
+bool IsSameOrDescendantUri(std::string_view ancestor_uri, std::string_view candidate_uri) {
+  const std::string anc = NormalizeUri(ancestor_uri);
+  const std::string cand = NormalizeUri(candidate_uri);
+  if (anc.empty() || cand.empty()) {
+    return false;
+  }
+  if (cand == anc) {
+    return true;
+  }
+  if (!cand.starts_with(anc)) {
+    return false;
+  }
+  return anc.back() == '/' || cand[anc.size()] == '/';
 }
 
 class LocalVirtualFile final : public VirtualFile {
@@ -193,6 +215,10 @@ public:
   }
 
   Task<IoResult<std::shared_ptr<VirtualFile>>> RenameAsync(std::string new_name) const override {
+    if (!IsValidSingleSegmentName(new_name)) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::InvalidEncoding, "Invalid replacement file name"});
+    }
     const auto parent = file_.Parent();
     if (!parent) {
       co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
@@ -204,6 +230,93 @@ public:
     }
     co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
         std::make_shared<LocalVirtualFile>(std::move(dest), kind_, retained_ref_));
+  }
+
+  Task<IoResult<std::shared_ptr<VirtualFile>>> CopyToAsync(std::shared_ptr<VirtualFile> target_directory,
+      std::string new_name) const override {
+    if (!target_directory || target_directory->Kind() != VirtualFileKind::Directory) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::NotDirectory, "Destination is not a directory"});
+    }
+    const std::string effective_name = new_name.empty() ? name_ : std::move(new_name);
+    if (!IsValidSingleSegmentName(effective_name)) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::InvalidEncoding, "Invalid destination file name"});
+    }
+    if (kind_ == VirtualFileKind::Directory && IsSameOrDescendantUri(uri_, target_directory->Uri())) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::Io, "Cannot copy a directory into itself"});
+    }
+    if (const auto dest_dir_local = target_directory->TryLocalFile()) {
+      const File dest = dest_dir_local->Child(effective_name);
+      const std::filesystem::path src_path(file_.Path());
+      const std::filesystem::path dst_path(dest.Path());
+      auto copy_err = co_await RunWorker([src_path, dst_path]() -> std::optional<IoError> {
+        std::error_code ec;
+        if (std::filesystem::exists(dst_path, ec)) {
+          return IoError{IoErrorCode::AlreadyExists, "Destination entry already exists"};
+        }
+        std::filesystem::copy(src_path, dst_path, std::filesystem::copy_options::recursive, ec);
+        if (ec) {
+          return IoError{IoErrorCode::Io, "Failed to copy entry: " + ec.message()};
+        }
+        return std::nullopt;
+      });
+      if (copy_err) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(std::move(*copy_err));
+      }
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
+          std::make_shared<LocalVirtualFile>(dest, kind_, target_directory->TryFileReference()));
+    }
+    co_return co_await VirtualFile::CopyToAsync(std::move(target_directory), effective_name);
+  }
+
+  Task<IoResult<std::shared_ptr<VirtualFile>>> MoveToAsync(std::shared_ptr<VirtualFile> target_directory,
+      std::string new_name) const override {
+    if (!target_directory || target_directory->Kind() != VirtualFileKind::Directory) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::NotDirectory, "Destination is not a directory"});
+    }
+    const std::string effective_name = new_name.empty() ? name_ : std::move(new_name);
+    if (!IsValidSingleSegmentName(effective_name)) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::InvalidEncoding, "Invalid destination file name"});
+    }
+    if (kind_ == VirtualFileKind::Directory && IsSameOrDescendantUri(uri_, target_directory->Uri())) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+          {IoErrorCode::Io, "Cannot move a directory into itself"});
+    }
+    if (const auto dest_dir_local = target_directory->TryLocalFile()) {
+      const File dest = dest_dir_local->Child(effective_name);
+      if (NormalizeUri(LocalPathToUri(dest.Path())) == uri_) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
+            std::make_shared<LocalVirtualFile>(dest, kind_, retained_ref_));
+      }
+      const std::filesystem::path dst_path(dest.Path());
+      const bool exists = co_await RunWorker([dst_path]() -> bool {
+        std::error_code ec;
+        return std::filesystem::exists(dst_path, ec);
+      });
+      if (exists) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+            {IoErrorCode::AlreadyExists, "Destination entry already exists"});
+      }
+      if (co_await file_.MoveToAsync(dest, false)) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Success(
+            std::make_shared<LocalVirtualFile>(dest, kind_, target_directory->TryFileReference()));
+      }
+      // Cross-device fallback: copy recursively then remove original.
+      auto copied = co_await CopyToAsync(target_directory, effective_name);
+      if (!copied.Succeeded()) {
+        co_return copied;
+      }
+      auto removed = co_await DeleteAsync();
+      if (!removed.Succeeded()) {
+        co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(removed.Error());
+      }
+      co_return copied;
+    }
+    co_return co_await VirtualFile::MoveToAsync(std::move(target_directory), effective_name);
   }
 
   Task<IoResult<std::optional<std::shared_ptr<VirtualFile>>>> ParentAsync() const override {
@@ -487,6 +600,92 @@ Task<IoResult<void>> VirtualFile::DeleteAsync() const {
 Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::RenameAsync(std::string) const {
   co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
       {IoErrorCode::Unsupported, "Renaming entries is unsupported for this VirtualFile"});
+}
+
+Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::CopyToAsync(std::shared_ptr<VirtualFile> target_directory,
+    std::string new_name) const {
+  if (!target_directory || target_directory->Kind() != VirtualFileKind::Directory) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::NotDirectory, "Destination is not a directory"});
+  }
+  const std::string effective_name = new_name.empty() ? std::string(Name()) : std::move(new_name);
+  if (!IsValidSingleSegmentName(effective_name)) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::InvalidEncoding, "Invalid destination file name"});
+  }
+  if (Kind() == VirtualFileKind::Directory && IsSameOrDescendantUri(Uri(), target_directory->Uri())) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::Io, "Cannot copy a directory into itself"});
+  }
+  if (Kind() == VirtualFileKind::File) {
+    auto bytes = co_await ReadAllBytesAsync();
+    if (!bytes.Succeeded()) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(bytes.Error());
+    }
+    auto created = co_await target_directory->CreateChildFileAsync(effective_name);
+    if (!created.Succeeded()) {
+      co_return created;
+    }
+    auto written = co_await created.Value()->WriteBytesAsync(std::move(bytes).Value());
+    if (!written.Succeeded()) {
+      (void)co_await created.Value()->DeleteAsync();
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(written.Error());
+    }
+    co_return created;
+  }
+  if (Kind() == VirtualFileKind::Directory) {
+    auto created_dir = co_await target_directory->CreateChildDirectoryAsync(effective_name);
+    if (!created_dir.Succeeded()) {
+      co_return created_dir;
+    }
+    auto children = co_await ListChildrenAsync();
+    if (!children.Succeeded()) {
+      co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(children.Error());
+    }
+    for (const auto& child : children.Value()) {
+      if (!child) {
+        continue;
+      }
+      auto copied_child = co_await child->CopyToAsync(created_dir.Value(), std::string(child->Name()));
+      if (!copied_child.Succeeded()) {
+        co_return copied_child;
+      }
+    }
+    co_return created_dir;
+  }
+  co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+      {IoErrorCode::Unsupported, "Copying this VirtualFile kind is unsupported"});
+}
+
+Task<IoResult<std::shared_ptr<VirtualFile>>> VirtualFile::MoveToAsync(std::shared_ptr<VirtualFile> target_directory,
+    std::string new_name) const {
+  if (!Capabilities().can_mutate_tree) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::Unsupported, "Moving entries is unsupported for this VirtualFile"});
+  }
+  if (!target_directory || target_directory->Kind() != VirtualFileKind::Directory) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::NotDirectory, "Destination is not a directory"});
+  }
+  const std::string effective_name = new_name.empty() ? std::string(Name()) : std::move(new_name);
+  std::string dest_uri = target_directory->Uri();
+  while (!dest_uri.empty() && dest_uri.back() == '/') {
+    dest_uri.pop_back();
+  }
+  dest_uri += "/" + effective_name;
+  if (NormalizeUri(dest_uri) == NormalizeUri(Uri())) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(
+        {IoErrorCode::AlreadyExists, "Source and destination paths are identical"});
+  }
+  auto copied = co_await CopyToAsync(std::move(target_directory), effective_name);
+  if (!copied.Succeeded()) {
+    co_return copied;
+  }
+  auto removed = co_await DeleteAsync();
+  if (!removed.Succeeded()) {
+    co_return IoResult<std::shared_ptr<VirtualFile>>::Failure(removed.Error());
+  }
+  co_return copied;
 }
 
 Task<IoResult<std::optional<std::shared_ptr<VirtualFile>>>> VirtualFile::ParentAsync() const {

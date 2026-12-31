@@ -65,7 +65,7 @@ function(huxerui_ide_register_ecosystem_libraries target_name)
         _huxerui_ide_use_ecosystem_library(${target_name}
                 TARGET HuxerUI::Terminal
                 URL "https://github.com/HuxerUI/Lib-Terminal.git"
-                COMMIT "62d7b944f7f912f775e0737e901b65f50a33131a"
+                COMMIT "7d07471ff7025d2469dc90ac2cba137fa57ebb19"
         )
     endif ()
 

@@ -673,6 +673,36 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
           }
         }
     );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.terminal.new",
+            .title = s::cmd_terminal_new,
+            .category = s::cat_terminal,
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            detail::RuntimeInternal::RequestOpenTerminalInDirectory(*rt, {});
+          }
+        }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.terminal.sendSelection",
+            .title = s::cmd_terminal_send_selection,
+            .category = s::cat_terminal,
+            .when = "hasActiveDocument",
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*rt); hooks && hooks->selected_text) {
+              const std::string text = hooks->selected_text();
+              if (!text.empty()) {
+                detail::RuntimeInternal::RequestSendTextToTerminal(*rt, text, true);
+              }
+            }
+          }
+        }
+    );
     runtime.Menus()->RegisterItem("view", {.label = s::panel_terminal, .command_id = "ide.terminal.toggle", .group = "2_panels", .order = 50});
   }
 #endif

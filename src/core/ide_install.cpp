@@ -203,6 +203,7 @@ struct IdeRuntime::Impl final {
   detail::ReactiveCell<detail::SettingsCategoryRequest> settings_category_request{};
   detail::ReactiveCell<std::uint64_t> editorconfig_revision{1};
   detail::ReactiveCell<detail::CallHierarchySessionState> call_hierarchy_session{};
+  detail::ReactiveCell<detail::TerminalActionRequest> terminal_action_request{};
   std::map<std::string, IdeIconFactory, std::less<>> custom_icons;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
@@ -970,6 +971,39 @@ State<CallHierarchySessionState> RuntimeInternal::ObservableCallHierarchy(const 
   return runtime.impl_->call_hierarchy_session.Observable();
 }
 
+void RuntimeInternal::RequestOpenTerminalInDirectory(IdeRuntime& runtime, std::string directory_path) {
+  auto req = runtime.impl_->terminal_action_request.Get();
+  req.revision += 1U;
+  req.kind = TerminalActionKind::NewInDirectory;
+  req.directory_path = std::move(directory_path);
+  req.text.clear();
+  req.execute = false;
+  runtime.impl_->terminal_action_request.Set(std::move(req));
+  if (runtime.impl_->workbench) {
+    runtime.impl_->workbench->ShowPanel("ide.terminal", false);
+  }
+}
+
+void RuntimeInternal::RequestSendTextToTerminal(IdeRuntime& runtime, std::string text, bool execute) {
+  if (text.empty()) {
+    return;
+  }
+  auto req = runtime.impl_->terminal_action_request.Get();
+  req.revision += 1U;
+  req.kind = TerminalActionKind::SendText;
+  req.directory_path.clear();
+  req.text = std::move(text);
+  req.execute = execute;
+  runtime.impl_->terminal_action_request.Set(std::move(req));
+  if (runtime.impl_->workbench) {
+    runtime.impl_->workbench->ShowPanel("ide.terminal", false);
+  }
+}
+
+State<TerminalActionRequest> RuntimeInternal::ObservableTerminalActionRequest(const IdeRuntime& runtime) {
+  return runtime.impl_->terminal_action_request.Observable();
+}
+
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(IdeRuntime& runtime,
     const std::shared_ptr<DocumentModel>& doc) {
@@ -1668,6 +1702,58 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
         .kind = SettingKind::Bool,
         .default_value = true,
         .order = 10,
+    });
+    s.Register(SettingDescriptor{
+        .id = "explorer.dimIgnoredFiles",
+        .category = "Workbench",
+        .subcategory = sr::panel_explorer,
+        .title = sr::setting_explorer_dim_ignored_title,
+        .description = sr::setting_explorer_dim_ignored_desc,
+        .keywords = {"explorer", "git", "gitignore", "ignored", "dim", "fade", "忽略"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .order = 15,
+    });
+    s.Register(SettingDescriptor{
+        .id = "terminal.fontSize",
+        .category = "Terminal",
+        .subcategory = sr::setting_sub_typography,
+        .title = sr::setting_terminal_font_size_title,
+        .description = sr::setting_terminal_font_size_desc,
+        .keywords = {"terminal", "font", "size", "monospace", "终端", "字体"},
+        .kind = SettingKind::Float,
+        .default_value = 12.5,
+        .min_value = 9.0,
+        .max_value = 24.0,
+        .step = 0.5,
+        .unit = "px",
+        .order = 10,
+    });
+    s.Register(SettingDescriptor{
+        .id = "terminal.defaultShell",
+        .category = "Terminal",
+        .subcategory = sr::setting_sub_general,
+        .title = sr::setting_terminal_default_shell_title,
+        .description = sr::setting_terminal_default_shell_desc,
+        .keywords = {"terminal", "shell", "zsh", "bash", "fish", "pwsh", "cmd", "终端"},
+        .kind = SettingKind::String,
+        .default_value = std::string{},
+        .scope = SettingScope::Application,
+        .order = 20,
+    });
+    s.Register(SettingDescriptor{
+        .id = "terminal.scrollbackLines",
+        .category = "Terminal",
+        .subcategory = sr::setting_sub_general,
+        .title = sr::setting_terminal_scrollback_title,
+        .description = sr::setting_terminal_scrollback_desc,
+        .keywords = {"terminal", "scrollback", "history", "buffer", "lines", "终端", "历史"},
+        .kind = SettingKind::Int,
+        .default_value = std::int64_t{10000},
+        .min_value = 500.0,
+        .max_value = 100000.0,
+        .step = 1000.0,
+        .order = 30,
     });
     s.Register(SettingDescriptor{
         .id = "workbench.autoRestoreSession",
