@@ -1,5 +1,6 @@
 #include <huxerui/ide/app.h>
 
+#include "core/editorconfig.h"
 #include "core/runtime_internal.h"
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
@@ -200,6 +201,7 @@ struct IdeRuntime::Impl final {
 
   mutable std::mutex runtime_mutex;
   detail::ReactiveCell<detail::SettingsCategoryRequest> settings_category_request{};
+  detail::ReactiveCell<std::uint64_t> editorconfig_revision{1};
   std::map<std::string, IdeIconFactory, std::less<>> custom_icons;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
@@ -373,8 +375,8 @@ std::vector<sdk::TextEdit> RuntimeInternal::ComputeSaveCleanupEdits(std::string_
     return units;
   };
 
-  const std::string eol_str = (eol == LineEnding::Crlf) ? "\r\n" : "\n";
-  const bool needs_final_nl = insert_final_newline && text.back() != '\n';
+  const std::string eol_str = (eol == LineEnding::Crlf) ? "\r\n" : ((eol == LineEnding::Cr) ? "\r" : "\n");
+  const bool needs_final_nl = insert_final_newline && text.back() != '\n' && text.back() != '\r';
 
   std::size_t pos = 0;
   std::uint32_t line_idx = 0;
@@ -858,6 +860,63 @@ Task<void> RuntimeInternal::ReloadCleanOpenDocumentsAsync(IdeRuntime& runtime) {
   }
 }
 
+EffectiveEditorFormatPolicy RuntimeInternal::EffectiveFormatPolicyForUri(const IdeRuntime& runtime,
+    std::string_view uri) {
+  EffectiveEditorFormatPolicy policy;
+  const auto& reg = runtime.impl_->settings;
+  if (reg) {
+    policy.tab_size = std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16);
+    policy.insert_spaces = reg->GetBool("editor.insertSpaces", true);
+    policy.trim_trailing_whitespace = reg->GetBool("files.trimTrailingWhitespace", false);
+    policy.insert_final_newline = reg->GetBool("files.insertFinalNewline", false);
+  }
+  if (!reg || !reg->GetBool("editor.useEditorConfig", true) || uri.empty()) {
+    return policy;
+  }
+  const auto local_path = UriToLocalPath(NormalizeUri(uri));
+  if (!local_path || local_path->empty()) {
+    return policy;
+  }
+  std::string stop_dir;
+  if (runtime.impl_->workspace) {
+    const std::string ws_uri = runtime.impl_->workspace->Snapshot().active_folder_uri;
+    if (!ws_uri.empty()) {
+      if (auto ws_local = UriToLocalPath(ws_uri)) {
+        stop_dir = std::move(*ws_local);
+      }
+    }
+  }
+  const EditorConfigProperties ec = ResolveEditorConfigForLocalPath(*local_path, stop_dir);
+  if (ec.Empty()) {
+    return policy;
+  }
+  policy.from_editorconfig = true;
+  if (ec.insert_spaces) {
+    policy.insert_spaces = *ec.insert_spaces;
+  }
+  if (ec.tab_size) {
+    policy.tab_size = std::clamp<std::int64_t>(*ec.tab_size, 1, 16);
+  }
+  if (ec.trim_trailing_whitespace) {
+    policy.trim_trailing_whitespace = *ec.trim_trailing_whitespace;
+  }
+  if (ec.insert_final_newline) {
+    policy.insert_final_newline = *ec.insert_final_newline;
+  }
+  if (ec.line_ending) {
+    policy.line_ending = *ec.line_ending;
+  }
+  return policy;
+}
+
+State<std::uint64_t> RuntimeInternal::ObservableEditorConfigRevision(const IdeRuntime& runtime) {
+  return runtime.impl_->editorconfig_revision.Observable();
+}
+
+void RuntimeInternal::BumpEditorConfigRevision(IdeRuntime& runtime) {
+  runtime.impl_->editorconfig_revision.Set(runtime.impl_->editorconfig_revision.Get() + 1U);
+}
+
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(IdeRuntime& runtime,
     const std::shared_ptr<DocumentModel>& doc) {
@@ -1188,6 +1247,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
             {.value = "en", .label = sr::setting_appearance_language_en},
             {.value = "zh-Hans", .label = sr::setting_appearance_language_zh},
         },
+        .scope = SettingScope::Application,
         .order = 5,
     });
     {
@@ -1208,6 +1268,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
           .kind = SettingKind::Enum,
           .default_value = std::string("jetbrains"),
           .enum_options = std::move(km_opts),
+          .scope = SettingScope::Application,
           .order = 1,
       });
     }
@@ -1283,6 +1344,18 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
         .kind = SettingKind::Bool,
         .default_value = true,
         .order = 20,
+    });
+    s.Register(SettingDescriptor{
+        .id = "editor.useEditorConfig",
+        .category = "Editor",
+        .subcategory = sr::setting_sub_indentation,
+        .title = sr::setting_editor_use_editorconfig_title,
+        .description = sr::setting_editor_use_editorconfig_desc,
+        .keywords = {"editorconfig", "indent", "tab", "spaces", "newline", "whitespace", "缩进"},
+        .kind = SettingKind::Bool,
+        .default_value = true,
+        .scope = SettingScope::Resource,
+        .order = 30,
     });
     s.Register(SettingDescriptor{
         .id = "editor.wordWrap",
@@ -1667,6 +1740,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
           .kind = SettingKind::Enum,
           .default_value = default_id,
           .enum_options = std::move(opts),
+          .scope = SettingScope::Application,
           .order = 10,
       });
 
@@ -2162,27 +2236,47 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
   };
   impl_->project_snapshot_subscription = impl_->projects->SubscribeSnapshotChanged(sync_project_tasks);
 
-  // Watch workspace files so external edits flag projects as needing Sync and auto-reload clean open editors.
+  // Watch workspace files so external edits flag projects as needing Sync, reload workspace settings
+  // and .editorconfig, auto-reload clean open editors, and detect external conflicts on dirty/deleted tabs.
   impl_->project_watch_subscription = impl_->workspace->SubscribeFileChanges(
-      [weak_impl](const std::vector<WorkspaceFileChange>& changes) {
+      [weak_impl, weak_rt_for_projects](const std::vector<WorkspaceFileChange>& changes) {
         auto impl = weak_impl.lock();
         if (!impl) {
           return;
         }
+        const std::string ws_settings_uri =
+            impl->settings ? detail::SettingsInternal::WorkspaceSettingsUri(*impl->settings) : std::string{};
+        bool reload_ws_settings = false;
+        bool bump_editorconfig = false;
         std::vector<std::string> reload_uris;
-        std::vector<std::string> dirty_names;
-        auto consider_open_doc = [&](const std::shared_ptr<DocumentModel>& doc) {
+        std::vector<std::string> check_ext_uris;
+
+        auto push_unique = [](std::vector<std::string>& list, const std::string& uri) {
+          if (std::find(list.begin(), list.end(), uri) == list.end()) {
+            list.push_back(uri);
+          }
+        };
+        auto is_in_flight_save = [&](const std::string& uri) {
+          std::lock_guard lock(impl->runtime_mutex);
+          return impl->in_flight_saves.contains(uri);
+        };
+        auto is_editorconfig_uri = [](std::string_view norm_uri) {
+          const std::size_t slash = norm_uri.rfind('/');
+          const std::string_view base =
+              slash == std::string_view::npos ? norm_uri : norm_uri.substr(slash + 1U);
+          return base == ".editorconfig";
+        };
+        auto consider_open_doc = [&](const std::shared_ptr<DocumentModel>& doc, bool deleted_hint) {
           if (!doc || !doc->file || doc->is_synthetic || doc->is_untitled || doc->is_large_file) {
             return;
           }
-          if (doc->IsDirty()) {
-            if (std::find(dirty_names.begin(), dirty_names.end(), doc->display_name) == dirty_names.end()) {
-              dirty_names.push_back(doc->display_name);
-            }
+          if (is_in_flight_save(doc->uri)) {
             return;
           }
-          if (std::find(reload_uris.begin(), reload_uris.end(), doc->uri) == reload_uris.end()) {
-            reload_uris.push_back(doc->uri);
+          if (deleted_hint || doc->IsDirty()) {
+            push_unique(check_ext_uris, doc->uri);
+          } else {
+            push_unique(reload_uris, doc->uri);
           }
         };
 
@@ -2190,28 +2284,114 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
           if (impl->projects) {
             detail::ProjectInternal::HandleWorkspaceFileChange(*impl->projects, ch.uri);
           }
+          const std::string norm_ch = NormalizeUri(ch.uri);
+          if (!ws_settings_uri.empty() && (ch.kind == "rescan" || norm_ch == ws_settings_uri)) {
+            reload_ws_settings = true;
+          }
+          if (ch.kind == "rescan" || is_editorconfig_uri(norm_ch)) {
+            bump_editorconfig = true;
+          }
           if (!impl->documents) {
             continue;
           }
           if (ch.kind == "rescan") {
             for (const auto& doc : impl->documents->OpenDocuments()) {
-              consider_open_doc(doc);
+              consider_open_doc(doc, false);
             }
+          } else if (ch.kind == "removed" || ch.kind == "deleted") {
+            consider_open_doc(impl->documents->Find(norm_ch), true);
           } else if (ch.kind == "modified" || ch.kind == "created" || ch.kind == "renamed") {
-            consider_open_doc(impl->documents->Find(ch.uri));
+            consider_open_doc(impl->documents->Find(norm_ch), false);
           }
         }
 
+        if (bump_editorconfig) {
+          impl->editorconfig_revision.Set(impl->editorconfig_revision.Get() + 1U);
+        }
+        if (reload_ws_settings && impl->app_task_scope && impl->settings) {
+          auto settings = impl->settings;
+          impl->app_task_scope->Launch([settings]() -> Task<void> {
+            co_await detail::SettingsInternal::ReloadWorkspaceSettingsAsync(*settings);
+          });
+        }
         if (!reload_uris.empty() && impl->app_task_scope && impl->documents) {
           auto docs = impl->documents;
           impl->app_task_scope->Launch([docs, uris = std::move(reload_uris)]() -> Task<void> {
             for (const auto& uri : uris) {
-              (void)co_await docs->ReloadFromDiskAsync(uri, false);
+              auto res = co_await docs->ReloadFromDiskAsync(uri, false);
+              if (!res.Succeeded() && res.Error().code == IoErrorCode::NotFound) {
+                detail::DocumentInternal::SetExternalChangeState(*docs, uri, true, true);
+              } else if (res.Succeeded()) {
+                detail::DocumentInternal::SetExternalChangeState(*docs, uri, false, false);
+              }
             }
           });
         }
-        if (!dirty_names.empty() && impl->workbench) {
-          impl->workbench->SetStatusMessage(dirty_names.front() + " changed on disk (unsaved edits preserved)", false);
+        if (!check_ext_uris.empty() && impl->app_task_scope) {
+          impl->app_task_scope->Launch(
+              [weak_rt = weak_rt_for_projects, uris = std::move(check_ext_uris)]() -> Task<void> {
+                auto rt = weak_rt.lock();
+                if (!rt || !rt->Documents()) {
+                  co_return;
+                }
+                for (const auto& uri : uris) {
+                  auto doc = rt->Documents()->Find(uri);
+                  if (!doc || !doc->file || doc->is_synthetic || doc->is_untitled || doc->is_large_file) {
+                    continue;
+                  }
+                  {
+                    std::lock_guard lock(rt->impl_->runtime_mutex);
+                    if (rt->impl_->in_flight_saves.contains(uri)) {
+                      continue;
+                    }
+                  }
+                  auto stat = co_await doc->file->StatAsync();
+                  if (!stat.Succeeded()) {
+                    if (stat.Error().code == IoErrorCode::NotFound) {
+                      detail::DocumentInternal::SetExternalChangeState(*rt->Documents(), uri, true, true);
+                    }
+                    continue;
+                  }
+                  doc = rt->Documents()->Find(uri);
+                  if (!doc || !doc->file) {
+                    continue;
+                  }
+                  if (!doc->IsDirty()) {
+                    if (doc->external_deleted || doc->has_external_change) {
+                      detail::DocumentInternal::SetExternalChangeState(*rt->Documents(), uri, false, false);
+                    }
+                    continue;
+                  }
+                  auto read = co_await doc->file->ReadTextAsync();
+                  if (!read.Succeeded()) {
+                    if (read.Error().code == IoErrorCode::NotFound) {
+                      detail::DocumentInternal::SetExternalChangeState(*rt->Documents(), uri, true, true);
+                    }
+                    continue;
+                  }
+                  doc = rt->Documents()->Find(uri);
+                  if (!doc || !doc->IsDirty()) {
+                    continue;
+                  }
+                  {
+                    std::lock_guard lock(rt->impl_->runtime_mutex);
+                    if (rt->impl_->in_flight_saves.contains(uri)) {
+                      continue;
+                    }
+                  }
+                  if (detail::DocumentInternal::MatchesLastKnownDiskText(*rt->Documents(), uri, read.Value())) {
+                    continue;
+                  }
+                  const auto live = detail::RuntimeInternal::ReadLiveEditorText(*rt, uri);
+                  const std::string& current_text = live ? *live : doc->text;
+                  if (read.Value() != current_text) {
+                    detail::DocumentInternal::SetExternalChangeState(*rt->Documents(), uri, true, false);
+                  } else {
+                    detail::DocumentInternal::SetExternalChangeState(*rt->Documents(), uri, false, false);
+                  }
+                }
+              }
+          );
         }
       }
   );
@@ -3941,6 +4121,9 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   }
 
   impl_->commands->SetContext("hasWorkspace", true);
+  co_await detail::SettingsInternal::BindWorkspaceFolderAsync(
+      *impl_->settings, impl_->vfs, folder, impl_->options.workspace_config_dir);
+  detail::RuntimeInternal::BumpEditorConfigRevision(*this);
   // Reveal the docked Explorer automatically on desktop/web when a folder or project opens,
   // while leaving single-file L0 sessions and mobile narrow viewports unobstructed.
   if (!impl_->capabilities.is_mobile) {
@@ -4154,16 +4337,17 @@ Task<IoResult<void>> IdeRuntime::SaveDocumentAsync(std::string uri, SaveDocument
   } save_guard{impl_, canonical};
 
   const bool run_actions = !options.is_auto_save && options.run_save_actions && !doc->is_large_file;
+  const detail::EffectiveEditorFormatPolicy fmt_policy =
+      detail::RuntimeInternal::EffectiveFormatPolicyForUri(*this, canonical);
 
   if (run_actions && impl_->settings->GetBool("editor.formatOnSave", false) && impl_->languages &&
       detail::LanguageInternal::HasActivePrimaryForUri(*impl_->languages, canonical)) {
     const std::uint64_t version_before = doc->version;
     const sdk::FormattingOptions fmt_opts{
-        .tab_size = static_cast<std::uint32_t>(
-            std::clamp<std::int64_t>(impl_->settings->GetInt("editor.tabSize", 2), 1, 16)),
-        .insert_spaces = impl_->settings->GetBool("editor.insertSpaces", true),
-        .trim_trailing_whitespace = impl_->settings->GetBool("files.trimTrailingWhitespace", false),
-        .insert_final_newline = impl_->settings->GetBool("files.insertFinalNewline", false),
+        .tab_size = static_cast<std::uint32_t>(std::clamp<std::int64_t>(fmt_policy.tab_size, 1, 16)),
+        .insert_spaces = fmt_policy.insert_spaces,
+        .trim_trailing_whitespace = fmt_policy.trim_trailing_whitespace,
+        .insert_final_newline = fmt_policy.insert_final_newline,
     };
     auto fmt_edits = co_await detail::LanguageInternal::FormatDocumentWithTimeoutAsync(
         *impl_->languages, canonical, std::nullopt, fmt_opts, 2000);
@@ -4193,13 +4377,14 @@ Task<IoResult<void>> IdeRuntime::SaveDocumentAsync(std::string uri, SaveDocument
   }
 
   if (run_actions) {
-    const bool trim_ws = impl_->settings->GetBool("files.trimTrailingWhitespace", false);
-    const bool final_nl = impl_->settings->GetBool("files.insertFinalNewline", false);
+    const bool trim_ws = fmt_policy.trim_trailing_whitespace;
+    const bool final_nl = fmt_policy.insert_final_newline;
+    const LineEnding effective_eol = fmt_policy.line_ending.value_or(doc->line_ending);
     if (trim_ws || final_nl) {
       const auto live = detail::RuntimeInternal::ReadLiveEditorText(*this, canonical);
       const std::string cur_text = live ? *live : doc->text;
       auto cleanup_edits =
-          detail::RuntimeInternal::ComputeSaveCleanupEdits(cur_text, doc->line_ending, trim_ws, final_nl);
+          detail::RuntimeInternal::ComputeSaveCleanupEdits(cur_text, effective_eol, trim_ws, final_nl);
       if (!cleanup_edits.empty()) {
         std::string cleaned = detail::RuntimeInternal::ApplyTextEditsToUtf8(cur_text, cleanup_edits);
         if (cleaned != cur_text) {

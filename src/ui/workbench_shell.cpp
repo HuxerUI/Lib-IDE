@@ -245,6 +245,13 @@ View StatusWorkspaceBadge(std::shared_ptr<IdeRuntime> runtime, State<WorkspaceSn
               runtime->Paths()->Clear();
               runtime->Commands()->SetContext("hasWorkspace", false);
               runtime->Git()->CloseRepository();
+              detail::RuntimeInternal::BumpEditorConfigRevision(*runtime);
+              if (auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+                scope->Launch([runtime]() -> Task<void> {
+                  co_await detail::SettingsInternal::BindWorkspaceFolderAsync(
+                      *runtime->Settings(), runtime->Vfs(), nullptr, {});
+                });
+              }
             });
           }));
         }
@@ -511,11 +518,15 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
   const auto tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
   const auto reg = runtime->Settings();
   const std::uint64_t settings_rev = reg->ObservableRevision();
+  const std::uint64_t ec_rev = detail::RuntimeInternal::ObservableEditorConfigRevision(*runtime);
   (void)settings_rev;
+  (void)ec_rev;
   const bool word_wrap = reg->GetBool("editor.wordWrap", false);
+  const detail::EffectiveEditorFormatPolicy fmt_policy =
+      detail::RuntimeInternal::EffectiveFormatPolicyForUri(*runtime, active_uri);
   const std::uint32_t tab_size =
-      static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
-  const bool insert_spaces = reg->GetBool("editor.insertSpaces", true);
+      static_cast<std::uint32_t>(std::clamp<std::int64_t>(fmt_policy.tab_size, 1, 16));
+  const bool insert_spaces = fmt_policy.insert_spaces;
 
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::UseIdePalette(theme);
@@ -529,6 +540,11 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
                                        "Spaces: " + std::to_string(tab_size))
                     : ui::UseIdeFormat(StringVariant::Format(s::status_tabs_fmt, tab_size),
                                        "Tabs: " + std::to_string(tab_size));
+  const std::string indent_tooltip =
+      fmt_policy.from_editorconfig
+          ? ui::UseIdeFormat(StringVariant::Format(s::status_indent_editorconfig_fmt, indent_label),
+                             "Indentation (" + indent_label + ", from .editorconfig)")
+          : ui::UseIdeString(s::status_select_indentation, "Select Indentation");
   const std::string sp2 = ui::UseIdeFormat(StringVariant::Format(s::status_spaces_fmt, 2), "Spaces: 2");
   const std::string sp4 = ui::UseIdeFormat(StringVariant::Format(s::status_spaces_fmt, 4), "Spaces: 4");
   const std::string tb2 = ui::UseIdeFormat(StringVariant::Format(s::status_tab_size_fmt, 2), "Tab Size: 2");
@@ -555,7 +571,7 @@ View StatusDocumentMeta(std::shared_ptr<IdeRuntime> runtime) {
             indent_label,
             std::nullopt,
             theme.colors.on_surface_variant,
-            ui::UseIdeString(s::status_select_indentation, "Select Indentation"),
+            indent_tooltip,
             [reg, menu, indent_anchor, tab_size, insert_spaces, sp2, sp4, tb2, tb4] {
               std::vector<MenuEntry> entries;
               entries.push_back(MenuItem(sp2, [reg] {

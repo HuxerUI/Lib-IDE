@@ -371,12 +371,16 @@ struct SettingsCategoryRequest final {
   bool operator==(const SettingsCategoryRequest&) const = default;
 };
 
-/// Friend bridge exposing internal pin-state and URI-change notifications on DocumentManager.
+/// Friend bridge exposing internal pin-state, URI-change, and external-modification state on DocumentManager.
 struct DocumentInternal final {
   static void SetPinnedObserver(DocumentManager& documents,
       std::function<void(std::string_view uri, bool pinned)> observer);
   static void SetUriChangedObserver(DocumentManager& documents,
       std::function<void(std::string_view old_uri, std::string_view new_uri)> observer);
+  static void SetExternalChangeState(DocumentManager& documents, std::string_view uri,
+      bool has_external_change, bool external_deleted);
+  static bool MatchesLastKnownDiskText(const DocumentManager& documents, std::string_view uri,
+      std::string_view disk_text);
 };
 
 /// Internal relative cycling direction for editor groups and tabs.
@@ -474,9 +478,25 @@ struct CommandInternal final {
   static std::vector<KeyChord> CollectMenuBarBoundChords(const CommandRegistry& commands, const MenuRegistry& menus);
 };
 
-/// Friend bridge exposing internal resource attachment on SettingsRegistry for bilingual headless search.
+/// Friend bridge exposing internal resource attachment and workspace-scope persistence on SettingsRegistry.
 struct SettingsInternal final {
   static void AttachResources(SettingsRegistry& registry, std::shared_ptr<Resources> resources);
+  static Task<void> BindWorkspaceFolderAsync(SettingsRegistry& registry, std::shared_ptr<VfsRegistry> vfs,
+      std::shared_ptr<VirtualFile> workspace_root, std::string config_dir_name);
+  static Task<void> ReloadWorkspaceSettingsAsync(SettingsRegistry& registry);
+  static std::string WorkspaceSettingsUri(const SettingsRegistry& registry);
+};
+
+/// Effective per-file editor formatting settings merging SettingsRegistry (User/Workspace) with `.editorconfig`.
+struct EffectiveEditorFormatPolicy final {
+  std::int64_t tab_size = 2;
+  bool insert_spaces = true;
+  bool trim_trailing_whitespace = false;
+  bool insert_final_newline = false;
+  std::optional<LineEnding> line_ending;
+  bool from_editorconfig = false;
+
+  bool operator==(const EffectiveEditorFormatPolicy&) const = default;
 };
 
 /// Active remote Git transfer category reported to the UI chrome.
@@ -601,6 +621,9 @@ struct RuntimeInternal final {
   static void RequestUndoWorkspaceEditInteractive(IdeRuntime& runtime);
   static void HandleWindowLifecycleInactive(IdeRuntime& runtime);
   static Task<void> ReloadCleanOpenDocumentsAsync(IdeRuntime& runtime);
+  static EffectiveEditorFormatPolicy EffectiveFormatPolicyForUri(const IdeRuntime& runtime, std::string_view uri);
+  static State<std::uint64_t> ObservableEditorConfigRevision(const IdeRuntime& runtime);
+  static void BumpEditorConfigRevision(IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,

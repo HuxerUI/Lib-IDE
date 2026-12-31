@@ -2576,6 +2576,74 @@ View EditorMergeConflictBar(std::vector<detail::GitConflictBlock> blocks,
   }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-conflict-bar");
 }
 
+/// Inline banner shown above a dirty or deleted document when the backing file changed externally on disk.
+[[huxerui::composable]]
+View EditorExternalChangeBar(bool external_deleted, std::function<void()> on_reload,
+    std::function<void()> on_compare, std::function<void()> on_keep, std::function<void()> on_save_again,
+    std::function<void()> on_close_tab) {
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  namespace s = ::huxerui_ide::strings;
+
+  const auto warn_icon = ResolveIdeIcon("warning", 13.5F);
+  const Color accent = external_deleted ? theme.colors.error : pal.git_warning;
+  const std::string msg = external_deleted
+                              ? UseIdeString(s::editor_ext_deleted, "File was deleted from disk")
+                              : UseIdeString(s::editor_ext_changed,
+                                             "File changed on disk while you have unsaved edits");
+
+  auto make_btn = [&](std::string text, Color tint, std::string key, std::function<void()> on_click) -> View {
+    return Button(std::move(text))
+        .With(
+            Frame{.height = 22.0F},
+            Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+            Background{WithAlpha(tint, dark ? 0.22F : 0.14F)},
+            Foreground(tint),
+            Border(WithAlpha(tint, dark ? 0.42F : 0.30F), 1.0F),
+            CornerRadius(4.0F)
+        )
+        .OnClick(std::move(on_click))
+        .Key(std::move(key));
+  };
+
+  std::vector<View> actions;
+  if (external_deleted) {
+    actions.push_back(make_btn(UseIdeString(s::editor_ext_save_again, "Save Again"), theme.colors.primary,
+                               "editor-ext-save-again", std::move(on_save_again)));
+    actions.push_back(make_btn(UseIdeString(s::editor_ext_close_tab, "Close Tab"), theme.colors.error,
+                               "editor-ext-close-tab", std::move(on_close_tab)));
+  } else {
+    actions.push_back(make_btn(UseIdeString(s::editor_ext_reload, "Reload"), pal.git_warning, "editor-ext-reload",
+                               std::move(on_reload)));
+    actions.push_back(make_btn(UseIdeString(s::editor_ext_compare, "Compare Diff"), theme.colors.primary,
+                               "editor-ext-compare", std::move(on_compare)));
+    actions.push_back(make_btn(UseIdeString(s::editor_ext_keep, "Keep Mine"), theme.colors.on_surface_variant,
+                               "editor-ext-keep", std::move(on_keep)));
+  }
+
+  return Column {
+    Row {
+      warn_icon ? View(Image(*warn_icon).Tint(accent).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+      Text(msg)
+          .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1)
+          .Overflow(TextOverflow::Ellipsis)
+          .With(Grow()),
+      Row(std::move(actions)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    }.With(
+        Frame{.height = 32.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(8.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{WithAlpha(accent, dark ? 0.15F : 0.10F)}
+    ),
+    Divider(),
+  }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-external-change-bar");
+}
+
 std::optional<ce::TextEdit> BuildRevertHunkEdit(const ce::DiffHunk& hunk, const std::vector<std::string>& head_lines,
     const ce::Document& doc) {
   const std::size_t total_lines = doc.GetLineCount();
@@ -2959,14 +3027,29 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto wb_style = UseIdeWorkbenchStyle();
   const auto pal = ResolveIdePalette(wb_style, theme);
   const std::uint64_t settings_rev = reg->ObservableRevision();
+  const std::uint64_t ec_rev = detail::RuntimeInternal::ObservableEditorConfigRevision(*runtime);
   const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  const auto open_tabs = static_cast<std::vector<DocumentTabSummary>>(runtime->Documents()->ObservableTabs());
   (void)settings_rev;
+  (void)ec_rev;
   (void)cmd_rev;
+  const std::string norm_uri_early = NormalizeUri(uri);
+  const detail::EffectiveEditorFormatPolicy fmt_policy =
+      detail::RuntimeInternal::EffectiveFormatPolicyForUri(*runtime, norm_uri_early);
+  bool has_external_change = doc->has_external_change;
+  bool external_deleted = doc->external_deleted;
+  for (const auto& t : open_tabs) {
+    if (t.uri == norm_uri_early) {
+      has_external_change = t.has_external_change;
+      external_deleted = t.external_deleted;
+      break;
+    }
+  }
   const EditorKeymapStyle active_editor_keymap = runtime->Commands()->ActiveEditorKeymapStyle();
   const bool word_wrap = reg->GetBool("editor.wordWrap", false);
   const std::uint32_t tab_size =
-      static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg->GetInt("editor.tabSize", 2), 1, 16));
-  const bool insert_spaces = reg->GetBool("editor.insertSpaces", true);
+      static_cast<std::uint32_t>(std::clamp<std::int64_t>(fmt_policy.tab_size, 1, 16));
+  const bool insert_spaces = fmt_policy.insert_spaces;
   const float font_size = static_cast<float>(std::clamp(reg->GetFloat("editor.fontSize", 13.5), 9.0, 28.0));
   const bool show_whitespace = reg->GetBool("editor.renderWhitespace", false);
   const bool show_line_numbers = reg->GetBool("editor.lineNumbers", true);
@@ -3364,12 +3447,12 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
           TextPosition{static_cast<std::uint32_t>(norm.end.line), static_cast<std::uint32_t>(norm.end.column)},
       };
     }
-    const auto reg_now = runtime->Settings();
+    const auto fmt_policy = ide::detail::RuntimeInternal::EffectiveFormatPolicyForUri(*runtime, uri);
     const sdk::FormattingOptions fmt_opts{
-        .tab_size = static_cast<std::uint32_t>(std::clamp<std::int64_t>(reg_now->GetInt("editor.tabSize", 2), 1, 16)),
-        .insert_spaces = reg_now->GetBool("editor.insertSpaces", true),
-        .trim_trailing_whitespace = true,
-        .insert_final_newline = false,
+        .tab_size = static_cast<std::uint32_t>(std::clamp<std::int64_t>(fmt_policy.tab_size, 1, 16)),
+        .insert_spaces = fmt_policy.insert_spaces,
+        .trim_trailing_whitespace = fmt_policy.trim_trailing_whitespace,
+        .insert_final_newline = fmt_policy.insert_final_newline,
     };
     tasks.Launch([runtime, uri, controller, state, range, fmt_opts]() -> Task<void> {
       auto edits = co_await runtime->Languages()->FormatDocumentAsync(uri, range, fmt_opts);
@@ -4368,10 +4451,53 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     );
   }
 
-  // Keep stable keyed child slots regardless of whether the merge conflict bar is visible so
-  // toggling conflict state never shifts child indices or re-attaches CodeEditor's controller.
+  View external_change_bar;
+  if (!doc->is_synthetic && !doc->is_untitled && (has_external_change || external_deleted)) {
+    external_change_bar = EditorExternalChangeBar(
+        external_deleted,
+        [runtime, uri, tasks] {
+          tasks.Launch([runtime, uri]() -> Task<void> {
+            (void)co_await runtime->Documents()->ReloadFromDiskAsync(uri, true);
+          });
+        },
+        [runtime, uri, doc, tasks] {
+          if (!doc || !doc->file) {
+            return;
+          }
+          tasks.Launch([runtime, uri, doc]() -> Task<void> {
+            auto read = co_await doc->file->ReadTextAsync();
+            if (!read.Succeeded()) {
+              runtime->Workbench()->SetStatusMessage(read.Error().message, true);
+              co_return;
+            }
+            const auto live = detail::RuntimeInternal::ReadLiveEditorText(*runtime, uri);
+            const std::string modified_text = live ? *live : doc->text;
+            (void)runtime->OpenDiffView(DiffSessionRequest{
+                .uri = "diff://external/" + doc->display_name,
+                .title = doc->display_name + " (Disk ↔ Unsaved)",
+                .language_id = doc->language_id,
+                .original_text = std::move(read).Value(),
+                .modified_text = modified_text,
+                .modified_target_uri = uri,
+            });
+          });
+        },
+        [runtime, uri] {
+          detail::DocumentInternal::SetExternalChangeState(*runtime->Documents(), uri, false, false);
+        },
+        [runtime, uri] {
+          detail::RuntimeInternal::RequestSaveDocumentInteractive(*runtime, uri);
+        },
+        [runtime, uri] {
+          (void)runtime->Documents()->Close(uri);
+        }
+    );
+  }
+
+  // Keep stable keyed child slots regardless of whether external-change or merge-conflict bars are
+  // visible so toggling banners never shifts child indices or re-attaches CodeEditor's controller.
   return Column {
-    Column {std::move(conflict_bar)}
+    Column {std::move(external_change_bar), std::move(conflict_bar)}
         .With(CrossAlign(CrossAxisAlignment::Stretch))
         .Key("editor-conflict-bar-slot"),
     std::move(editor_with_find).Key("editor-surface-host"),

@@ -167,6 +167,9 @@ struct IdeOptions {
   IdeBuiltinFeatures builtin_features = IdeBuiltinFeatures::All();
   /// Optional custom ignored directory patterns overriding `WorkspaceService::DefaultIgnoredDirectories()`.
   std::optional<std::vector<std::string>> ignored_directories;
+  /// Directory name under a workspace root used to store workspace-scoped settings (`<root>/<dir>/settings.json`).
+  /// Defaults to `".nib"`; empty disables workspace-level settings persistence.
+  std::string workspace_config_dir = ".nib";
   /// Optional fallback Git commit author name used when local/global Git config has no `user.name`.
   std::string fallback_git_author_name;
   /// Optional fallback Git commit author email used when local/global Git config has no `user.email`.

@@ -175,7 +175,8 @@ View SettingsNavRow(const std::shared_ptr<SettingsNavNode>& node, bool selected)
 }
 
 [[huxerui::composable]]
-View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc, bool show_plugin_badge) {
+View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc, bool show_plugin_badge,
+    SettingTarget target) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -186,9 +187,14 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
   const auto menu = UseMenu();
   const auto enum_anchor = UseViewHandle();
 
-  const std::optional<SettingValue> current_opt = registry->Get(desc.id);
+  const std::optional<SettingValue> current_opt = registry->Get(desc.id, target);
   const SettingValue current = current_opt.value_or(desc.default_value);
-  const bool modified = registry->IsModified(desc.id);
+  const bool modified = registry->IsModified(desc.id, target);
+  const bool also_in_workspace =
+      target == SettingTarget::User && registry->HasWorkspaceScope() &&
+      registry->HasOverride(desc.id, SettingTarget::Workspace);
+  const bool inherited_from_user =
+      target == SettingTarget::Workspace && !modified && registry->HasOverride(desc.id, SettingTarget::User);
   const std::string id = desc.id;
 
   // Build type-appropriate native control.
@@ -196,7 +202,9 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
   switch (desc.kind) {
     case SettingKind::Bool: {
       const bool checked = std::holds_alternative<bool>(current) ? std::get<bool>(current) : false;
-      control = Switch(checked).OnChanged([registry, id](bool next) { (void)registry->Set(id, SettingValue{next}); });
+      control = Switch(checked).OnChanged([registry, id, target](bool next) {
+        (void)registry->Set(id, SettingValue{next}, target);
+      });
       break;
     }
     case SettingKind::Int:
@@ -205,15 +213,15 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
       const auto plus_icon = ResolveIdeIcon("plus", 12.5F);
       const double step = desc.step > 0.0 ? desc.step : 1.0;
       const bool is_int = (desc.kind == SettingKind::Int);
-      auto bump = [registry, id, current, step, is_int](double dir) {
+      auto bump = [registry, id, target, current, step, is_int](double dir) {
         if (is_int) {
           const std::int64_t cur = std::holds_alternative<std::int64_t>(current) ? std::get<std::int64_t>(current) : 0;
           const std::int64_t delta = static_cast<std::int64_t>(std::llround(step * dir));
-          (void)registry->Set(id, SettingValue{cur + delta});
+          (void)registry->Set(id, SettingValue{cur + delta}, target);
         } else {
           const double cur = std::holds_alternative<double>(current) ? std::get<double>(current) : 0.0;
           const double next = std::round((cur + step * dir) * 100.0) / 100.0;
-          (void)registry->Set(id, SettingValue{next});
+          (void)registry->Set(id, SettingValue{next}, target);
         }
       };
       control = Row {
@@ -257,7 +265,7 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
           const std::string v = opt.value;
           opts.push_back(
               Chip(opt.label, active)
-                  .OnChanged([registry, id, v](bool) { (void)registry->Set(id, SettingValue{v}); })
+                  .OnChanged([registry, id, target, v](bool) { (void)registry->Set(id, SettingValue{v}, target); })
                   .Key("enum-" + id + "-" + opt.value)
           );
         }
@@ -287,12 +295,13 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
             Border(pal.strong_border, 1.0F),
             CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 5.0F)),
             PointerCursor(PointerCursorKind::Hand)
-        ).OnClick([registry, id, options = std::move(localized_opts), cur_val, menu, enum_anchor] {
+        ).OnClick([registry, id, target, options = std::move(localized_opts), cur_val, menu, enum_anchor] {
           std::vector<MenuEntry> entries;
           for (const auto& opt : options) {
             const std::string v = opt.value;
-            entries.push_back(MenuItem(opt.label, [registry, id, v] { (void)registry->Set(id, SettingValue{v}); })
-                                  .Checked(opt.value == cur_val));
+            entries.push_back(
+                MenuItem(opt.label, [registry, id, target, v] { (void)registry->Set(id, SettingValue{v}, target); })
+                    .Checked(opt.value == cur_val));
           }
           menu.Show(enum_anchor, std::move(entries),
                     MenuOptions{.placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::End}});
@@ -307,9 +316,9 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
         val_state = TextEditingValue{.text = cur_str};
       }
       control = TextField(val_state)
-                    .OnChanged([val_state, registry, id](const TextEditingValue& next) {
+                    .OnChanged([val_state, registry, id, target](const TextEditingValue& next) {
                       val_state = next;
-                      (void)registry->Set(id, SettingValue{next.text});
+                      (void)registry->Set(id, SettingValue{next.text}, target);
                     })
                     .With(Frame{.width = 210.0F});
       break;
@@ -320,11 +329,17 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
   const std::string reset_tip = UseIdeString(::huxerui_ide::strings::settings_reset_to_default, "Reset to Default");
   const std::string loc_title = UseIdeText(desc.title, desc.id);
   const std::string loc_desc = UseIdeText(desc.description);
+  const std::string also_ws_label =
+      also_in_workspace ? UseIdeString(::huxerui_ide::strings::settings_also_in_workspace, "Also modified in Workspace")
+                        : std::string{};
+  const std::string inherited_label =
+      inherited_from_user ? UseIdeString(::huxerui_ide::strings::settings_inherited_from_user, "Modified in User")
+                          : std::string{};
   View reset_btn;
   if (modified && reset_icon) {
     reset_btn = IconButton(*reset_icon, reset_tip)
                     .With(Tooltip(reset_tip))
-                    .OnClick([registry, id] { (void)registry->Reset(id); });
+                    .OnClick([registry, id, target] { (void)registry->Reset(id, target); });
   } else {
     reset_btn = Column {}.With(Frame{.width = 24.0F, .height = 1.0F});
   }
@@ -348,6 +363,23 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
                                         .foreground = theme.colors.primary})
                        .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
                              Background{WithAlpha(theme.colors.primary, dark ? 0.16F : 0.10F)},
+                             CornerRadius(4.0F)))
+            : View{},
+        also_in_workspace
+            ? View(Text(also_ws_label)
+                       .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::Medium),
+                                        .foreground = pal.git_warning})
+                       .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+                             Background{WithAlpha(pal.git_warning, dark ? 0.16F : 0.10F)},
+                             CornerRadius(4.0F))
+                       .Key("ws-override-badge"))
+            : View{},
+        inherited_from_user
+            ? View(Text(inherited_label)
+                       .Style(TextStyle{.font = Font::System(10.0F).WithWeight(FontWeight::Medium),
+                                        .foreground = pal.muted_text})
+                       .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+                             Background{pal.hover_bg},
                              CornerRadius(4.0F)))
             : View{},
         Text(desc.id)
@@ -383,8 +415,8 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
 
 [[huxerui::composable]]
 View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc,
-    bool show_plugin_badge) {
-  return SettingRowCardImpl(std::move(registry), std::move(desc), show_plugin_badge);
+    bool show_plugin_badge, SettingTarget target) {
+  return SettingRowCardImpl(std::move(registry), std::move(desc), show_plugin_badge, target);
 }
 
 [[huxerui::composable]]
@@ -404,6 +436,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
 
   auto query = UseState(TextEditingValue{});
   auto modified_only = UseState(false);
+  auto scope_state = UseState<SettingTarget>(SettingTarget::User);
   auto selected_cat = UseState<std::string>(std::string(cat_req.category)); // empty = All Settings
   auto selected_sub = UseState<std::optional<StringVariant>>(std::nullopt);
   auto expanded_cats = UseState<std::set<std::string, std::less<>>>([&] {
@@ -416,10 +449,13 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   auto applied_cat_seq = UseState<std::uint64_t>(std::uint64_t{cat_req.seq});
 
   Lifecycle(
-      [cat_req, applied_cat_seq, selected_cat, selected_sub, expanded_cats, query] {
+      [cat_req, applied_cat_seq, selected_cat, selected_sub, expanded_cats, query, scope_state] {
         if (cat_req.seq != static_cast<std::uint64_t>(applied_cat_seq)) {
           applied_cat_seq = cat_req.seq;
           if (!cat_req.category.empty()) {
+            if (cat_req.category == "Keymap") {
+              scope_state = SettingTarget::User;
+            }
             selected_cat = cat_req.category;
             selected_sub = std::nullopt;
             auto next_exp = static_cast<std::set<std::string, std::less<>>>(expanded_cats);
@@ -433,10 +469,14 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   );
 
   namespace s = ::huxerui_ide::strings;
-  const auto categories = registry->Categories();
+  const bool has_workspace = registry->HasWorkspaceScope();
+  const SettingTarget active_target = has_workspace ? scope_state.Get() : SettingTarget::User;
+  const auto categories = registry->Categories(active_target);
   std::map<std::string, StringVariant, std::less<>> cat_title_by_id;
+  std::size_t total_descriptors_in_scope = 0;
   for (const auto& cat : categories) {
     cat_title_by_id[cat.id] = cat.title;
+    total_descriptors_in_scope += cat.total_count;
   }
   auto resolve_cat_label = [&](const std::string& cat_id) -> std::string {
     if (const auto it = cat_title_by_id.find(cat_id); it != cat_title_by_id.end()) {
@@ -463,14 +503,14 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     return GetIdeDefaultText(sub);
   };
 
-  const std::size_t total_modified = registry->ModifiedCount();
+  const std::size_t total_modified = registry->ModifiedCount(active_target);
   const std::string q_text = query->text;
   const bool mod_filter = modified_only;
   const std::string cur_cat = selected_cat;
   const std::optional<StringVariant> cur_sub = selected_sub;
 
   // Compute filtered settings list (matches both canonical English and localized display text).
-  auto matched = registry->Search("", mod_filter);
+  auto matched = registry->Search("", mod_filter, active_target);
   std::vector<SettingDescriptor> visible;
   visible.reserve(matched.size());
   std::string q_lower;
@@ -546,10 +586,11 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
       ++section_idx;
       setting_sections.push_back(Divider());
     }
-    setting_sections.push_back(SettingDescriptorRowView(registry, desc, true).Key("set-" + desc.id));
+    setting_sections.push_back(
+        SettingDescriptorRowView(registry, desc, true, active_target).Key("set-" + desc.id));
   }
 
-  if (cur_cat == "Keymap") {
+  if (cur_cat == "Keymap" && active_target == SettingTarget::User) {
     setting_sections.push_back(KeymapSettingsSectionView(runtime, q_text, mod_filter));
   }
 
@@ -572,7 +613,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     all_node->key = "cat-all";
     all_node->label = UseIdeString(s::settings_all, "All Settings");
     all_node->icon_id = "settings";
-    all_node->count = registry->AllDescriptors().size();
+    all_node->count = total_descriptors_in_scope;
     all_node->modified_count = total_modified;
     nav_roots.push_back(std::move(all_node));
   }
@@ -639,6 +680,8 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const std::string reset_all_label = UseIdeString(s::settings_reset_all, "Reset All");
   const std::string cancel_label = UseIdeString(s::common_cancel, "Cancel");
 
+  const std::size_t ws_modified = has_workspace ? registry->ModifiedCount(SettingTarget::Workspace) : 0U;
+
   // Unified 28dp height & matching curvature across the entire settings toolbar row.
   View toolbar_row = Row {
     std::move(search_bar_view),
@@ -656,13 +699,13 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
               reset_all_label,
               false,
               UseIdeString(s::settings_reset_all_tooltip, "Reset All Settings to Default"),
-              [registry, dialog, reset_all_title, reset_all_body, reset_all_label, cancel_label] {
+              [registry, active_target, dialog, reset_all_title, reset_all_body, reset_all_label, cancel_label] {
                 dialog.Show(
                     reset_all_title,
                     reset_all_body,
                     reset_all_label,
                     cancel_label,
-                    [registry] { (void)registry->ResetAll(); },
+                    [registry, active_target] { (void)registry->ResetAll(active_target); },
                     [] {}
                 );
               }
@@ -676,7 +719,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
                                                  resolve_cat_label(cur_cat),
                                                  current_cat_modified),
                            "Reset \"" + cur_cat + "\" (" + std::to_string(current_cat_modified) + ") to Defaults"),
-              [registry, cur_cat] { (void)registry->ResetCategory(cur_cat); }
+              [registry, cur_cat, active_target] { (void)registry->ResetCategory(cur_cat, active_target); }
           ).Key("settings-reset-category")
         : View{},
   }.With(
@@ -701,8 +744,66 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     toolbar_row = Theme(std::move(search_theme), std::move(toolbar_row));
   }
 
+  View scope_tab_bar;
+  if (has_workspace) {
+    const std::string user_lbl = UseIdeString(s::settings_scope_user, "User");
+    const std::string ws_base = UseIdeString(s::settings_scope_workspace, "Workspace");
+    const std::string ws_lbl = ws_modified > 0 ? (ws_base + " (" + std::to_string(ws_modified) + ")") : ws_base;
+    const std::size_t active_tab_idx = (active_target == SettingTarget::Workspace) ? 1U : 0U;
+    const std::string cfg_dir = runtime->Options().workspace_config_dir;
+    const std::string ws_path_hint = (!compact && active_target == SettingTarget::Workspace && !cfg_dir.empty())
+                                         ? (cfg_dir + "/settings.json")
+                                         : std::string{};
+
+    TabsStyle scope_tabs_style = UseEnvironment<TabsStyle>();
+    scope_tabs_style.background = Color::Transparent();
+    scope_tabs_style.label_style =
+        TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                  .foreground = theme.colors.on_surface_variant};
+    scope_tabs_style.selected_label = theme.colors.primary;
+    scope_tabs_style.indicator_style = TabIndicatorStyle::Underline;
+    scope_tabs_style.indicator = theme.colors.primary;
+    scope_tabs_style.indicator_height = 2.0F;
+    scope_tabs_style.indicator_corner_radius = 1.0F;
+    scope_tabs_style.item_padding = EdgeInsets::Symmetric(12.0F, 6.0F);
+    scope_tabs_style.minimum_item_width = 56.0F;
+    scope_tabs_style.minimum_height = 32.0F;
+    ThemeDefinition tabs_theme;
+    tabs_theme.Set(std::move(scope_tabs_style));
+
+    scope_tab_bar = Row {
+      Theme(
+          std::move(tabs_theme),
+          Tabs({StringVariant(user_lbl), StringVariant(ws_lbl)}, active_tab_idx)
+              .OnChanged([scope_state, selected_cat, selected_sub](std::size_t idx) {
+                const SettingTarget next = (idx == 1U) ? SettingTarget::Workspace : SettingTarget::User;
+                scope_state = next;
+                if (next == SettingTarget::Workspace && static_cast<std::string>(selected_cat) == "Keymap") {
+                  selected_cat = std::string{};
+                  selected_sub = std::nullopt;
+                }
+              })
+              .Key("settings-scope-tabs")
+      ),
+      Spacer().With(Grow()),
+      !ws_path_hint.empty()
+          ? View(Text(ws_path_hint)
+                     .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
+                     .LineLimit(1)
+                     .Key("settings-scope-path-hint"))
+          : View{},
+    }.With(
+        Frame{.height = 32.0F},
+        Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
+        Spacing(8.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg}
+    ).Key("settings-scope-bar");
+  }
+
   View header_bar = Column {
     std::move(toolbar_row),
+    std::move(scope_tab_bar),
     Divider(),
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 

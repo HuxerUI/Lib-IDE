@@ -4,6 +4,7 @@
 #include <huxerui/fswatch.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -167,18 +168,36 @@ Task<IoResult<WorkspaceSnapshot>> WorkspaceService::OpenFolderAsync(std::shared_
   // Only start FileWatch in L1/L2 when backed by a local filesystem directory on desktop.
   if (local_dir && fswatch::FileWatcher::IsSupported()) {
     std::weak_ptr<Impl> weak_impl = impl_;
+    auto normalize_slashes = [](std::string s) {
+      std::replace(s.begin(), s.end(), '\\', '/');
+      while (s.size() > 1U && s.back() == '/') {
+        s.pop_back();
+      }
+      return s;
+    };
+    const std::string raw_root = normalize_slashes(local_dir->Path());
+    std::error_code ec;
+    const std::filesystem::path resolved_fs = std::filesystem::weakly_canonical(local_dir->Path(), ec);
+    const std::string canonical_root =
+        (!ec && !resolved_fs.empty()) ? normalize_slashes(resolved_fs.string()) : raw_root;
+
     fswatch::WatchOptions watch_opts;
     watch_opts.root_directory = local_dir->Path();
     auto started = fswatch::FileWatcher::Start(
         std::move(watch_opts),
-        [weak_impl](std::vector<fswatch::WatchEvent> batch) {
+        [weak_impl, raw_root, canonical_root, normalize_slashes](std::vector<fswatch::WatchEvent> batch) {
           if (auto impl = weak_impl.lock()) {
             std::vector<WorkspaceFileChange> changes;
             changes.reserve(batch.size());
             for (const auto& ev : batch) {
+              std::string path = normalize_slashes(ev.path);
+              if (canonical_root != raw_root && path.starts_with(canonical_root) &&
+                  (path.size() == canonical_root.size() || path[canonical_root.size()] == '/')) {
+                path = raw_root + path.substr(canonical_root.size());
+              }
               changes.push_back(WorkspaceFileChange{
                   .kind = EventKindName(ev.kind),
-                  .uri = LocalPathToUri(ev.path),
+                  .uri = LocalPathToUri(path),
               });
             }
             impl->DispatchChanges(std::move(changes));

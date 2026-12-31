@@ -97,7 +97,7 @@ View ExtensionDetailDocumentView(std::shared_ptr<IdeRuntime> runtime, std::strin
 
 /// Reusable setting-row control shared between `SettingsDocumentView` and `ExtensionDetailDocumentView`.
 View SettingDescriptorRowView(std::shared_ptr<SettingsRegistry> registry, SettingDescriptor desc,
-    bool show_plugin_badge = true);
+    bool show_plugin_badge = true, SettingTarget target = SettingTarget::User);
 
 /// Interactive keyboard shortcut table and live key recorder embedded inside Settings -> Keymap.
 View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string filter_query, bool modified_only);

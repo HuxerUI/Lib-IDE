@@ -141,6 +141,10 @@ struct DocumentModel {
   bool is_synthetic = false;
   /// `true` when the tab is pinned to the leading tab group.
   bool is_pinned = false;
+  /// `true` when the backing file changed on disk while this document had unsaved edits.
+  bool has_external_change = false;
+  /// `true` when the backing file was deleted from disk while this document remained open.
+  bool external_deleted = false;
   /// Detected or selected line-ending style.
   LineEnding line_ending = LineEnding::Lf;
   /// Observed file size in bytes at load or last save.
@@ -175,6 +179,10 @@ struct DocumentTabSummary {
   bool is_synthetic = false;
   /// `true` when the tab is pinned to the leading tab group.
   bool is_pinned = false;
+  /// `true` when the backing file changed externally while unsaved edits are present.
+  bool has_external_change = false;
+  /// `true` when the backing file was deleted on disk.
+  bool external_deleted = false;
   /// Active line-ending style.
   LineEnding line_ending = LineEnding::Lf;
 

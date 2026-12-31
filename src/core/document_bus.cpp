@@ -28,6 +28,22 @@ std::string BasenameOf(std::string_view input) {
   return slash == std::string_view::npos ? std::string(input) : std::string(input.substr(slash + 1));
 }
 
+struct DiskTextSignature final {
+  std::size_t size = 0;
+  std::uint64_t fnv1a = 0;
+
+  bool operator==(const DiskTextSignature&) const = default;
+};
+
+DiskTextSignature ComputeDiskSignature(std::string_view text) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const unsigned char ch : text) {
+    hash ^= static_cast<std::uint64_t>(ch);
+    hash *= 1099511628211ULL;
+  }
+  return DiskTextSignature{.size = text.size(), .fnv1a = hash};
+}
+
 DocumentTabSummary MakeSummary(const DocumentModel& model) {
   return DocumentTabSummary{
       .uri = model.uri,
@@ -38,6 +54,8 @@ DocumentTabSummary MakeSummary(const DocumentModel& model) {
       .is_large_file = model.is_large_file,
       .is_synthetic = model.is_synthetic,
       .is_pinned = model.is_pinned,
+      .has_external_change = model.has_external_change,
+      .external_deleted = model.external_deleted,
       .line_ending = model.line_ending,
   };
 }
@@ -105,6 +123,7 @@ struct DocumentManager::Impl final {
   std::map<std::string, std::string, std::less<>> custom_extensions;
   std::map<std::string, std::string, std::less<>> custom_filenames;
   std::vector<std::shared_ptr<DocumentModel>> documents;
+  std::map<std::string, DiskTextSignature, std::less<>> known_disk_sigs;
   std::vector<std::string> closed_history;
   std::string active_uri;
   std::uint64_t next_draft_id = 1;
@@ -361,6 +380,9 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::OpenFileAsync(st
   model->text = std::move(text);
 
   impl_->documents.push_back(model);
+  if (!model->is_large_file && !model->is_untitled) {
+    impl_->known_disk_sigs[model->uri] = ComputeDiskSignature(model->text);
+  }
   impl_->active_uri = model->uri;
   impl_->SyncObservables();
 
@@ -608,6 +630,13 @@ bool DocumentManager::NotifyFileRenamed(std::string_view old_uri, std::shared_pt
   model->language_id = DetectLanguageForPath(model->display_name);
   model->is_untitled = (model->file->Scheme() == "memory");
   model->is_read_only = !model->file->Capabilities().can_write;
+  model->has_external_change = false;
+  model->external_deleted = false;
+  if (const auto sig_it = impl_->known_disk_sigs.find(norm_old); sig_it != impl_->known_disk_sigs.end()) {
+    const DiskTextSignature sig = sig_it->second;
+    impl_->known_disk_sigs.erase(sig_it);
+    impl_->known_disk_sigs[norm_new] = sig;
+  }
   if (impl_->active_uri == norm_old) {
     impl_->active_uri = norm_new;
   }
@@ -668,7 +697,16 @@ Task<IoResult<bool>> DocumentManager::ReloadFromDiskAsync(std::string uri, bool 
   }
 
   std::string disk_text = std::move(read).Value();
-  if (disk_text == current->text) {
+  impl_->known_disk_sigs[current->uri] = ComputeDiskSignature(disk_text);
+  // When `force` is true on a dirty document, the live CodeEditor buffer may diverge from
+  // `current->text` (keystrokes pass `std::nullopt` to avoid O(N) copies), so always publish
+  // the full-document DidChange replacement rather than early-returning.
+  if (!force && disk_text == current->text) {
+    if (current->has_external_change || current->external_deleted) {
+      current->has_external_change = false;
+      current->external_deleted = false;
+      impl_->SyncObservables();
+    }
     co_return IoResult<bool>::Success(false);
   }
 
@@ -678,6 +716,8 @@ Task<IoResult<bool>> DocumentManager::ReloadFromDiskAsync(std::string uri, bool 
   current->text = std::move(disk_text);
   ++current->version;
   current->saved_version = current->version;
+  current->has_external_change = false;
+  current->external_deleted = false;
   impl_->SyncObservables();
 
   impl_->bus.Publish(DocumentEvent{
@@ -755,6 +795,11 @@ Task<IoResult<void>> DocumentManager::SaveAsync(std::string uri, std::optional<s
   }
   model->byte_size = static_cast<std::uint64_t>(payload.size());
   model->saved_version = model->version;
+  model->has_external_change = false;
+  model->external_deleted = false;
+  if (!model->is_large_file && !model->is_untitled) {
+    impl_->known_disk_sigs[model->uri] = ComputeDiskSignature(payload);
+  }
   impl_->SyncObservables();
 
   impl_->bus.Publish(DocumentEvent{
@@ -798,6 +843,14 @@ Task<IoResult<std::shared_ptr<DocumentModel>>> DocumentManager::SaveAsAsync(std:
   }
   model->byte_size = static_cast<std::uint64_t>(payload.size());
   model->saved_version = model->version;
+  model->has_external_change = false;
+  model->external_deleted = false;
+  if (old_uri != model->uri) {
+    impl_->known_disk_sigs.erase(old_uri);
+  }
+  if (!model->is_large_file && !model->is_untitled) {
+    impl_->known_disk_sigs[model->uri] = ComputeDiskSignature(payload);
+  }
 
   if (impl_->active_uri == old_uri) {
     impl_->active_uri = model->uri;
@@ -852,6 +905,7 @@ bool DocumentManager::Close(std::string_view uri) {
   auto closed = *it;
   const std::size_t idx = static_cast<std::size_t>(std::distance(impl_->documents.begin(), it));
   impl_->documents.erase(it);
+  impl_->known_disk_sigs.erase(norm);
   if (!closed->is_untitled && !closed->is_synthetic && ExtractScheme(closed->uri) != "memory") {
     auto& hist = impl_->closed_history;
     hist.erase(std::remove(hist.begin(), hist.end(), closed->uri), hist.end());
@@ -1069,6 +1123,27 @@ void DocumentInternal::SetPinnedObserver(DocumentManager& documents,
 void DocumentInternal::SetUriChangedObserver(DocumentManager& documents,
     std::function<void(std::string_view old_uri, std::string_view new_uri)> observer) {
   documents.impl_->uri_changed_observer = std::move(observer);
+}
+
+void DocumentInternal::SetExternalChangeState(DocumentManager& documents, std::string_view uri,
+    bool has_external_change, bool external_deleted) {
+  if (auto model = documents.Find(uri)) {
+    if (model->has_external_change != has_external_change || model->external_deleted != external_deleted) {
+      model->has_external_change = has_external_change;
+      model->external_deleted = external_deleted;
+      documents.impl_->SyncObservables();
+    }
+  }
+}
+
+bool DocumentInternal::MatchesLastKnownDiskText(const DocumentManager& documents, std::string_view uri,
+    std::string_view disk_text) {
+  const std::string norm = NormalizeUri(uri);
+  const auto it = documents.impl_->known_disk_sigs.find(norm);
+  if (it == documents.impl_->known_disk_sigs.end()) {
+    return false;
+  }
+  return it->second == ComputeDiskSignature(disk_text);
 }
 
 } // namespace detail

@@ -44,6 +44,22 @@ enum class SettingKind : std::uint8_t {
   String = 4,
 };
 
+/// @brief Declares which setting scopes permit overrides for a `SettingDescriptor`.
+enum class SettingScope : std::uint8_t {
+  /// May be overridden in both global User and per-workspace scopes (default).
+  Resource = 0,
+  /// Restricted to the global User scope (for example UI language or keymap preset).
+  Application = 1,
+};
+
+/// @brief Storage scope targeted when reading, writing, or resetting a setting override.
+enum class SettingTarget : std::uint8_t {
+  /// Global per-user override persisted in `IdeStateStore`.
+  User = 0,
+  /// Workspace-local override persisted in `<workspace>/<config_dir>/settings.json`.
+  Workspace = 1,
+};
+
 /// @brief Runtime value held by a registered setting.
 using SettingValue = std::variant<bool, std::int64_t, double, std::string>;
 
@@ -125,6 +141,8 @@ struct SettingDescriptor {
   std::vector<SettingEnumOption> enum_options;
   /// Owning plugin identifier (`""` for built-in core settings).
   std::string plugin_id;
+  /// Permitted override scopes (`Resource` allows both User and Workspace; `Application` is User-only).
+  SettingScope scope = SettingScope::Resource;
   /// Relative ordering weight within the same `(category, subcategory)` group (lower appears first).
   std::int32_t order = 100;
 
@@ -202,21 +220,39 @@ public:
   std::vector<SettingDescriptor> AllDescriptors() const;
 
   /// @brief Computes the ordered hierarchy of top-level categories and subcategories with live counts.
+  /// @param target Optional scope used for `modified_count` and scope filtering (`std::nullopt` = merged effective state).
   /// @return Ordered list of `SettingCategoryInfo`.
-  std::vector<SettingCategoryInfo> Categories() const;
+  std::vector<SettingCategoryInfo> Categories(std::optional<SettingTarget> target = std::nullopt) const;
 
   /// @brief Filters registered descriptors by case-insensitive substring query and optional modified-only flag.
   /// @param query Search string matched against title, description, id, category, subcategory, plugin_id, and keywords.
-  /// @param modified_only When `true`, returns only settings whose current value differs from `default_value`.
+  /// @param modified_only When `true`, returns only settings modified in `target` (or overall when `target` is omitted).
+  /// @param target Optional scope restricting scope eligibility and modified filtering.
   /// @return Matching descriptors in stable display order.
-  std::vector<SettingDescriptor> Search(std::string_view query, bool modified_only = false) const;
+  std::vector<SettingDescriptor> Search(std::string_view query, bool modified_only = false,
+      std::optional<SettingTarget> target = std::nullopt) const;
 
   // Typed Value Read / Write / Reset
 
-  /// @brief Returns the active value of `id` (override if set, otherwise `descriptor.default_value`).
+  /// @brief Reports whether a workspace folder is currently bound for workspace-scoped overrides.
+  /// @return `true` when `SettingTarget::Workspace` writes are enabled.
+  bool HasWorkspaceScope() const;
+
+  /// @brief Returns the active value of `id` for `target` (default `std::nullopt` = merged Workspace > User > Default).
+  ///
+  /// Passing `SettingTarget::User` returns `User > Default` (ignoring Workspace overrides).
+  /// Passing `SettingTarget::Workspace` returns `Workspace > User > Default`.
+  ///
   /// @param id Canonical setting identifier.
+  /// @param target Optional evaluation scope (`std::nullopt` = effective merged value).
   /// @return Active `SettingValue`, or `std::nullopt` if `id` is unregistered.
-  std::optional<SettingValue> Get(std::string_view id) const;
+  std::optional<SettingValue> Get(std::string_view id, std::optional<SettingTarget> target = std::nullopt) const;
+
+  /// @brief Reports whether an explicit override is stored in `target` for `id`.
+  /// @param id Canonical setting identifier.
+  /// @param target Scope to inspect (`User` or `Workspace`).
+  /// @return `true` when `target` holds an explicit override entry for `id`.
+  bool HasOverride(std::string_view id, SettingTarget target) const;
 
   /// @brief Reads a boolean setting value, returning `fallback` when absent or of a different type.
   bool GetBool(std::string_view id, bool fallback = false) const;
@@ -227,34 +263,44 @@ public:
   /// @brief Reads a string or enum setting value, returning `fallback` when absent or of a different type.
   std::string GetString(std::string_view id, std::string fallback = {}) const;
 
-  /// @brief Updates `id` to `value` (clamping numeric bounds and validating enum options), persists, and notifies listeners.
+  /// @brief Updates `id` to `value` in `target` (clamping numeric bounds and validating enum options), persists, and notifies listeners.
+  ///
+  /// Writing to `SettingTarget::Workspace` returns `false` when no workspace is open or the descriptor has
+  /// `SettingScope::Application`.
+  ///
   /// @param id Canonical setting identifier.
   /// @param value Target value matching the registered `SettingKind`.
-  /// @return `true` if `id` is registered and `value` matched its kind.
-  bool Set(std::string_view id, SettingValue value);
+  /// @param target Scope to modify (`User` by default, or `Workspace`).
+  /// @return `true` if `id` is registered, permitted in `target`, and `value` matched its kind.
+  bool Set(std::string_view id, SettingValue value, SettingTarget target = SettingTarget::User);
 
-  /// @brief Resets `id` back to its registered `default_value` and notifies listeners if it changed.
+  /// @brief Clears the override for `id` in `target` and notifies listeners if the effective value changed.
   /// @param id Canonical setting identifier.
-  /// @return `true` if an override existed and was cleared.
-  bool Reset(std::string_view id);
+  /// @param target Scope to reset (`User` by default, or `Workspace`).
+  /// @return `true` if an override existed in `target` and was cleared.
+  bool Reset(std::string_view id, SettingTarget target = SettingTarget::User);
 
-  /// @brief Resets all modified settings belonging to `category` back to their defaults.
-  /// @param category Top-level category title.
+  /// @brief Resets all modified settings belonging to `category` in `target`.
+  /// @param category Top-level category identifier.
+  /// @param target Scope to reset (`User` by default, or `Workspace`).
   /// @return Number of settings reset.
-  std::size_t ResetCategory(std::string_view category);
+  std::size_t ResetCategory(std::string_view category, SettingTarget target = SettingTarget::User);
 
-  /// @brief Resets every modified setting across all categories back to defaults.
+  /// @brief Resets every modified setting across all categories in `target`.
+  /// @param target Scope to reset (`User` by default, or `Workspace`).
   /// @return Number of settings reset.
-  std::size_t ResetAll();
+  std::size_t ResetAll(SettingTarget target = SettingTarget::User);
 
-  /// @brief Reports whether `id` currently has a value differing from its registered `default_value`.
+  /// @brief Reports whether `id` is modified in `target` (or overall when `target` is omitted).
   /// @param id Canonical setting identifier.
+  /// @param target Optional scope to check (`std::nullopt` = effective value differs from default or overridden in workspace).
   /// @return `true` when modified.
-  bool IsModified(std::string_view id) const;
+  bool IsModified(std::string_view id, std::optional<SettingTarget> target = std::nullopt) const;
 
-  /// @brief Returns the total number of settings currently differing from their defaults.
+  /// @brief Returns the total number of settings modified in `target` (or overall when `target` is omitted).
+  /// @param target Optional scope to count.
   /// @return Count of modified settings.
-  std::size_t ModifiedCount() const;
+  std::size_t ModifiedCount(std::optional<SettingTarget> target = std::nullopt) const;
 
   // Persistence & Change Subscriptions
 
