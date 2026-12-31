@@ -78,6 +78,7 @@ huxerui_ide_add_test(ide_test_run_configs test_run_configs.cpp)
 huxerui_ide_add_test(ide_test_git_workflows test_git_workflows.cpp)
 huxerui_ide_add_test(ide_test_workspace_settings test_workspace_settings.cpp)
 huxerui_ide_add_test(ide_test_explorer_terminal test_explorer_terminal.cpp)
+huxerui_ide_add_test(ide_test_testing_service test_testing_service.cpp)
 
 if (HUXERUI_IDE_ENABLE_PLUGINKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
     set(_ide_test_bundled_root "${CMAKE_CURRENT_BINARY_DIR}/bundled-plugins/$<CONFIG>")

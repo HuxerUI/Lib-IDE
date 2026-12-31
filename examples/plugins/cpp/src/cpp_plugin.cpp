@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -329,6 +330,22 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOpti
   co_return waited.Succeeded() ? waited->exit_code : 1;
 }
 
+std::string ResolveCtestExecutable(std::string_view custom_cmake_path) {
+  if (!custom_cmake_path.empty()) {
+    std::error_code ec;
+    const std::filesystem::path cm(custom_cmake_path);
+#if defined(_WIN32)
+    const std::filesystem::path sibling = cm.parent_path() / "ctest.exe";
+#else
+    const std::filesystem::path sibling = cm.parent_path() / "ctest";
+#endif
+    if (std::filesystem::is_regular_file(sibling, ec)) {
+      return sibling.string();
+    }
+  }
+  return "ctest";
+}
+
 } // namespace
 
 // CMake ProjectSystem (CMake File API v1 codemodel-v2 + CTest + compile_commands.json)
@@ -564,19 +581,7 @@ private:
   }
 
   std::string ResolveCtestExecutable() const {
-    if (!custom_cmake_path_.empty()) {
-      std::error_code ec;
-      const std::filesystem::path cm(custom_cmake_path_);
-#if defined(_WIN32)
-      const std::filesystem::path sibling = cm.parent_path() / "ctest.exe";
-#else
-      const std::filesystem::path sibling = cm.parent_path() / "ctest";
-#endif
-      if (std::filesystem::is_regular_file(sibling, ec)) {
-        return sibling.string();
-      }
-    }
-    return "ctest";
+    return nib_cpp::ResolveCtestExecutable(custom_cmake_path_);
   }
 
   static std::string ParseCmakeProjectName(std::string_view text) {
@@ -1243,6 +1248,413 @@ private:
   std::string custom_lldb_dap_path_;
 };
 
+// CTest TestProvider (ctest --show-only=json-v1 + per-test runner + LLDB debug launch resolution)
+
+class CTestTestProvider final : public sdk::TestProvider {
+public:
+  explicit CTestTestProvider(const pk::PluginContext& context)
+      : custom_cmake_path_(ReadSettingString(context.Settings(), "cmake_path")) {}
+
+  huxerui::Task<std::vector<sdk::TestItem>> DiscoverTestsAsync(std::string directory_uri) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+    const std::filesystem::path root(*local_opt);
+    const std::filesystem::path build_dir = FindCTestBuildDir(root);
+    if (build_dir.empty()) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+
+    huxerui::process::ProcessOptions opts;
+    opts.executable = nib_cpp::ResolveCtestExecutable(custom_cmake_path_);
+    opts.working_directory = root.string();
+    opts.arguments = {"--test-dir", build_dir.string(), "--show-only=json-v1"};
+
+    const auto cap = co_await huxerui::process::Process::RunToCompletionAsync(
+        std::move(opts), std::chrono::milliseconds{15000}, 8U * 1024U * 1024U);
+    if (!cap.Succeeded() || cap->exit.exit_code != 0) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+
+    const auto doc = nlohmann::json::parse(cap->stdout_text, nullptr, false);
+    if (!doc.is_object()) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+    const auto tests_it = doc.find("tests");
+    if (tests_it == doc.end() || !tests_it->is_array() || tests_it->empty()) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+
+    std::vector<std::string> bt_files;
+    const nlohmann::json* bt_nodes = nullptr;
+    if (const auto bt_it = doc.find("backtraceGraph"); bt_it != doc.end() && bt_it->is_object()) {
+      if (const auto files_it = bt_it->find("files"); files_it != bt_it->end() && files_it->is_array()) {
+        for (const auto& f : *files_it) {
+          bt_files.push_back(f.is_string() ? f.get<std::string>() : std::string{});
+        }
+      }
+      if (const auto nodes_it = bt_it->find("nodes"); nodes_it != bt_it->end() && nodes_it->is_array()) {
+        bt_nodes = &(*nodes_it);
+      }
+    }
+
+    auto resolve_backtrace = [&](const nlohmann::json& test_obj, std::string& out_uri, std::uint32_t& out_line) {
+      if (!bt_nodes) {
+        return;
+      }
+      const auto bt_idx_it = test_obj.find("backtrace");
+      if (bt_idx_it == test_obj.end() || !bt_idx_it->is_number_integer()) {
+        return;
+      }
+      std::int64_t cur_idx = bt_idx_it->get<std::int64_t>();
+      std::int64_t best_idx = cur_idx;
+      for (int hop = 0; hop < 16 && cur_idx >= 0 && static_cast<std::size_t>(cur_idx) < bt_nodes->size(); ++hop) {
+        const auto& node = (*bt_nodes)[static_cast<std::size_t>(cur_idx)];
+        if (!node.is_object()) {
+          break;
+        }
+        if (node.contains("line") && node["line"].is_number_integer()) {
+          best_idx = cur_idx;
+        }
+        const auto parent_it = node.find("parent");
+        if (parent_it == node.end() || !parent_it->is_number_integer()) {
+          break;
+        }
+        cur_idx = parent_it->get<std::int64_t>();
+      }
+      if (best_idx < 0 || static_cast<std::size_t>(best_idx) >= bt_nodes->size()) {
+        return;
+      }
+      const auto& chosen = (*bt_nodes)[static_cast<std::size_t>(best_idx)];
+      if (!chosen.is_object()) {
+        return;
+      }
+      if (const auto file_it = chosen.find("file"); file_it != chosen.end() && file_it->is_number_integer()) {
+        const std::int64_t fidx = file_it->get<std::int64_t>();
+        if (fidx >= 0 && static_cast<std::size_t>(fidx) < bt_files.size() && !bt_files[static_cast<std::size_t>(fidx)].empty()) {
+          out_uri = huxerui::ide::LocalPathToUri(bt_files[static_cast<std::size_t>(fidx)]);
+        }
+      }
+      if (const auto line_it = chosen.find("line"); line_it != chosen.end() && line_it->is_number_integer()) {
+        const std::int64_t line_num = line_it->get<std::int64_t>();
+        out_line = line_num > 0 ? static_cast<std::uint32_t>(line_num - 1) : 0U;
+      }
+    };
+
+    const std::string root_suite_id = "suite:ctest";
+    const std::string build_label = build_dir.filename().string();
+    std::vector<sdk::TestItem> items;
+    items.push_back(sdk::TestItem{
+        .id = root_suite_id,
+        .parent_id = {},
+        .label = build_label.empty() ? "CTest" : ("CTest (" + build_label + ")"),
+        .kind = sdk::TestNodeKind::Suite,
+        .source_uri = huxerui::ide::LocalPathToUri((build_dir / "CTestTestfile.cmake").string()),
+        .source_line = 0,
+        .can_debug = false,
+    });
+
+    std::set<std::string> emitted_label_suites;
+    std::map<std::string, CachedTestInfo> discovered_cache;
+    std::error_code ec;
+
+    for (const auto& t : *tests_it) {
+      if (!t.is_object()) {
+        continue;
+      }
+      const auto name_it = t.find("name");
+      if (name_it == t.end() || !name_it->is_string()) {
+        continue;
+      }
+      const std::string name = name_it->get<std::string>();
+      if (name.empty()) {
+        continue;
+      }
+
+      CachedTestInfo info;
+      info.build_dir = build_dir;
+      info.name = name;
+      if (const auto cmd_it = t.find("command"); cmd_it != t.end() && cmd_it->is_array()) {
+        for (const auto& arg : *cmd_it) {
+          if (arg.is_string()) {
+            info.command.push_back(arg.get<std::string>());
+          }
+        }
+      }
+
+      std::string first_label;
+      if (const auto props_it = t.find("properties"); props_it != t.end() && props_it->is_array()) {
+        for (const auto& prop : *props_it) {
+          if (!prop.is_object()) {
+            continue;
+          }
+          const auto pname_it = prop.find("name");
+          const auto pval_it = prop.find("value");
+          if (pname_it == prop.end() || !pname_it->is_string() || pval_it == prop.end()) {
+            continue;
+          }
+          const std::string pname = pname_it->get<std::string>();
+          if (pname == "WORKING_DIRECTORY" && pval_it->is_string()) {
+            info.working_dir = pval_it->get<std::string>();
+          } else if (pname == "LABELS" && pval_it->is_array() && !pval_it->empty() && pval_it->front().is_string()) {
+            first_label = pval_it->front().get<std::string>();
+          } else if (pname == "ENVIRONMENT" && pval_it->is_array()) {
+            for (const auto& kv : *pval_it) {
+              if (!kv.is_string()) {
+                continue;
+              }
+              const std::string s = kv.get<std::string>();
+              const std::size_t eq = s.find('=');
+              if (eq != std::string::npos && eq > 0) {
+                info.env[s.substr(0, eq)] = s.substr(eq + 1U);
+              }
+            }
+          }
+        }
+      }
+
+      std::string parent_id = root_suite_id;
+      if (!first_label.empty()) {
+        const std::string label_suite_id = "suite:label:" + first_label;
+        if (emitted_label_suites.insert(label_suite_id).second) {
+          items.push_back(sdk::TestItem{
+              .id = label_suite_id,
+              .parent_id = root_suite_id,
+              .label = first_label,
+              .kind = sdk::TestNodeKind::Suite,
+              .can_debug = false,
+          });
+        }
+        parent_id = label_suite_id;
+      }
+
+      std::string src_uri;
+      std::uint32_t src_line = 0;
+      resolve_backtrace(t, src_uri, src_line);
+
+      const bool debuggable = !info.command.empty() && std::filesystem::is_regular_file(info.command.front(), ec);
+      discovered_cache[name] = std::move(info);
+
+      items.push_back(sdk::TestItem{
+          .id = name,
+          .parent_id = std::move(parent_id),
+          .label = name,
+          .kind = sdk::TestNodeKind::Case,
+          .source_uri = std::move(src_uri),
+          .source_line = src_line,
+          .can_debug = debuggable,
+      });
+    }
+
+    const std::string norm_ws = huxerui::ide::NormalizeUri(directory_uri);
+    {
+      std::lock_guard lock(mutex_);
+      cache_by_workspace_[norm_ws] = std::move(discovered_cache);
+    }
+
+    co_return items;
+  }
+
+  huxerui::Task<std::int32_t> RunTestsAsync(std::string directory_uri, std::vector<std::string> test_ids,
+      std::shared_ptr<sdk::TestResultSink> sink) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return 1;
+    }
+    const std::filesystem::path root(*local_opt);
+    const std::filesystem::path build_dir = FindCTestBuildDir(root);
+    if (build_dir.empty()) {
+      co_return 1;
+    }
+
+    if (test_ids.empty()) {
+      const auto items = co_await DiscoverTestsAsync(directory_uri);
+      for (const auto& item : items) {
+        if (item.kind == sdk::TestNodeKind::Case) {
+          test_ids.push_back(item.id);
+        }
+      }
+    }
+    if (test_ids.empty()) {
+      co_return 0;
+    }
+
+    const auto inv_stop = co_await pk::GetInvocationStopToken();
+    const std::string ctest_exe = nib_cpp::ResolveCtestExecutable(custom_cmake_path_);
+
+    class CTestChunkSink final : public sdk::OutputSink {
+    public:
+      CTestChunkSink(std::string test_id, std::shared_ptr<sdk::TestResultSink> target)
+          : test_id_(std::move(test_id)), target_(std::move(target)) {}
+
+      huxerui::Task<void> OnOutputAsync(std::string text, bool /*is_stderr*/) override {
+        if (target_ && !text.empty()) {
+          co_await target_->OnTestUpdateAsync(sdk::TestRunUpdate{
+              .test_id = test_id_,
+              .status = sdk::TestStatus::Running,
+              .output_chunk = std::move(text),
+          });
+        }
+      }
+
+      huxerui::Task<void> OnProgressAsync(sdk::ProgressUpdate) override { co_return; }
+      huxerui::Task<void> OnDiagnosticAsync(sdk::BuildDiagnostic) override { co_return; }
+
+    private:
+      std::string test_id_;
+      std::shared_ptr<sdk::TestResultSink> target_;
+    };
+
+    std::int32_t aggregate_exit = 0;
+    for (const auto& test_id : test_ids) {
+      if (inv_stop.stop_requested()) {
+        aggregate_exit = 130;
+        break;
+      }
+      if (sink) {
+        co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+            .test_id = test_id,
+            .status = sdk::TestStatus::Running,
+        });
+      }
+
+      huxerui::process::ProcessOptions opts;
+      opts.executable = ctest_exe;
+      opts.working_directory = root.string();
+      opts.arguments = {
+          "--test-dir",
+          build_dir.string(),
+          "--output-on-failure",
+          "-V",
+          "-R",
+          "^" + EscapeRegex(test_id) + "$",
+      };
+
+      const auto t0 = std::chrono::steady_clock::now();
+      auto chunk_sink = std::make_shared<CTestChunkSink>(test_id, sink);
+      const std::int32_t code = co_await EmitCommandAndRunAsync(std::move(opts), chunk_sink);
+      const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - t0)
+                                  .count();
+
+      sdk::TestRunUpdate done;
+      done.test_id = test_id;
+      done.duration_ms = std::max<std::int64_t>(0, elapsed_ms);
+      if (inv_stop.stop_requested()) {
+        done.status = sdk::TestStatus::Skipped;
+        done.message = "Cancelled";
+        aggregate_exit = 130;
+      } else if (code == 0) {
+        done.status = sdk::TestStatus::Passed;
+      } else {
+        done.status = sdk::TestStatus::Failed;
+        done.message = "CTest exited with code " + std::to_string(code);
+        aggregate_exit = code;
+      }
+      if (sink) {
+        co_await sink->OnTestUpdateAsync(std::move(done));
+      }
+    }
+    co_return aggregate_exit;
+  }
+
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveDebugLaunchAsync(std::string directory_uri,
+      std::string test_id) override {
+    const std::string norm_ws = huxerui::ide::NormalizeUri(directory_uri);
+    auto lookup = [&]() -> std::optional<CachedTestInfo> {
+      std::lock_guard lock(mutex_);
+      if (const auto ws_it = cache_by_workspace_.find(norm_ws); ws_it != cache_by_workspace_.end()) {
+        if (const auto t_it = ws_it->second.find(test_id); t_it != ws_it->second.end()) {
+          return t_it->second;
+        }
+      }
+      return std::nullopt;
+    };
+
+    std::optional<CachedTestInfo> info = lookup();
+    if (!info) {
+      (void)co_await DiscoverTestsAsync(directory_uri);
+      info = lookup();
+    }
+    if (!info || info->command.empty()) {
+      co_return std::nullopt;
+    }
+
+    sdk::LaunchPlan plan;
+    plan.mode = sdk::LaunchMode::LocalExecutable;
+    plan.program = info->command.front();
+    if (info->command.size() > 1U) {
+      plan.args.assign(info->command.begin() + 1, info->command.end());
+    }
+    plan.cwd = !info->working_dir.empty() ? info->working_dir : info->build_dir.string();
+    plan.env = info->env;
+    plan.debug_adapter_id = "lldb-dap";
+    co_return plan;
+  }
+
+private:
+  struct CachedTestInfo {
+    std::filesystem::path build_dir;
+    std::string name;
+    std::vector<std::string> command;
+    std::string working_dir;
+    std::map<std::string, std::string> env;
+  };
+
+  static std::filesystem::path FindCTestBuildDir(const std::filesystem::path& root) {
+    std::error_code ec;
+    const std::vector<std::filesystem::path> candidates = {
+        root / "cmake-build-debug",
+        root / "build-tests",
+        root / "build",
+        root / "cmake-build-release",
+        root / "build-debug",
+        root / "out" / "build",
+        root,
+    };
+    for (const auto& cand : candidates) {
+      if (std::filesystem::is_regular_file(cand / "CTestTestfile.cmake", ec)) {
+        return cand;
+      }
+    }
+    return {};
+  }
+
+  static std::string EscapeRegex(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8U);
+    for (const char ch : input) {
+      switch (ch) {
+        case '\\':
+        case '^':
+        case '$':
+        case '.':
+        case '|':
+        case '?':
+        case '*':
+        case '+':
+        case '(':
+        case ')':
+        case '[':
+        case ']':
+        case '{':
+        case '}':
+          out.push_back('\\');
+          break;
+        default:
+          break;
+      }
+      out.push_back(ch);
+    }
+    return out;
+  }
+
+  std::string custom_cmake_path_;
+  mutable std::mutex mutex_;
+  std::map<std::string, std::map<std::string, CachedTestInfo>> cache_by_workspace_;
+};
+
 } // namespace nib_cpp
 
 HPK_EXPORT_PLUGIN(
@@ -1257,5 +1669,7 @@ HPK_EXPORT_PLUGIN(
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::ClangdLspServerProvider>(
         huxerui::ide::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::DebugProvider, nib_cpp::LldbDapDebugProvider>(
-        huxerui::ide::sdk::DebugProviders)
+        huxerui::ide::sdk::DebugProviders),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::TestProvider, nib_cpp::CTestTestProvider>(
+        huxerui::ide::sdk::TestProviders)
 )

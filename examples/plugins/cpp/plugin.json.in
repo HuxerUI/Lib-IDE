@@ -75,6 +75,14 @@
         "adapter_ids": ["lldb-dap", "lldb"],
         "priority": 80
       }
+    },
+    {
+      "point": "huxerui.ide.test-providers",
+      "metadata": {
+        "provider_id": "ctest",
+        "display_name": "CTest (CMake)",
+        "priority": 85
+      }
     }
   ],
   "settings": [

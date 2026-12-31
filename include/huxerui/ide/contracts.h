@@ -314,6 +314,35 @@ public:
 /// @brief Extension point identifier for registering `DebugProvider` contributions.
 inline constexpr ExtensionPoint<DebugProvider> DebugProviders{"huxerui.ide.debug-providers"};
 
+/// @brief Discovers, executes, and optionally resolves debug launches for automated tests.
+class IDE_REMOTE_CONTRACT("huxerui.ide.test-provider", 1) TestProvider {
+public:
+  virtual ~TestProvider() = default;
+
+  /// @brief Discovers test suites and cases in `directory_uri`.
+  /// @param directory_uri Canonical URI of the workspace or project root directory.
+  /// @return Flat list of `TestItem` nodes linked by `parent_id`.
+  IDE_CONCURRENT virtual Task<std::vector<TestItem>> DiscoverTestsAsync(std::string directory_uri) = 0;
+
+  /// @brief Executes all discovered tests (when `test_ids` is empty) or the requested subset, streaming updates to `sink`.
+  /// @param directory_uri Canonical URI of the workspace or project root directory.
+  /// @param test_ids Subset of `TestItem::id` values to execute; empty executes all tests owned by this provider.
+  /// @param sink Host receiver capturing incremental status, timing, and stdout/stderr output.
+  /// @return Aggregate exit code (`0` when all executed tests passed).
+  virtual Task<std::int32_t> RunTestsAsync(std::string directory_uri, std::vector<std::string> test_ids,
+      std::shared_ptr<TestResultSink> sink) = 0;
+
+  /// @brief Resolves a `LaunchPlan` (typically `LaunchMode::LocalExecutable`) to debug one test case under DAP.
+  /// @param directory_uri Canonical URI of the workspace or project root directory.
+  /// @param test_id Stable `TestItem::id` of the test case to debug.
+  /// @return Resolved `LaunchPlan`, or `std::nullopt` when debugging is unsupported for `test_id`.
+  IDE_CONCURRENT virtual Task<std::optional<LaunchPlan>> ResolveDebugLaunchAsync(std::string directory_uri,
+      std::string test_id) = 0;
+};
+
+/// @brief Extension point identifier for registering `TestProvider` contributions.
+inline constexpr ExtensionPoint<TestProvider> TestProviders{"huxerui.ide.test-providers"};
+
 } // namespace huxerui::ide::sdk
 
 #endif // HUXERUI_IDE_CONTRACTS_H

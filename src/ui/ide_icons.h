@@ -158,6 +158,7 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "play" || icon_id == "run") return ic::ToVectorAsset(ic::play, opts);
   if (icon_id == "pause" || icon_id == "debug_pause") return ic::ToVectorAsset(ic::pause, opts);
   if (icon_id == "bug" || icon_id == "debug") return ic::ToVectorAsset(ic::bug, opts);
+  if (icon_id == "testing" || icon_id == "flask") return ic::ToVectorAsset(ic::flask_conical, opts);
   if (icon_id == "debug_play") return ic::ToVectorAsset(ic::bug_play, opts);
   if (icon_id == "stop") return ic::ToVectorAsset(ic::square, opts);
   if (icon_id == "build" || icon_id == "hammer") return ic::ToVectorAsset(ic::hammer, opts);

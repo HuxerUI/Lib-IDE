@@ -345,6 +345,12 @@ struct DebugInternal final {
   static Task<void> ResetAndRestoreForWorkspaceAsync(DebugManager& manager);
 };
 
+/// Friend bridge exposing cancellation and workspace reset hooks on `TestManager`.
+struct TestInternal final {
+  static std::shared_ptr<IdeProcessCancelToken> ActiveCancelToken(const TestManager& manager);
+  static void ResetForWorkspaceChange(TestManager& manager);
+};
+
 /// Friend bridge exposing internal project-model publication on `WorkspaceService`.
 struct WorkspaceInternal final {
   static void SetProjects(WorkspaceService& workspace, std::vector<ProjectSnapshot> projects);

@@ -41,6 +41,7 @@
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
 #include <huxerui/ide/subscription.h>
+#include <huxerui/ide/testing.h>
 #include <huxerui/ide/theme.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/ide/ui_contracts.h>

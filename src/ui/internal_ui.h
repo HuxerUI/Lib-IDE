@@ -89,6 +89,7 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime);
 View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime);
 View CallHierarchyPanelView(std::shared_ptr<IdeRuntime> runtime);
+View TestingPanelView(std::shared_ptr<IdeRuntime> runtime);
 View ExtensionsPanelView(std::shared_ptr<IdeRuntime> runtime);
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime);
 View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri);

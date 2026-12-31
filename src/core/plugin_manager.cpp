@@ -5,6 +5,7 @@
 #include <huxerui/ide/language.h>
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/settings.h>
+#include <huxerui/ide/testing.h>
 #include <huxerui/ide/workbench.h>
 #include <huxerui/ide/workspace.h>
 
@@ -46,6 +47,7 @@ namespace {
 constexpr auto kProjectSystemTimeout = std::chrono::minutes(60);
 constexpr auto kLanguageProviderTimeout = std::chrono::seconds(60);
 constexpr auto kDebugProviderTimeout = std::chrono::seconds(30);
+constexpr auto kTestProviderTimeout = std::chrono::minutes(30);
 constexpr auto kUiProviderTimeout = std::chrono::seconds(15);
 
 PluginExecutionMode ToIdeMode(pk::ExecutionMode mode) noexcept {
@@ -581,6 +583,38 @@ private:
   std::shared_ptr<HandleBox<sdk::DebugProvider>> box_;
 };
 
+/// Bridges an external `Lib-PluginKit` `sdk::TestProvider` handle into `TestManager`.
+class PluginTestProviderAdapter final : public sdk::TestProvider {
+public:
+  PluginTestProviderAdapter(std::shared_ptr<HandleBox<sdk::TestProvider>> box,
+      std::weak_ptr<TestManager> testing, std::optional<TaskScope> scope)
+      : box_(std::move(box)), testing_(std::move(testing)), scope_(std::move(scope)) {}
+
+  Task<std::vector<sdk::TestItem>> DiscoverTestsAsync(std::string directory_uri) override {
+    co_return co_await box_->Acquire().DiscoverTestsAsync(std::move(directory_uri));
+  }
+
+  Task<std::int32_t> RunTestsAsync(std::string directory_uri, std::vector<std::string> test_ids,
+      std::shared_ptr<sdk::TestResultSink> sink) override {
+    std::shared_ptr<IdeProcessCancelToken> cancel;
+    if (auto tm = testing_.lock()) {
+      cancel = detail::TestInternal::ActiveCancelToken(*tm);
+    }
+    auto task = box_->Acquire().RunTestsAsync(std::move(directory_uri), std::move(test_ids), std::move(sink));
+    co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
+  }
+
+  Task<std::optional<sdk::LaunchPlan>> ResolveDebugLaunchAsync(std::string directory_uri,
+      std::string test_id) override {
+    co_return co_await box_->Acquire().ResolveDebugLaunchAsync(std::move(directory_uri), std::move(test_id));
+  }
+
+private:
+  std::shared_ptr<HandleBox<sdk::TestProvider>> box_;
+  std::weak_ptr<TestManager> testing_;
+  std::optional<TaskScope> scope_;
+};
+
 /// Host-implemented `sdk::WorkbenchBridge` passed to mounted plugin UI views.
 class IdeWorkbenchBridge final : public sdk::WorkbenchBridge {
 public:
@@ -938,6 +972,9 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
     }
     if (auto dm = services.debug.lock()) {
       (void)dm->UnregisterPlugin(plugin_id);
+    }
+    if (auto tm = services.testing.lock()) {
+      (void)tm->UnregisterPlugin(plugin_id);
     }
     if (auto panels = services.panels.lock()) {
       for (const auto& p : res.panels) {
@@ -1313,6 +1350,32 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
         }
       }
 
+      // 3b. TestProviders
+      if (auto tm = services.testing.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(sdk::TestProviders)) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? plugin_id : (plugin_id + "#" + std::to_string(idx));
+          ++idx;
+
+          TestProviderDescriptor desc;
+          desc.provider_id = JsonString(meta, "provider_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.priority = meta.value("priority", 60);
+          desc.plugin_id = plugin_id;
+
+          auto box = std::make_shared<HandleBox<sdk::TestProvider>>(
+              mgr, sdk::TestProviders, candidate, kTestProviderTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          auto adapter = std::make_shared<PluginTestProviderAdapter>(box, services.testing, scope);
+          tm->RegisterProvider(std::move(desc), std::move(adapter));
+          res.contributed_project_system = true;
+        }
+      }
+
       // 4. ToolPanelProviders
       if (auto panels = services.panels.lock()) {
         std::size_t idx = 0;
@@ -1475,6 +1538,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   void TriggerProjectResyncIfOpen() {
     auto ws = services.workspace.lock();
     auto pm = services.projects.lock();
+    auto tm = services.testing.lock();
     auto cmds = services.commands.lock();
     std::optional<TaskScope> scope;
     {
@@ -1488,10 +1552,13 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       return;
     }
     try {
-      scope->Launch([pm, cmds]() -> Task<void> {
+      scope->Launch([pm, tm, cmds]() -> Task<void> {
         auto detected = co_await pm->ProbeAndSyncWorkspaceAsync();
         if (cmds) {
           cmds->SetContext("hasProjects", !detected.empty());
+        }
+        if (tm && !tm->RegisteredProviders().empty()) {
+          (void)co_await tm->DiscoverAllAsync();
         }
       });
     } catch (const std::logic_error&) {
@@ -1568,6 +1635,7 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
     mgr->RegisterExtensionPoint(sdk::LanguageProviders);
     mgr->RegisterExtensionPoint(sdk::LspServerProviders);
     mgr->RegisterExtensionPoint(sdk::DebugProviders);
+    mgr->RegisterExtensionPoint(sdk::TestProviders);
     mgr->RegisterExtensionPoint(sdk::ToolPanelProviders);
     mgr->RegisterExtensionPoint(sdk::DocumentViewProviders);
 

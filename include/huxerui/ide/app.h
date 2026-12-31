@@ -32,6 +32,7 @@
 #include <huxerui/ide/project.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
+#include <huxerui/ide/testing.h>
 #include <huxerui/ide/theme.h>
 #include <huxerui/ide/vfs.h>
 #include <huxerui/ide/workbench.h>
@@ -106,6 +107,7 @@ struct IdeBuiltinFeatures {
   bool search = true;
   bool git = true;
   bool outline = true;
+  bool testing = true;
   bool extensions = true;
   bool terminal = true;
   bool problems = true;
@@ -125,6 +127,7 @@ struct IdeBuiltinFeatures {
         .search = false,
         .git = false,
         .outline = false,
+        .testing = false,
         .extensions = false,
         .terminal = false,
         .problems = false,
@@ -313,6 +316,10 @@ public:
   /// @brief Returns the DAP debug manager coordinating breakpoints, adapters, call stacks, variables, and console.
   /// @return Non-null shared pointer to `DebugManager`.
   std::shared_ptr<DebugManager> Debug() const noexcept;
+
+  /// @brief Returns the test explorer and runner manager coordinating `sdk::TestProvider` discovery and execution.
+  /// @return Non-null shared pointer to `TestManager`.
+  std::shared_ptr<TestManager> Testing() const noexcept;
 
   /// @brief Returns the external `Lib-PluginKit` plugin host manager.
   /// @return Non-null shared pointer to `IdePluginManager`.

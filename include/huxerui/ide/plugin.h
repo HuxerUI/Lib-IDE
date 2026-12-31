@@ -4,9 +4,9 @@
 /// @brief Domain-agnostic external plugin host manager (`IdePluginManager`) backed by `Lib-PluginKit` v1.
 ///
 /// Manages plugin package inspection, installation, upgrade, enablement, settings synchronization,
-/// and live contribution bridging across all six `Lib-IDE` extension points (`ProjectSystems`,
-/// `LanguageProviders`, `LspServerProviders`, `DebugProviders`, `ToolPanelProviders`,
-/// `DocumentViewProviders`).
+/// and live contribution bridging across all seven `Lib-IDE` extension points (`ProjectSystems`,
+/// `LanguageProviders`, `LspServerProviders`, `DebugProviders`, `TestProviders`,
+/// `ToolPanelProviders`, `DocumentViewProviders`).
 /// Compiles cleanly in both `HUXERUI_IDE_ENABLE_PLUGINKIT=ON` and `OFF` builds (providing a safe
 /// `IsSupported() == false` stub on platforms such as WebAssembly or static host builds).
 ///
@@ -42,6 +42,7 @@ class LanguageManager;
 class PanelRegistry;
 class ProjectManager;
 class SettingsRegistry;
+class TestManager;
 class WorkbenchController;
 class WorkspaceService;
 
@@ -188,6 +189,7 @@ struct PluginHostServices {
   std::weak_ptr<ProjectManager> projects;
   std::weak_ptr<LanguageManager> languages;
   std::weak_ptr<DebugManager> debug;
+  std::weak_ptr<TestManager> testing;
   std::weak_ptr<PanelRegistry> panels;
   std::weak_ptr<DocumentViewRegistry> document_views;
   std::weak_ptr<SettingsRegistry> settings;

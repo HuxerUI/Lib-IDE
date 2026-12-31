@@ -106,6 +106,19 @@ public:
   virtual Task<void> OnProgressAsync(std::string system_id, ProgressUpdate progress) = 0;
 };
 
+/// @brief Host-implemented receiver streaming live test execution status, timings, and output logs.
+///
+/// Scoped to a single invocation of `TestProvider::RunTestsAsync()`.
+class IDE_REMOTE_CONTRACT("huxerui.ide.test-result-sink", 1) TestResultSink {
+public:
+  virtual ~TestResultSink() = default;
+
+  /// @brief Delivers a streaming status update, duration, failure message, or output chunk for one test.
+  /// @param update Structured status/log payload.
+  /// @return Task completing once the host has recorded the update.
+  virtual Task<void> OnTestUpdateAsync(TestRunUpdate update) = 0;
+};
+
 /// @brief Host-implemented callback bridge passed to mounted UI plugin views.
 ///
 /// Supplied to `DocumentViewProvider::BuildDocumentView()` and `ToolPanelProvider::BuildPanelView()`.

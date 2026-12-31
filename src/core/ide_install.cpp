@@ -175,6 +175,7 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<ProjectManager> projects;
   std::shared_ptr<LanguageManager> languages;
   std::shared_ptr<DebugManager> debug;
+  std::shared_ptr<TestManager> testing;
   std::shared_ptr<IdePluginManager> plugins;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
@@ -1157,6 +1158,7 @@ std::shared_ptr<IdeThemeRegistry> IdeRuntime::Themes() const noexcept { return i
 std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return impl_->projects; }
 std::shared_ptr<LanguageManager> IdeRuntime::Languages() const noexcept { return impl_->languages; }
 std::shared_ptr<DebugManager> IdeRuntime::Debug() const noexcept { return impl_->debug; }
+std::shared_ptr<TestManager> IdeRuntime::Testing() const noexcept { return impl_->testing; }
 std::shared_ptr<IdePluginManager> IdeRuntime::Plugins() const noexcept { return impl_->plugins; }
 
 void IdeRuntime::RegisterIcon(std::string icon_id, IdeIconFactory factory) {
@@ -1241,6 +1243,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
       impl_->document_views, impl_->paths, task_scope);
   impl_->debug =
       std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects, impl_->state_store, task_scope);
+  impl_->testing = std::make_shared<TestManager>(impl_->workspace, impl_->debug);
 
   std::weak_ptr<IdeRuntime> weak_rt = weak_from_this();
   impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
@@ -1248,6 +1251,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
       .projects = impl_->projects,
       .languages = impl_->languages,
       .debug = impl_->debug,
+      .testing = impl_->testing,
       .panels = impl_->panels,
       .document_views = impl_->document_views,
       .settings = impl_->settings,
@@ -3661,6 +3665,9 @@ void IdeRuntime::RegisterCoreCommands() {
               self->Workbench()->SetStatusMessage(
                   StringVariant::Format(s::msg_synced_projects_fmt, snap.projects.size()), false);
             }
+            if (self->Testing() && !self->Testing()->RegisteredProviders().empty()) {
+              (void)co_await self->Testing()->DiscoverAllAsync();
+            }
           });
         }
       }
@@ -3688,6 +3695,9 @@ void IdeRuntime::RegisterCoreCommands() {
                   StringVariant::Format(s::msg_build_failed_fmt, res.Error().message), true);
             } else if (res.Value() == 0) {
               self->Workbench()->SetStatusMessage(s::msg_build_succeeded, false);
+              if (self->Testing() && !self->Testing()->RegisteredProviders().empty()) {
+                (void)co_await self->Testing()->DiscoverAllAsync();
+              }
             } else {
               self->Workbench()->SetStatusMessage(
                   StringVariant::Format(s::msg_build_exit_fmt, res.Value()), true);
@@ -4275,6 +4285,71 @@ void IdeRuntime::RegisterCoreCommands() {
       }
   );
 
+  // Test Runner Commands (Discover / Run All / Rerun Failed / Stop)
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.testing.discover",
+          .title = s::cmd_test_refresh,
+          .category = s::cat_test,
+          .when = "hasWorkspace",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            (void)co_await self->Testing()->DiscoverAllAsync();
+          });
+        }
+      }
+  );
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.testing.runAll",
+          .title = s::cmd_test_run_all,
+          .category = s::cat_test,
+          .when = "hasWorkspace",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Panels()->Find("ide.testing").has_value()) {
+            self->Workbench()->ShowPanel("ide.testing", false);
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            (void)co_await self->Testing()->RunAllAsync();
+          });
+        }
+      }
+  );
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.testing.rerunFailed",
+          .title = s::cmd_test_rerun_failed,
+          .category = s::cat_test,
+          .when = "hasWorkspace",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          if (self->Panels()->Find("ide.testing").has_value()) {
+            self->Workbench()->ShowPanel("ide.testing", false);
+          }
+          self->impl_->app_task_scope->Launch([self]() -> Task<void> {
+            (void)co_await self->Testing()->RerunFailedAsync();
+          });
+        }
+      }
+  );
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.testing.stop",
+          .title = s::cmd_test_stop,
+          .category = s::cat_test,
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          self->Testing()->StopActiveRun();
+        }
+      }
+  );
+
   // Register standard desktop top-level menus and core command menu entries.
   // Empty menus (such as "build" when no project is detected, or "run" when both build and debug
   // features are disabled) are hidden automatically by DesktopMenuBar.
@@ -4349,6 +4424,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   }
   detail::ProjectInternal::ResetForWorkspaceChange(*impl_->projects);
   detail::LanguageInternal::ResetForWorkspaceChange(*impl_->languages);
+  detail::TestInternal::ResetForWorkspaceChange(*impl_->testing);
   detail::RuntimeInternal::ClearCallHierarchy(*this);
   impl_->workbench->ClearNavigationHistory();
   co_await detail::DebugInternal::ResetAndRestoreForWorkspaceAsync(*impl_->debug);
@@ -4364,6 +4440,9 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   impl_->commands->SetContext("hasProjects", !detected_projects.empty());
   impl_->commands->SetContext("hasRunConfigs",
       !detected_projects.empty() || !impl_->projects->RunConfigurations().empty());
+  if (impl_->testing && !impl_->testing->RegisteredProviders().empty()) {
+    (void)co_await impl_->testing->DiscoverAllAsync();
+  }
   if (impl_->state_store) {
     (void)co_await impl_->state_store->RecordRecentAsync(RecentEntry{
         .uri = opened->active_folder_uri,

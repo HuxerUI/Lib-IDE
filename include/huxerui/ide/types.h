@@ -821,6 +821,72 @@ struct ProjectSnapshot {
   bool operator==(const ProjectSnapshot&) const = default;
 };
 
+// Test Explorer & Runner DTOs
+
+/// @brief Structural classification of a node returned by `TestProvider::DiscoverTestsAsync()`.
+enum class TestNodeKind : std::uint8_t {
+  /// Container group holding child suites or test cases.
+  Suite = 0,
+  /// Executable leaf test case.
+  Case = 1,
+};
+
+/// @brief Live execution status of a discovered test suite or test case.
+enum class TestStatus : std::uint8_t {
+  /// Not yet executed in the current session.
+  Unknown = 0,
+  /// Queued for execution in an active test run.
+  Queued = 1,
+  /// Currently executing.
+  Running = 2,
+  /// Completed and passed.
+  Passed = 3,
+  /// Completed with one or more failed assertions or non-zero exit code.
+  Failed = 4,
+  /// Skipped or disabled by test framework filter.
+  Skipped = 5,
+  /// Aborted due to runner crash, build failure, or harness error.
+  Errored = 6,
+};
+
+/// @brief Single discovered test suite or test case (flat parent-indexed for PluginKit wire rules).
+struct TestItem {
+  /// Stable unique identifier within the owning `TestProvider` (for example `"ctest::ide_test_git_workflows"`).
+  std::string id;
+  /// Identifier of the parent suite within the same provider (`""` for top-level roots).
+  std::string parent_id;
+  /// Human-readable display label shown in the Testing panel tree.
+  std::string label;
+  /// Suite container vs executable leaf test case.
+  TestNodeKind kind = TestNodeKind::Case;
+  /// Optional canonical `VirtualFile` URI of the test declaration or `CMakeLists.txt` definition.
+  std::string source_uri;
+  /// Zero-based line index inside `source_uri` for click/double-click navigation.
+  std::uint32_t source_line = 0;
+  /// `true` when this item can be launched under a debugger via `TestProvider::ResolveDebugLaunchAsync()`.
+  bool can_debug = false;
+
+  bool operator==(const TestItem&) const = default;
+};
+
+/// @brief Streaming status and log update delivered to `TestResultSink::OnTestUpdateAsync()`.
+struct TestRunUpdate {
+  /// Target `TestItem::id` receiving this update (or empty for run-level output).
+  std::string test_id;
+  /// Current or terminal execution status.
+  TestStatus status = TestStatus::Running;
+  /// Measured duration in milliseconds (populated upon completion).
+  std::int64_t duration_ms = 0;
+  /// Concise failure or status summary shown alongside the test row.
+  std::string message;
+  /// Incremental stdout/stderr chunk appended to this test's output log.
+  std::string output_chunk;
+  /// Optional failure source location for direct jump-to-failure.
+  std::optional<Location> failure_location;
+
+  bool operator==(const TestRunUpdate&) const = default;
+};
+
 } // namespace huxerui::ide::sdk
 
 namespace huxerui::ide {

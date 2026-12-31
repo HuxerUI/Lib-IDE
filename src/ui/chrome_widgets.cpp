@@ -599,6 +599,36 @@ void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& fea
     );
   }
 
+  // Test Explorer & Test Runner panel (Left/Right sidebar).
+  if (features.testing) {
+    runtime.Panels()->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.testing",
+            .title = s::panel_testing,
+            .icon_id = "testing",
+            .preferred_zone = PanelZone::Left,
+            .allowed_zones = {PanelZone::Left, PanelZone::Right},
+            .default_visible = false,
+            .preferred_extent_dp = 290,
+            .order = 45,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return TestingPanelView(rt); }
+    );
+    runtime.Commands()->RegisterCommand(
+        CommandDescriptor{
+            .id = "ide.testing.focus",
+            .title = s::cmd_toggle_testing,
+            .category = s::cat_test,
+        },
+        [weak_rt](std::string_view) {
+          if (auto rt = weak_rt.lock()) {
+            rt->Workbench()->ShowPanel("ide.testing", true);
+          }
+        }
+    );
+    runtime.Menus()->RegisterItem("view", {.label = s::panel_testing, .command_id = "ide.testing.focus", .group = "2_panels", .order = 35});
+  }
+
   // External Extensions management panel & detail view (`extension://`).
   if (features.extensions) {
     runtime.Panels()->RegisterPanel(
