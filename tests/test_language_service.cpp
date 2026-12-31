@@ -154,6 +154,79 @@ public:
     };
   }
 
+  Task<std::vector<sdk::Location>> ImplementationAsync(std::string uri, sdk::TextPosition) override {
+    co_return std::vector<sdk::Location>{
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}}},
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{2, 9}, sdk::TextPosition{2, 19}}},
+    };
+  }
+
+  Task<std::vector<sdk::Location>> TypeDefinitionAsync(std::string uri, sdk::TextPosition) override {
+    co_return std::vector<sdk::Location>{
+        sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{0, 3}}},
+    };
+  }
+
+  Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string) override {
+    co_return std::nullopt;
+  }
+
+  Task<std::vector<sdk::CallHierarchyItem>> PrepareCallHierarchyAsync(std::string uri, sdk::TextPosition) override {
+    co_return std::vector<sdk::CallHierarchyItem>{
+        sdk::CallHierarchyItem{
+            .name = "computeSum",
+            .detail = "calc",
+            .kind = 12,
+            .uri = uri,
+            .range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{3, 1}},
+            .selection_range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}},
+            .opaque_data_json = "{\"sym\":\"computeSum\"}",
+        },
+    };
+  }
+
+  Task<std::vector<sdk::CallHierarchyCall>> IncomingCallsAsync(sdk::CallHierarchyItem item) override {
+    if (item.name == "computeSum") {
+      const std::string target_uri = !call_target_uri.empty() ? call_target_uri : item.uri;
+      co_return std::vector<sdk::CallHierarchyCall>{
+          sdk::CallHierarchyCall{
+              .item = sdk::CallHierarchyItem{
+                  .name = "runPipeline",
+                  .detail = "helper",
+                  .kind = 12,
+                  .uri = target_uri,
+                  .range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{0, 20}},
+                  .selection_range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 15}},
+              },
+              .from_ranges = {sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 15}}},
+          },
+      };
+    }
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+
+  Task<std::vector<sdk::CallHierarchyCall>> OutgoingCallsAsync(sdk::CallHierarchyItem item) override {
+    if (item.name == "computeSum") {
+      const std::string target_uri = !call_target_uri.empty() ? call_target_uri : item.uri;
+      co_return std::vector<sdk::CallHierarchyCall>{
+          sdk::CallHierarchyCall{
+              .item = sdk::CallHierarchyItem{
+                  .name = "addNumbers",
+                  .detail = "math",
+                  .kind = 12,
+                  .uri = target_uri,
+                  .range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{0, 10}},
+                  .selection_range = sdk::TextRange{sdk::TextPosition{0, 0}, sdk::TextPosition{0, 10}},
+              },
+              .from_ranges = {sdk::TextRange{sdk::TextPosition{2, 9}, sdk::TextPosition{2, 19}}},
+          },
+      };
+    }
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+
+  std::string call_target_uri;
+
   Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition, bool) override {
     co_return std::vector<sdk::Location>{
         sdk::Location{.uri = uri, .range = sdk::TextRange{sdk::TextPosition{0, 4}, sdk::TextPosition{0, 14}}},
@@ -317,8 +390,16 @@ int main() {
   const auto store_dir = temp_dir / "store";
   const auto main_cpp = ws_dir / "src" / "main.cpp";
   const auto helper_cpp = ws_dir / "src" / "helper.cpp";
+  const auto widget_h = ws_dir / "src" / "widget.h";
+  const auto widget_cpp = ws_dir / "src" / "widget.cpp";
+  const auto math_hpp = ws_dir / "include" / "calc" / "math_ops.hpp";
+  const auto math_cpp = ws_dir / "src" / "calc" / "math_ops.cpp";
   WriteTextFile(main_cpp, "int computeSum(int a, int b) {\n  int x = 123\n  return computeSum(a, b);\n}\n");
   WriteTextFile(helper_cpp, "int helperValue = 42;\n");
+  WriteTextFile(widget_h, "struct Widget {};\n");
+  WriteTextFile(widget_cpp, "#include \"widget.h\"\n");
+  WriteTextFile(math_hpp, "int mathAdd(int a, int b);\n");
+  WriteTextFile(math_cpp, "#include \"calc/math_ops.hpp\"\nint mathAdd(int a, int b) { return a + b; }\n");
 
   std::shared_ptr<IdeRuntime> runtime;
   std::optional<TaskScope> app_scope;
@@ -327,6 +408,7 @@ int main() {
 
   auto high_primary = std::make_shared<MockLanguageProvider>("mock.clice", sdk::DiagnosticSeverity::Error,
       "expected ';' at end of declaration");
+  high_primary->call_target_uri = LocalPathToUri(helper_cpp.string());
   auto low_primary = std::make_shared<MockLanguageProvider>("mock.clangd", sdk::DiagnosticSeverity::Error,
       "clangd fallback diagnostic");
   auto supplement = std::make_shared<MockLanguageProvider>("mock.linter", sdk::DiagnosticSeverity::Warning,
@@ -355,7 +437,10 @@ int main() {
                         sdk::LanguageCapabilities::kInlayHints |
                         sdk::LanguageCapabilities::kFormatting |
                         sdk::LanguageCapabilities::kDocumentHighlights |
-                        sdk::LanguageCapabilities::kSignatureHelp;
+                        sdk::LanguageCapabilities::kSignatureHelp |
+                        sdk::LanguageCapabilities::kImplementation |
+                        sdk::LanguageCapabilities::kTypeDefinition |
+                        sdk::LanguageCapabilities::kCallHierarchy;
                     rt.Languages()->RegisterProvider(
                         sdk::LanguageDescriptor{
                             .provider_id = "mock.clice",
@@ -541,6 +626,63 @@ int main() {
   ui.Pump();
   EXPECT(!ui.Find(testing::UiSelector::Key("editor-locations-card")).Exists());
 
+  // Go to Implementation (multi-location card) & Go to Type Definition (direct jump).
+  (void)runtime->Commands()->Execute("ide.language.gotoImplementation");
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-locations-card")).Exists(); }));
+  EXPECT(ui.Find(testing::UiSelector::Text("Implementations (2)")).Exists());
+  ui.Find(testing::UiSelector::Key("loc-item-0")).Tap();
+  ui.Pump();
+  EXPECT(!ui.Find(testing::UiSelector::Key("editor-locations-card")).Exists());
+
+  (void)runtime->Commands()->Execute("ide.language.gotoTypeDefinition");
+  ui.PumpAndSettle();
+
+  // Call Hierarchy on-demand Right-zone panel: zero footprint before invocation, then mounts in Right zone.
+  EXPECT(!runtime->Panels()->Find("ide.callHierarchy").has_value());
+  (void)runtime->Commands()->Execute("ide.language.callHierarchy");
+  EXPECT(WaitForCondition(ui, [&] {
+    return runtime->Workbench()->IsZoneVisible(PanelZone::Right) &&
+           runtime->Workbench()->ActivePanelInZone(PanelZone::Right) == "ide.callHierarchy" &&
+           ui.Find(testing::UiSelector::Key("ide-call-hierarchy-panel")).Exists() &&
+           ui.Find(testing::UiSelector::Text("computeSum")).Exists() &&
+           ui.Find(testing::UiSelector::Text("runPipeline")).Exists();
+  }));
+  // Toggle Outgoing Calls and verify callee appears, then toggle back to Incoming Calls.
+  ui.Find(testing::UiSelector::Key("call-hierarchy-outgoing")).Tap();
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("addNumbers")).Exists(); }));
+  ui.Find(testing::UiSelector::Key("call-hierarchy-incoming")).Tap();
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Text("runPipeline")).Exists(); }));
+  runtime->Workbench()->HideZone(PanelZone::Right);
+  ui.PumpAndSettle();
+
+  // Non-LSP Switch Header / Source heuristic fallback (same-directory sibling + include/ <-> src/ PathIndex mirror).
+  const std::string widget_h_uri = LocalPathToUri(widget_h.string());
+  const std::string widget_cpp_uri = LocalPathToUri(widget_cpp.string());
+  const std::string math_hpp_uri = LocalPathToUri(math_hpp.string());
+  const std::string math_cpp_uri = LocalPathToUri(math_cpp.string());
+  std::atomic<bool> switch_checked{false};
+  app_scope->Launch([&]() -> Task<void> {
+    auto sw1 = co_await runtime->Languages()->SwitchSourceHeaderAsync(widget_h_uri);
+    EXPECT(sw1.has_value() && *sw1 == widget_cpp_uri);
+    auto sw2 = co_await runtime->Languages()->SwitchSourceHeaderAsync(widget_cpp_uri);
+    EXPECT(sw2.has_value() && *sw2 == widget_h_uri);
+    auto sw3 = co_await runtime->Languages()->SwitchSourceHeaderAsync(math_hpp_uri);
+    EXPECT(sw3.has_value() && *sw3 == math_cpp_uri);
+    auto sw4 = co_await runtime->Languages()->SwitchSourceHeaderAsync(math_cpp_uri);
+    EXPECT(sw4.has_value() && *sw4 == math_hpp_uri);
+
+    auto opened_hdr = co_await runtime->Documents()->OpenUriAsync(math_hpp_uri);
+    EXPECT(opened_hdr.Succeeded());
+    switch_checked = true;
+  });
+  EXPECT(WaitForCondition(ui, [&] { return switch_checked.load() && runtime->Documents()->ActiveUri() == math_hpp_uri; }));
+  (void)runtime->Commands()->Execute("ide.language.switchSourceHeader");
+  EXPECT(WaitForCondition(ui, [&] { return runtime->Documents()->ActiveUri() == math_cpp_uri; }));
+  (void)runtime->Documents()->Close(math_hpp_uri);
+  (void)runtime->Documents()->Close(math_cpp_uri);
+  (void)runtime->Documents()->SetActive(main_uri);
+  ui.PumpAndSettle();
+
   (void)runtime->Commands()->Execute("ide.language.codeActions");
   EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("editor-code-actions-card")).Exists(); }));
   ui.Find(testing::UiSelector::Key("code-action-item-0")).Tap();
@@ -696,8 +838,9 @@ int main() {
         "        comp_caps = td_caps.get('completion') or {}\n"
         "        comp_item_caps = comp_caps.get('completionItem') or {}\n"
         "        comp_ok = bool(comp_caps.get('contextSupport')) and bool(comp_item_caps.get('snippetSupport')) and bool(comp_item_caps.get('insertReplaceSupport'))\n"
+        "        nav_ok = bool((td_caps.get('implementation') or {}).get('linkSupport')) and bool((td_caps.get('typeDefinition') or {}).get('linkSupport')) and ('callHierarchy' in td_caps)\n"
         "        refresh_ok = bool((ws_caps.get('inlayHint') or {}).get('refreshSupport')) and bool((ws_caps.get('semanticTokens') or {}).get('refreshSupport'))\n"
-        "        init_ok = ('-isystem' in (opts.get('fallbackFlags') or [])) and refresh_ok and comp_ok\n"
+        "        init_ok = ('-isystem' in (opts.get('fallbackFlags') or [])) and refresh_ok and comp_ok and nav_ok\n"
         "        send({'jsonrpc':'2.0','id':req_id,'result':{'capabilities':{\n"
         "            'textDocumentSync':2,\n"
         "            'completionProvider':{'triggerCharacters':['.', ':'],'resolveProvider':True},\n"
@@ -707,6 +850,9 @@ int main() {
         "            'documentFormattingProvider':True,\n"
         "            'documentRangeFormattingProvider':True,\n"
         "            'definitionProvider':True,\n"
+        "            'implementationProvider':True,\n"
+        "            'typeDefinitionProvider':True,\n"
+        "            'callHierarchyProvider':True,\n"
         "            'documentSymbolProvider':True,\n"
         "            'workspaceSymbolProvider':True,\n"
         "            'inlayHintProvider':True,\n"
@@ -751,6 +897,43 @@ int main() {
         "    elif method == 'textDocument/definition':\n"
         "        uri = msg['params']['textDocument']['uri']\n"
         "        send({'jsonrpc':'2.0','id':req_id,'result':[{'uri':uri,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':5}}}]})\n"
+        "    elif method == 'textDocument/implementation':\n"
+        "        uri = msg['params']['textDocument']['uri']\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{'targetUri':uri,'targetRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':9}},'targetSelectionRange':{'start':{'line':0,'character':3},'end':{'line':0,'character':7}}}]})\n"
+        "    elif method == 'textDocument/typeDefinition':\n"
+        "        uri = msg['params']['textDocument']['uri']\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':{'uri':uri,'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':2}}}})\n"
+        "    elif method == 'textDocument/switchSourceHeader':\n"
+        "        uri = msg['params']['uri']\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':uri.replace('.rs', '.h')})\n"
+        "    elif method == 'textDocument/prepareCallHierarchy':\n"
+        "        uri = msg['params']['textDocument']['uri']\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{\n"
+        "            'name':'main','detail':'crate','kind':12,'uri':uri,\n"
+        "            'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':12}},\n"
+        "            'selectionRange':{'start':{'line':0,'character':3},'end':{'line':0,'character':7}},\n"
+        "            'data':{'token':'ch-1'}\n"
+        "        }]})\n"
+        "    elif method == 'callHierarchy/incomingCalls':\n"
+        "        item = (msg.get('params') or {}).get('item') or {}\n"
+        "        tok = (item.get('data') or {}).get('token')\n"
+        "        if tok == 'ch-1':\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'result':[{\n"
+        "                'from':{'name':'bootstrap','detail':'rt','kind':12,'uri':item['uri'],\n"
+        "                        'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':9}},\n"
+        "                        'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':9}}},\n"
+        "                'fromRanges':[{'start':{'line':0,'character':1},'end':{'line':0,'character':5}}]\n"
+        "            }]})\n"
+        "        else:\n"
+        "            send({'jsonrpc':'2.0','id':req_id,'result':[]})\n"
+        "    elif method == 'callHierarchy/outgoingCalls':\n"
+        "        item = (msg.get('params') or {}).get('item') or {}\n"
+        "        send({'jsonrpc':'2.0','id':req_id,'result':[{\n"
+        "            'to':{'name':'init_logger','detail':'log','kind':12,'uri':item['uri'],\n"
+        "                  'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':11}},\n"
+        "                  'selectionRange':{'start':{'line':0,'character':0},'end':{'line':0,'character':11}}},\n"
+        "            'fromRanges':[{'start':{'line':0,'character':2},'end':{'line':0,'character':6}}]\n"
+        "        }]})\n"
         "    elif method == 'textDocument/documentSymbol':\n"
         "        send({'jsonrpc':'2.0','id':req_id,'result':[{\n"
         "            'name':'StdioRoot','kind':5,'range':{'start':{'line':0,'character':0},'end':{'line':1,'character':0}},\n"
@@ -863,6 +1046,26 @@ int main() {
 
       auto defs = co_await runtime->Languages()->DefinitionAsync(rust_uri, sdk::TextPosition{0, 3});
       EXPECT(defs.size() == 1U && defs[0].uri == rust_uri);
+
+      auto impls = co_await runtime->Languages()->ImplementationAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(impls.size() == 1U && impls[0].uri == rust_uri && impls[0].range.start.column == 3U);
+
+      auto tdefs = co_await runtime->Languages()->TypeDefinitionAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(tdefs.size() == 1U && tdefs[0].uri == rust_uri && tdefs[0].range.end.column == 2U);
+
+      auto switched = co_await runtime->Languages()->SwitchSourceHeaderAsync(rust_uri);
+      EXPECT(switched.has_value() && switched->ends_with("/lib.h"));
+
+      auto ch_items = co_await runtime->Languages()->PrepareCallHierarchyAsync(rust_uri, sdk::TextPosition{0, 3});
+      EXPECT(ch_items.size() == 1U && ch_items[0].name == "main" && !ch_items[0].opaque_data_json.empty());
+      if (!ch_items.empty()) {
+        auto incoming = co_await runtime->Languages()->IncomingCallsAsync(ch_items[0]);
+        EXPECT(incoming.size() == 1U && incoming[0].item.name == "bootstrap" && incoming[0].from_ranges.size() == 1U &&
+               incoming[0].from_ranges[0].start.column == 1U);
+        auto outgoing = co_await runtime->Languages()->OutgoingCallsAsync(ch_items[0]);
+        EXPECT(outgoing.size() == 1U && outgoing[0].item.name == "init_logger" && outgoing[0].from_ranges.size() == 1U &&
+               outgoing[0].from_ranges[0].start.column == 2U);
+      }
 
       auto syms = co_await runtime->Languages()->DocumentSymbolsAsync(rust_uri);
       EXPECT(syms.size() == 2U && syms[0].name == "StdioRoot" && syms[1].name == "innerFn" && syms[1].parent_index == 0);

@@ -5,6 +5,8 @@
 #include "core/runtime_internal.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
@@ -294,6 +296,7 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
   std::shared_ptr<WorkspaceService> workspace;
   std::shared_ptr<DocumentManager> documents;
   std::shared_ptr<VfsRegistry> vfs;
+  std::shared_ptr<PathIndex> path_index;
 
   mutable std::mutex mutex;
   std::shared_ptr<DocumentViewRegistry> document_views;
@@ -351,10 +354,11 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
 
   Impl(std::shared_ptr<WorkspaceService> ws, std::shared_ptr<DocumentManager> docs,
       std::shared_ptr<VfsRegistry> vfs_reg, std::shared_ptr<DocumentViewRegistry> views,
-      std::optional<TaskScope> scope)
+      std::shared_ptr<PathIndex> paths, std::optional<TaskScope> scope)
       : workspace(std::move(ws)),
         documents(std::move(docs)),
         vfs(std::move(vfs_reg)),
+        path_index(std::move(paths)),
         document_views(std::move(views)),
         task_scope(std::move(scope)) {}
 
@@ -1234,9 +1238,10 @@ struct LanguageManager::Impl final : std::enable_shared_from_this<Impl> {
 
 LanguageManager::LanguageManager(std::shared_ptr<WorkspaceService> workspace,
     std::shared_ptr<DocumentManager> documents, std::shared_ptr<VfsRegistry> vfs,
-    std::shared_ptr<DocumentViewRegistry> document_views, std::optional<TaskScope> task_scope)
+    std::shared_ptr<DocumentViewRegistry> document_views, std::shared_ptr<PathIndex> path_index,
+    std::optional<TaskScope> task_scope)
     : impl_(std::make_shared<Impl>(std::move(workspace), std::move(documents), std::move(vfs),
-          std::move(document_views), std::move(task_scope))) {}
+          std::move(document_views), std::move(path_index), std::move(task_scope))) {}
 
 LanguageManager::~LanguageManager() {
   std::vector<sdk::Subscription<>> doomed_subs;
@@ -1889,6 +1894,378 @@ Task<std::vector<sdk::Location>> LanguageManager::DefinitionAsync(std::string ur
     co_return co_await provider->DefinitionAsync(canonical, position);
   } catch (...) {
     co_return std::vector<sdk::Location>{};
+  }
+}
+
+Task<std::vector<sdk::Location>> LanguageManager::ImplementationAsync(std::string uri, TextPosition position) {
+  const std::string canonical = NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  try {
+    co_return co_await provider->ImplementationAsync(canonical, position);
+  } catch (...) {
+    co_return std::vector<sdk::Location>{};
+  }
+}
+
+Task<std::vector<sdk::Location>> LanguageManager::TypeDefinitionAsync(std::string uri, TextPosition position) {
+  const std::string canonical = NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::Location>{};
+  }
+  try {
+    co_return co_await provider->TypeDefinitionAsync(canonical, position);
+  } catch (...) {
+    co_return std::vector<sdk::Location>{};
+  }
+}
+
+Task<std::optional<std::string>> LanguageManager::SwitchSourceHeaderAsync(std::string uri) {
+  const std::string canonical = NormalizeUri(uri);
+  if (canonical.empty()) {
+    co_return std::nullopt;
+  }
+
+  // First ask the active language server (e.g. clangd/clice textDocument/switchSourceHeader).
+  if (const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+      doc && impl_->IsSemanticDocumentUri(canonical)) {
+    std::string primary_id;
+    std::shared_ptr<sdk::LanguageProvider> provider;
+    {
+      std::lock_guard lock(impl_->mutex);
+      primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+      if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+        provider = it->second->provider;
+      }
+    }
+    if (provider && co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+      try {
+        if (auto switched = co_await provider->SwitchSourceHeaderAsync(canonical); switched && !switched->empty()) {
+          const std::string norm = NormalizeUri(*switched);
+          if (!norm.empty() && norm != canonical) {
+            co_return norm;
+          }
+        }
+      } catch (...) {
+      }
+    }
+  }
+
+  // Heuristic sibling/mirror fallback for C/C++/Objective-C files when LSP is inactive or unavailable.
+  auto lower_ascii = [](std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char ch : s) {
+      out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+  };
+  auto split_segments = [](std::string_view rel) {
+    std::vector<std::string> segs;
+    std::size_t pos = 0;
+    while (pos < rel.size()) {
+      const std::size_t sep = rel.find_first_of("/\\", pos);
+      const std::string_view part =
+          (sep == std::string_view::npos) ? rel.substr(pos) : rel.substr(pos, sep - pos);
+      if (!part.empty()) {
+        segs.emplace_back(part);
+      }
+      if (sep == std::string_view::npos) {
+        break;
+      }
+      pos = sep + 1;
+    }
+    return segs;
+  };
+
+  constexpr std::array<std::string_view, 6> kHeaderExts{"h", "hpp", "hh", "hxx", "inl", "tpp"};
+  constexpr std::array<std::string_view, 6> kSourceExts{"cpp", "cc", "cxx", "c", "mm", "m"};
+
+  const std::string cur_ext = ExtractExtension(canonical);
+  const bool is_header = std::find(kHeaderExts.begin(), kHeaderExts.end(), cur_ext) != kHeaderExts.end();
+  const bool is_source = !is_header && (std::find(kSourceExts.begin(), kSourceExts.end(), cur_ext) != kSourceExts.end());
+  if (!is_header && !is_source) {
+    co_return std::nullopt;
+  }
+
+  const std::vector<std::string_view> target_exts =
+      is_header ? std::vector<std::string_view>{"cpp", "cc", "cxx", "c", "mm", "m"}
+                : std::vector<std::string_view>{"h", "hpp", "hh", "hxx", "inl"};
+
+  const std::size_t last_slash = canonical.find_last_of('/');
+  if (last_slash == std::string::npos || last_slash + 1 >= canonical.size()) {
+    co_return std::nullopt;
+  }
+  const std::string parent_uri = canonical.substr(0, last_slash);
+  const std::string filename = canonical.substr(last_slash + 1);
+  const std::size_t dot_pos = filename.rfind('.');
+  if (dot_pos == std::string::npos || dot_pos == 0) {
+    co_return std::nullopt;
+  }
+  const std::string stem = filename.substr(0, dot_pos);
+  const std::string stem_lower = lower_ascii(stem);
+
+  auto try_local_exists = [](const std::filesystem::path& p) -> std::optional<std::string> {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(p, ec)) {
+      return LocalPathToUri(p.lexically_normal().string());
+    }
+    return std::nullopt;
+  };
+
+  // Priority 1: Same-directory sibling file.
+  const auto local_opt = UriToLocalPath(canonical);
+  if (local_opt) {
+    const std::filesystem::path dir = std::filesystem::path(*local_opt).parent_path();
+    for (std::string_view ext : target_exts) {
+      if (auto found = try_local_exists(dir / (stem + "." + std::string(ext))); found && *found != canonical) {
+        co_return found;
+      }
+    }
+  } else if (impl_->vfs) {
+    for (std::string_view ext : target_exts) {
+      const std::string cand_uri = NormalizeUri(parent_uri + "/" + stem + "." + std::string(ext));
+      if (cand_uri == canonical) {
+        continue;
+      }
+      auto resolved = co_await impl_->vfs->ResolveAsync(cand_uri);
+      if (resolved.Succeeded() && resolved.Value()) {
+        auto st = co_await resolved.Value()->StatAsync();
+        if (st.Succeeded() && st.Value().kind == VirtualFileKind::File) {
+          co_return cand_uri;
+        }
+      }
+    }
+  }
+
+  // Priority 2: Workspace PathIndex search (handles include/<pkg>/foo.h <-> src/core/foo.cpp).
+  if (impl_->path_index) {
+    const auto all_files = impl_->path_index->AllFiles();
+    std::string cur_rel;
+    for (const auto& entry : all_files) {
+      if (NormalizeUri(entry.uri) == canonical) {
+        cur_rel = entry.relative_path;
+        break;
+      }
+    }
+    const auto cur_segs = split_segments(cur_rel);
+    std::vector<std::string> cur_dirs;
+    if (cur_segs.size() > 1) {
+      cur_dirs.assign(cur_segs.begin(), cur_segs.end() - 1);
+    }
+
+    int best_score = -1;
+    std::string best_uri;
+    for (const auto& entry : all_files) {
+      const std::string cand_uri = NormalizeUri(entry.uri);
+      if (cand_uri == canonical) {
+        continue;
+      }
+      const std::string cand_ext = ExtractExtension(entry.file_name);
+      const auto ext_it = std::find(target_exts.begin(), target_exts.end(), cand_ext);
+      if (ext_it == target_exts.end()) {
+        continue;
+      }
+      const std::size_t cand_dot = entry.file_name.rfind('.');
+      if (cand_dot == std::string::npos || cand_dot == 0) {
+        continue;
+      }
+      const std::string cand_stem = entry.file_name.substr(0, cand_dot);
+      if (lower_ascii(cand_stem) != stem_lower) {
+        continue;
+      }
+
+      int score = 100 - static_cast<int>(ext_it - target_exts.begin()) * 4;
+      if (cand_stem == stem) {
+        score += 40;
+      }
+      const auto cand_segs = split_segments(entry.relative_path);
+      std::vector<std::string> cand_dirs;
+      if (cand_segs.size() > 1) {
+        cand_dirs.assign(cand_segs.begin(), cand_segs.end() - 1);
+      }
+      if (!cur_dirs.empty() && cand_dirs == cur_dirs) {
+        score += 1000;
+      } else if (!cur_dirs.empty() && !cand_dirs.empty()) {
+        // Count shared trailing directory components (e.g. include/a/b/foo.h <-> src/a/b/foo.cpp).
+        std::size_t shared_tail = 0;
+        while (shared_tail < cur_dirs.size() && shared_tail < cand_dirs.size() &&
+               lower_ascii(cur_dirs[cur_dirs.size() - 1 - shared_tail]) ==
+                   lower_ascii(cand_dirs[cand_dirs.size() - 1 - shared_tail])) {
+          ++shared_tail;
+        }
+        score += static_cast<int>(shared_tail) * 200;
+        const std::string cur_top = lower_ascii(cur_dirs.front());
+        const std::string cand_top = lower_ascii(cand_dirs.front());
+        const bool mirror_top =
+            ((cur_top == "include" || cur_top == "inc") && (cand_top == "src" || cand_top == "source" || cand_top == "lib")) ||
+            ((cand_top == "include" || cand_top == "inc") && (cur_top == "src" || cur_top == "source" || cur_top == "lib"));
+        if (mirror_top) {
+          score += 120;
+        }
+      }
+      if (score > best_score) {
+        best_score = score;
+        best_uri = cand_uri;
+      }
+    }
+    if (!best_uri.empty()) {
+      co_return best_uri;
+    }
+  }
+
+  // Priority 3: Direct local include/ <-> src/ path substitution (works in SingleFile mode too).
+  if (local_opt) {
+    std::string normalized_local = *local_opt;
+    std::replace(normalized_local.begin(), normalized_local.end(), '\\', '/');
+    const std::filesystem::path dir = std::filesystem::path(*local_opt).parent_path();
+    std::vector<std::filesystem::path> candidate_dirs;
+    const std::array<std::pair<std::string_view, std::string_view>, 4> swaps{{
+        {"/include/", "/src/"},
+        {"/inc/", "/src/"},
+        {"/src/", "/include/"},
+        {"/src/", "/inc/"},
+    }};
+    for (const auto& [from, to] : swaps) {
+      if (const std::size_t idx = normalized_local.rfind(from); idx != std::string::npos) {
+        std::string swapped = normalized_local.substr(0, idx) + std::string(to) +
+                              normalized_local.substr(idx + from.size());
+        candidate_dirs.push_back(std::filesystem::path(swapped).parent_path());
+      }
+    }
+    candidate_dirs.push_back(dir.parent_path() / (is_header ? "src" : "include"));
+    for (const auto& cand_dir : candidate_dirs) {
+      for (std::string_view ext : target_exts) {
+        if (auto found = try_local_exists(cand_dir / (stem + "." + std::string(ext))); found && *found != canonical) {
+          co_return found;
+        }
+      }
+    }
+  }
+
+  co_return std::nullopt;
+}
+
+Task<std::vector<sdk::CallHierarchyItem>> LanguageManager::PrepareCallHierarchyAsync(std::string uri,
+    TextPosition position) {
+  const std::string canonical = NormalizeUri(uri);
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  if (!doc || !impl_->IsSemanticDocumentUri(canonical)) {
+    co_return std::vector<sdk::CallHierarchyItem>{};
+  }
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(doc->language_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider || !co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, doc->language_id)) {
+    co_return std::vector<sdk::CallHierarchyItem>{};
+  }
+  try {
+    co_return co_await provider->PrepareCallHierarchyAsync(canonical, position);
+  } catch (...) {
+    co_return std::vector<sdk::CallHierarchyItem>{};
+  }
+}
+
+Task<std::vector<sdk::CallHierarchyCall>> LanguageManager::IncomingCallsAsync(sdk::CallHierarchyItem item) {
+  const std::string canonical = NormalizeUri(item.uri);
+  if (canonical.empty()) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  item.uri = canonical;
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  const std::string lang_id = doc
+                                  ? doc->language_id
+                                  : (impl_->documents ? impl_->documents->DetectLanguageForPath(canonical)
+                                                      : DocumentManager::DetectLanguageId(canonical));
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(lang_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  const bool ready = doc ? co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, lang_id)
+                         : co_await Impl::EnsureProviderActiveAsync(impl_, primary_id, lang_id);
+  if (!ready) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  try {
+    co_return co_await provider->IncomingCallsAsync(std::move(item));
+  } catch (...) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+}
+
+Task<std::vector<sdk::CallHierarchyCall>> LanguageManager::OutgoingCallsAsync(sdk::CallHierarchyItem item) {
+  const std::string canonical = NormalizeUri(item.uri);
+  if (canonical.empty()) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  item.uri = canonical;
+  const auto doc = impl_->documents ? impl_->documents->Find(canonical) : nullptr;
+  const std::string lang_id = doc
+                                  ? doc->language_id
+                                  : (impl_->documents ? impl_->documents->DetectLanguageForPath(canonical)
+                                                      : DocumentManager::DetectLanguageId(canonical));
+  std::string primary_id;
+  std::shared_ptr<sdk::LanguageProvider> provider;
+  {
+    std::lock_guard lock(impl_->mutex);
+    primary_id = impl_->ResolvePrimaryIdLocked(lang_id);
+    if (const auto it = impl_->providers.find(primary_id); it != impl_->providers.end()) {
+      provider = it->second->provider;
+    }
+  }
+  if (!provider) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  const bool ready = doc ? co_await Impl::EnsureDocumentSyncedAsync(impl_, primary_id, canonical, lang_id)
+                         : co_await Impl::EnsureProviderActiveAsync(impl_, primary_id, lang_id);
+  if (!ready) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  try {
+    co_return co_await provider->OutgoingCallsAsync(std::move(item));
+  } catch (...) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
   }
 }
 

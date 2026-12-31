@@ -456,6 +456,82 @@ std::vector<sdk::Location> ParseLocations(const Json& result) {
   return out;
 }
 
+std::optional<sdk::CallHierarchyItem> ParseCallHierarchyItem(const Json& obj) {
+  if (!obj.is_object() || !obj.contains("name") || !obj["name"].is_string() ||
+      !obj.contains("uri") || !obj["uri"].is_string()) {
+    return std::nullopt;
+  }
+  sdk::CallHierarchyItem item;
+  item.name = obj["name"].get<std::string>();
+  if (obj.contains("detail") && obj["detail"].is_string()) {
+    item.detail = obj["detail"].get<std::string>();
+  }
+  if (obj.contains("kind") && obj["kind"].is_number_unsigned()) {
+    item.kind = obj["kind"].get<std::uint32_t>();
+  }
+  item.uri = NormalizeLspUri(obj["uri"].get<std::string>());
+  if (obj.contains("range") && obj["range"].is_object()) {
+    item.range = ParseRange(obj["range"]);
+  }
+  if (obj.contains("selectionRange") && obj["selectionRange"].is_object()) {
+    item.selection_range = ParseRange(obj["selectionRange"]);
+  } else {
+    item.selection_range = item.range;
+  }
+  if (obj.contains("data") && !obj["data"].is_null()) {
+    item.opaque_data_json = obj["data"].dump();
+  }
+  return item;
+}
+
+Json SerializeCallHierarchyItem(const sdk::CallHierarchyItem& item) {
+  Json obj{
+      {"name", item.name},
+      {"kind", item.kind},
+      {"uri", NormalizeLspUri(item.uri)},
+      {"range", SerializeRange(item.range)},
+      {"selectionRange", SerializeRange(item.selection_range)},
+  };
+  if (!item.detail.empty()) {
+    obj["detail"] = item.detail;
+  }
+  if (!item.opaque_data_json.empty()) {
+    Json parsed = Json::parse(item.opaque_data_json, nullptr, false);
+    if (!parsed.is_discarded()) {
+      obj["data"] = std::move(parsed);
+    }
+  }
+  return obj;
+}
+
+std::vector<sdk::CallHierarchyCall> ParseCallHierarchyCalls(const Json& arr, std::string_view item_key) {
+  std::vector<sdk::CallHierarchyCall> out;
+  if (!arr.is_array()) {
+    return out;
+  }
+  const std::string key(item_key);
+  for (const auto& entry : arr) {
+    if (!entry.is_object() || !entry.contains(key)) {
+      continue;
+    }
+    auto parsed_item = ParseCallHierarchyItem(entry[key]);
+    if (!parsed_item) {
+      continue;
+    }
+    sdk::CallHierarchyCall call;
+    call.item = std::move(*parsed_item);
+    if (entry.contains("fromRanges") && entry["fromRanges"].is_array()) {
+      for (const auto& r : entry["fromRanges"]) {
+        if (r.is_object()) {
+          call.from_ranges.push_back(ParseRange(r));
+        }
+      }
+    }
+    out.push_back(std::move(call));
+  }
+  return out;
+}
+
 std::vector<sdk::FileTextEdits> ParseWorkspaceEdit(const Json& we) {
   std::vector<sdk::FileTextEdits> out;
   if (!we.is_object()) {
@@ -672,6 +748,9 @@ struct LspSession final : std::enable_shared_from_this<LspSession> {
   bool supports_range_formatting = false;
   bool supports_completion_resolve = false;
   bool supports_workspace_symbols = false;
+  bool supports_implementation = false;
+  bool supports_type_definition = false;
+  bool supports_call_hierarchy = false;
   std::vector<sdk::SemanticTokenKind> semantic_legend_types;
   std::vector<std::uint32_t> semantic_legend_modifiers;
   std::vector<std::string> trigger_characters;
@@ -1215,6 +1294,9 @@ Json BuildLspInitializeParams() {
   text_document["signatureHelp"] = std::move(sig_help);
 
   text_document["definition"] = Json{{"linkSupport", true}};
+  text_document["implementation"] = Json{{"linkSupport", true}};
+  text_document["typeDefinition"] = Json{{"linkSupport", true}};
+  text_document["callHierarchy"] = Json{{"dynamicRegistration", false}};
   text_document["references"] = Json::object();
   text_document["documentHighlight"] = Json::object();
   text_document["rename"] = Json{{"prepareSupport", false}};
@@ -1524,6 +1606,18 @@ Task<sdk::Subscription<>> LspLanguageAdapter::SubscribeEventsAsync(sdk::Language
     if (caps.contains("workspaceSymbolProvider")) {
       const auto& wsp = caps["workspaceSymbolProvider"];
       session->supports_workspace_symbols = !(wsp.is_null() || (wsp.is_boolean() && !wsp.get<bool>()));
+    }
+    if (caps.contains("implementationProvider")) {
+      const auto& imp = caps["implementationProvider"];
+      session->supports_implementation = !(imp.is_null() || (imp.is_boolean() && !imp.get<bool>()));
+    }
+    if (caps.contains("typeDefinitionProvider")) {
+      const auto& tdp = caps["typeDefinitionProvider"];
+      session->supports_type_definition = !(tdp.is_null() || (tdp.is_boolean() && !tdp.get<bool>()));
+    }
+    if (caps.contains("callHierarchyProvider")) {
+      const auto& chp = caps["callHierarchyProvider"];
+      session->supports_call_hierarchy = !(chp.is_null() || (chp.is_boolean() && !chp.get<bool>()));
     }
     if (caps.contains("signatureHelpProvider") && !caps["signatureHelpProvider"].is_null()) {
       const auto& shp = caps["signatureHelpProvider"];
@@ -2040,6 +2134,194 @@ Task<std::vector<sdk::Location>> LspLanguageAdapter::DefinitionAsync(std::string
   (void)uri;
   (void)position;
   co_return std::vector<sdk::Location>{};
+#endif
+}
+
+Task<std::vector<sdk::Location>> LspLanguageAdapter::ImplementationAsync(std::string uri, sdk::TextPosition position) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return std::vector<sdk::Location>{};
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_implementation;
+  }
+  if (!supported) {
+    co_return std::vector<sdk::Location>{};
+  }
+  auto res = co_await session->SendRequestAsync(
+      "textDocument/implementation",
+      Json{
+          {"textDocument", Json{{"uri", NormalizeLspUri(uri)}}},
+          {"position", SerializePosition(position)},
+      }
+  );
+  if (!res) {
+    co_return std::vector<sdk::Location>{};
+  }
+  co_return ParseLocations(*res);
+#else
+  (void)uri;
+  (void)position;
+  co_return std::vector<sdk::Location>{};
+#endif
+}
+
+Task<std::vector<sdk::Location>> LspLanguageAdapter::TypeDefinitionAsync(std::string uri, sdk::TextPosition position) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return std::vector<sdk::Location>{};
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_type_definition;
+  }
+  if (!supported) {
+    co_return std::vector<sdk::Location>{};
+  }
+  auto res = co_await session->SendRequestAsync(
+      "textDocument/typeDefinition",
+      Json{
+          {"textDocument", Json{{"uri", NormalizeLspUri(uri)}}},
+          {"position", SerializePosition(position)},
+      }
+  );
+  if (!res) {
+    co_return std::vector<sdk::Location>{};
+  }
+  co_return ParseLocations(*res);
+#else
+  (void)uri;
+  (void)position;
+  co_return std::vector<sdk::Location>{};
+#endif
+}
+
+Task<std::optional<std::string>> LspLanguageAdapter::SwitchSourceHeaderAsync(std::string uri) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return std::nullopt;
+  }
+  auto res = co_await session->SendRequestAsync(
+      "textDocument/switchSourceHeader",
+      Json{{"uri", NormalizeLspUri(uri)}}
+  );
+  if (!res || !res->is_string()) {
+    co_return std::nullopt;
+  }
+  const std::string target = res->get<std::string>();
+  if (target.empty()) {
+    co_return std::nullopt;
+  }
+  co_return NormalizeLspUri(target);
+#else
+  (void)uri;
+  co_return std::nullopt;
+#endif
+}
+
+Task<std::vector<sdk::CallHierarchyItem>> LspLanguageAdapter::PrepareCallHierarchyAsync(std::string uri,
+    sdk::TextPosition position) {
+  std::vector<sdk::CallHierarchyItem> out;
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return out;
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_call_hierarchy;
+  }
+  if (!supported) {
+    co_return out;
+  }
+  auto res = co_await session->SendRequestAsync(
+      "textDocument/prepareCallHierarchy",
+      Json{
+          {"textDocument", Json{{"uri", NormalizeLspUri(uri)}}},
+          {"position", SerializePosition(position)},
+      }
+  );
+  if (!res || res->is_null()) {
+    co_return out;
+  }
+  if (res->is_array()) {
+    for (const auto& entry : *res) {
+      if (auto parsed = ParseCallHierarchyItem(entry)) {
+        out.push_back(std::move(*parsed));
+      }
+    }
+  } else if (res->is_object()) {
+    if (auto parsed = ParseCallHierarchyItem(*res)) {
+      out.push_back(std::move(*parsed));
+    }
+  }
+#else
+  (void)uri;
+  (void)position;
+#endif
+  co_return out;
+}
+
+Task<std::vector<sdk::CallHierarchyCall>> LspLanguageAdapter::IncomingCallsAsync(sdk::CallHierarchyItem item) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_call_hierarchy;
+  }
+  if (!supported) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  auto res = co_await session->SendRequestAsync(
+      "callHierarchy/incomingCalls",
+      Json{{"item", SerializeCallHierarchyItem(item)}}
+  );
+  if (!res) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  co_return ParseCallHierarchyCalls(*res, "from");
+#else
+  (void)item;
+  co_return std::vector<sdk::CallHierarchyCall>{};
+#endif
+}
+
+Task<std::vector<sdk::CallHierarchyCall>> LspLanguageAdapter::OutgoingCallsAsync(sdk::CallHierarchyItem item) {
+#if !defined(__EMSCRIPTEN__)
+  auto session = impl_->CurrentSession();
+  if (!session) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  bool supported = false;
+  {
+    std::lock_guard lock(session->cap_mutex);
+    supported = session->supports_call_hierarchy;
+  }
+  if (!supported) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  auto res = co_await session->SendRequestAsync(
+      "callHierarchy/outgoingCalls",
+      Json{{"item", SerializeCallHierarchyItem(item)}}
+  );
+  if (!res) {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  co_return ParseCallHierarchyCalls(*res, "to");
+#else
+  (void)item;
+  co_return std::vector<sdk::CallHierarchyCall>{};
 #endif
 }
 

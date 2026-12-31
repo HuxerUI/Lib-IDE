@@ -69,6 +69,10 @@ KeymapPreset BuildJetBrainsPreset() {
     b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
     b["ide.language.signatureHelp"] = {Chord(Key::P, Primary())};
     b["ide.language.gotoDefinition"] = {Chord(Key::B, Primary())};
+    b["ide.language.gotoImplementation"] = {Chord(Key::B, Primary(false, true))};
+    b["ide.language.gotoTypeDefinition"] = {Chord(Key::B, Primary(true))};
+    b["ide.language.switchSourceHeader"] = {Chord(Key::O, KeyModifiers{.alt = true})};
+    b["ide.language.callHierarchy"] = {Chord(Key::H, KeyModifiers{.control = true, .alt = true})};
     b["ide.language.findReferences"] = {Chord(Key::F7, KeyModifiers{.alt = true})};
     b["ide.language.rename"] = {Chord(Key::F6, KeyModifiers{.shift = true})};
     b["ide.language.codeActions"] = {Chord(Key::Enter, KeyModifiers{.alt = true})};
@@ -143,6 +147,10 @@ KeymapPreset BuildJetBrainsPreset() {
     b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
     b["ide.language.signatureHelp"] = {Chord(Key::P, KeyModifiers{.control = true})};
     b["ide.language.gotoDefinition"] = {Chord(Key::B, KeyModifiers{.control = true})};
+    b["ide.language.gotoImplementation"] = {Chord(Key::B, KeyModifiers{.control = true, .alt = true})};
+    b["ide.language.gotoTypeDefinition"] = {Chord(Key::B, KeyModifiers{.shift = true, .control = true})};
+    b["ide.language.switchSourceHeader"] = {Chord(Key::O, KeyModifiers{.alt = true})};
+    b["ide.language.callHierarchy"] = {Chord(Key::H, KeyModifiers{.control = true, .alt = true})};
     b["ide.language.findReferences"] = {Chord(Key::F7, KeyModifiers{.alt = true})};
     b["ide.language.rename"] = {Chord(Key::F6, KeyModifiers{.shift = true})};
     b["ide.language.codeActions"] = {Chord(Key::Enter, KeyModifiers{.alt = true})};
@@ -229,6 +237,10 @@ KeymapPreset BuildVsCodePreset() {
   b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
   b["ide.language.signatureHelp"] = {Chord(Key::Space, Primary(true))};
   b["ide.language.gotoDefinition"] = {Chord(Key::F12, KeyModifiers{})};
+  b["ide.language.gotoImplementation"] = {Chord(Key::F12, Primary())};
+  b["ide.language.gotoTypeDefinition"] = {Chord(Key::F12, Primary(true))};
+  b["ide.language.switchSourceHeader"] = {Chord(Key::O, KeyModifiers{.alt = true})};
+  b["ide.language.callHierarchy"] = {Chord(Key::H, KeyModifiers{.shift = true, .alt = true})};
   b["ide.language.findReferences"] = {Chord(Key::F12, KeyModifiers{.shift = true})};
   b["ide.language.rename"] = {Chord(Key::F2, KeyModifiers{})};
   b["ide.language.codeActions"] = {Chord(Key::Period, Primary())};
@@ -311,6 +323,15 @@ KeymapPreset BuildXcodePreset() {
   b["ide.language.signatureHelp"] = {Chord(Key::Space, Primary(true))};
   b["ide.language.gotoDefinition"] = {IsMacOsDesktop() ? Chord(Key::J, KeyModifiers{.control = true, .meta = true})
                                                        : Chord(Key::F12, KeyModifiers{})};
+  b["ide.language.gotoImplementation"] = {IsMacOsDesktop()
+                                              ? Chord(Key::J, KeyModifiers{.shift = true, .control = true, .meta = true})
+                                              : Chord(Key::F12, KeyModifiers{.control = true})};
+  b["ide.language.gotoTypeDefinition"] = {Chord(Key::F12, Primary(true))};
+  b["ide.language.switchSourceHeader"] = {IsMacOsDesktop()
+                                              ? Chord(Key::ArrowUp, KeyModifiers{.control = true, .meta = true})
+                                              : Chord(Key::O, KeyModifiers{.alt = true})};
+  b["ide.language.callHierarchy"] = {IsMacOsDesktop() ? Chord(Key::H, KeyModifiers{.control = true, .meta = true})
+                                                      : Chord(Key::H, KeyModifiers{.shift = true, .alt = true})};
   b["ide.language.findReferences"] = {Chord(Key::F12, KeyModifiers{.shift = true})};
   b["ide.language.rename"] = {IsMacOsDesktop() ? Chord(Key::E, KeyModifiers{.shift = true, .control = true, .meta = true})
                                                : Chord(Key::F2, KeyModifiers{})};
@@ -395,6 +416,10 @@ KeymapPreset BuildSublimePreset() {
   b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
   b["ide.language.signatureHelp"] = {Chord(Key::Space, Primary(true))};
   b["ide.language.gotoDefinition"] = {Chord(Key::F12, KeyModifiers{})};
+  b["ide.language.gotoImplementation"] = {Chord(Key::F12, Primary())};
+  b["ide.language.gotoTypeDefinition"] = {Chord(Key::F12, Primary(true))};
+  b["ide.language.switchSourceHeader"] = {Chord(Key::O, KeyModifiers{.alt = true})};
+  b["ide.language.callHierarchy"] = {Chord(Key::H, KeyModifiers{.shift = true, .alt = true})};
   b["ide.language.findReferences"] = {Chord(Key::F12, KeyModifiers{.shift = true})};
   b["ide.language.rename"] = {Chord(Key::F2, KeyModifiers{})};
   b["ide.language.codeActions"] = {Chord(Key::Enter, KeyModifiers{.alt = true})};

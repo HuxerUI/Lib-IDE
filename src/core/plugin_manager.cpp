@@ -489,6 +489,31 @@ public:
     co_return co_await box_->Acquire().DefinitionAsync(std::move(uri), position);
   }
 
+  Task<std::vector<sdk::Location>> ImplementationAsync(std::string uri, sdk::TextPosition position) override {
+    co_return co_await box_->Acquire().ImplementationAsync(std::move(uri), position);
+  }
+
+  Task<std::vector<sdk::Location>> TypeDefinitionAsync(std::string uri, sdk::TextPosition position) override {
+    co_return co_await box_->Acquire().TypeDefinitionAsync(std::move(uri), position);
+  }
+
+  Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string uri) override {
+    co_return co_await box_->Acquire().SwitchSourceHeaderAsync(std::move(uri));
+  }
+
+  Task<std::vector<sdk::CallHierarchyItem>> PrepareCallHierarchyAsync(std::string uri,
+      sdk::TextPosition position) override {
+    co_return co_await box_->Acquire().PrepareCallHierarchyAsync(std::move(uri), position);
+  }
+
+  Task<std::vector<sdk::CallHierarchyCall>> IncomingCallsAsync(sdk::CallHierarchyItem item) override {
+    co_return co_await box_->Acquire().IncomingCallsAsync(std::move(item));
+  }
+
+  Task<std::vector<sdk::CallHierarchyCall>> OutgoingCallsAsync(sdk::CallHierarchyItem item) override {
+    co_return co_await box_->Acquire().OutgoingCallsAsync(std::move(item));
+  }
+
   Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition position,
       bool include_declaration) override {
     co_return co_await box_->Acquire().ReferencesAsync(std::move(uri), position, include_declaration);

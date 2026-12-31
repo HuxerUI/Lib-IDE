@@ -111,6 +111,24 @@ public:
   Task<std::vector<sdk::Location>> DefinitionAsync(std::string, sdk::TextPosition) override {
     co_return std::vector<sdk::Location>{};
   }
+  Task<std::vector<sdk::Location>> ImplementationAsync(std::string, sdk::TextPosition) override {
+    co_return std::vector<sdk::Location>{};
+  }
+  Task<std::vector<sdk::Location>> TypeDefinitionAsync(std::string, sdk::TextPosition) override {
+    co_return std::vector<sdk::Location>{};
+  }
+  Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string) override {
+    co_return std::nullopt;
+  }
+  Task<std::vector<sdk::CallHierarchyItem>> PrepareCallHierarchyAsync(std::string, sdk::TextPosition) override {
+    co_return std::vector<sdk::CallHierarchyItem>{};
+  }
+  Task<std::vector<sdk::CallHierarchyCall>> IncomingCallsAsync(sdk::CallHierarchyItem) override {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
+  Task<std::vector<sdk::CallHierarchyCall>> OutgoingCallsAsync(sdk::CallHierarchyItem) override {
+    co_return std::vector<sdk::CallHierarchyCall>{};
+  }
   Task<std::vector<sdk::Location>> ReferencesAsync(std::string, sdk::TextPosition, bool) override {
     co_return std::vector<sdk::Location>{};
   }

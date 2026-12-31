@@ -3508,6 +3508,63 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     });
   };
 
+  auto invoke_goto_impl = [runtime, uri, tasks, current_cursor_pos, hover_overlay, locations_overlay,
+                           code_actions_overlay]() {
+    const TextPosition pos = current_cursor_pos();
+    hover_overlay = std::nullopt;
+    code_actions_overlay = std::nullopt;
+    tasks.Launch([runtime, uri, pos, locations_overlay]() -> Task<void> {
+      namespace s = ::huxerui_ide::strings;
+      auto locs = co_await runtime->Languages()->ImplementationAsync(uri, pos);
+      if (locs.empty()) {
+        runtime->Workbench()->SetStatusMessage(s::msg_no_implementation, false);
+        co_return;
+      }
+      if (locs.size() == 1U) {
+        (void)co_await runtime->OpenFileAtPositionAsync(locs.front().uri, locs.front().range.start);
+        co_return;
+      }
+      locations_overlay = LocationsOverlayPayload{.title = "Implementations", .locations = std::move(locs)};
+    });
+  };
+
+  auto invoke_goto_type_def = [runtime, uri, tasks, current_cursor_pos, hover_overlay, locations_overlay,
+                               code_actions_overlay]() {
+    const TextPosition pos = current_cursor_pos();
+    hover_overlay = std::nullopt;
+    code_actions_overlay = std::nullopt;
+    tasks.Launch([runtime, uri, pos, locations_overlay]() -> Task<void> {
+      namespace s = ::huxerui_ide::strings;
+      auto locs = co_await runtime->Languages()->TypeDefinitionAsync(uri, pos);
+      if (locs.empty()) {
+        runtime->Workbench()->SetStatusMessage(s::msg_no_type_definition, false);
+        co_return;
+      }
+      if (locs.size() == 1U) {
+        (void)co_await runtime->OpenFileAtPositionAsync(locs.front().uri, locs.front().range.start);
+        co_return;
+      }
+      locations_overlay = LocationsOverlayPayload{.title = "Type Definitions", .locations = std::move(locs)};
+    });
+  };
+
+  auto invoke_call_hierarchy = [runtime, uri, tasks, current_cursor_pos, hover_overlay, locations_overlay,
+                                code_actions_overlay]() {
+    const TextPosition pos = current_cursor_pos();
+    hover_overlay = std::nullopt;
+    locations_overlay = std::nullopt;
+    code_actions_overlay = std::nullopt;
+    tasks.Launch([runtime, uri, pos]() -> Task<void> {
+      namespace s = ::huxerui_ide::strings;
+      auto items = co_await runtime->Languages()->PrepareCallHierarchyAsync(uri, pos);
+      if (items.empty()) {
+        runtime->Workbench()->SetStatusMessage(s::msg_call_hierarchy_unavailable, false);
+        co_return;
+      }
+      detail::RuntimeInternal::ShowCallHierarchy(*runtime, std::move(items), detail::CallHierarchyDirection::Incoming);
+    });
+  };
+
   auto invoke_find_refs = [runtime, uri, tasks, current_cursor_pos, hover_overlay, locations_overlay,
                            code_actions_overlay]() {
     const TextPosition pos = current_cursor_pos();
@@ -3586,8 +3643,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
 
   Lifecycle([runtime, uri, norm_uri, doc, cached, controller, state, tasks, loading_large, semantic_deco, inlay_deco,
              publish_diagnostics, publish_debug, publish_git_gutter, schedule_git_diff_recompute, refresh_conflicts,
-             invoke_show_hover, invoke_goto_def, invoke_find_refs, invoke_rename, invoke_quick_fix,
-             invoke_signature_help, invoke_format_document, dismiss_editor_overlays] {
+             invoke_show_hover, invoke_goto_def, invoke_goto_impl, invoke_goto_type_def, invoke_call_hierarchy,
+             invoke_find_refs, invoke_rename, invoke_quick_fix, invoke_signature_help, invoke_format_document,
+             dismiss_editor_overlays] {
     // Asynchronous zero-copy mmap open for large files (> policy threshold) once per URI lifetime.
     if (doc->is_large_file && !cached->loaded_from_disk) {
       tasks.Launch([runtime, uri, doc, controller, loading_large]() -> Task<void> {
@@ -3672,6 +3730,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
             .trigger_completion = [controller]() { (void)controller.TriggerCompletion(); },
             .show_hover = invoke_show_hover,
             .goto_definition = invoke_goto_def,
+            .goto_implementation = invoke_goto_impl,
+            .goto_type_definition = invoke_goto_type_def,
+            .show_call_hierarchy = invoke_call_hierarchy,
             .find_references = invoke_find_refs,
             .rename_symbol = invoke_rename,
             .quick_fix = invoke_quick_fix,
@@ -3925,8 +3986,13 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                       publish_git_gutter();
                       publish_debug();
                       // Install streamlined high-frequency IDE right-click context menu on the mounted editor session.
+                      const std::string ext_lower = ExtractExtension(uri);
+                      const bool is_c_family =
+                          (ext_lower == "h" || ext_lower == "hpp" || ext_lower == "hh" || ext_lower == "hxx" ||
+                           ext_lower == "inl" || ext_lower == "tpp" || ext_lower == "cpp" || ext_lower == "cc" ||
+                           ext_lower == "cxx" || ext_lower == "c" || ext_lower == "mm" || ext_lower == "m");
                       (void)controller.SetContextMenuItemProvider(
-                          [runtime, state, is_read_only, is_synthetic](const ce::ContextMenuRequest& req) {
+                          [runtime, state, is_read_only, is_synthetic, is_c_family](const ce::ContextMenuRequest& req) {
                             namespace s = ::huxerui_ide::strings;
                             std::vector<ce::ContextMenuSection> sections;
                             if (!req.link_target.empty()) {
@@ -3940,28 +4006,50 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                             const auto sc = [&](std::string_view cmd_id) {
                               return runtime->Commands()->ShortcutLabel(cmd_id);
                             };
-                            sections.push_back(ce::ContextMenuSection{
-                                .items = {
-                                    {.id = "ide.lang.def",
-                                     .label = GetIdeString(runtime.get(), s::cmd_lang_definition, "Go to Definition"),
-                                     .secondary_label = sc("ide.language.gotoDefinition")},
-                                    {.id = "ide.lang.refs",
-                                     .label = GetIdeString(runtime.get(), s::cmd_lang_references, "Find All References"),
-                                     .secondary_label = sc("ide.language.findReferences")},
-                                    {.id = "ide.lang.rename",
-                                     .label = GetIdeString(runtime.get(), s::cmd_lang_rename, "Rename Symbol"),
-                                     .secondary_label = sc("ide.language.rename"),
-                                     .enabled = !is_read_only},
-                                    {.id = "ide.lang.fix",
-                                     .label = GetIdeString(runtime.get(), s::editor_quick_fix_ellipsis, "Quick Fix..."),
-                                     .secondary_label = sc("ide.language.codeActions"),
-                                     .enabled = !is_read_only},
-                                    {.id = "ide.lang.format",
-                                     .label = GetIdeString(runtime.get(), s::cmd_lang_format, "Format Document"),
-                                     .secondary_label = sc("ide.language.formatDocument"),
-                                     .enabled = !is_read_only},
-                                },
+                            std::vector<ce::ContextMenuItem> lang_items{
+                                {.id = "ide.lang.def",
+                                 .label = GetIdeString(runtime.get(), s::cmd_lang_definition, "Go to Definition"),
+                                 .secondary_label = sc("ide.language.gotoDefinition")},
+                                {.id = "ide.lang.impl",
+                                 .label = GetIdeString(runtime.get(), s::cmd_lang_implementation, "Go to Implementation"),
+                                 .secondary_label = sc("ide.language.gotoImplementation")},
+                                {.id = "ide.lang.typedef",
+                                 .label = GetIdeString(runtime.get(), s::cmd_lang_type_definition, "Go to Type Definition"),
+                                 .secondary_label = sc("ide.language.gotoTypeDefinition")},
+                                {.id = "ide.lang.refs",
+                                 .label = GetIdeString(runtime.get(), s::cmd_lang_references, "Find All References"),
+                                 .secondary_label = sc("ide.language.findReferences")},
+                                {.id = "ide.lang.call_hierarchy",
+                                 .label = GetIdeString(runtime.get(), s::cmd_lang_call_hierarchy, "Show Call Hierarchy"),
+                                 .secondary_label = sc("ide.language.callHierarchy")},
+                            };
+                            if (is_c_family) {
+                              lang_items.push_back({
+                                  .id = "ide.lang.switch_sh",
+                                  .label = GetIdeString(runtime.get(), s::cmd_lang_switch_source_header,
+                                                        "Switch Header / Source"),
+                                  .secondary_label = sc("ide.language.switchSourceHeader"),
+                              });
+                            }
+                            lang_items.push_back({
+                                .id = "ide.lang.rename",
+                                .label = GetIdeString(runtime.get(), s::cmd_lang_rename, "Rename Symbol"),
+                                .secondary_label = sc("ide.language.rename"),
+                                .enabled = !is_read_only,
                             });
+                            lang_items.push_back({
+                                .id = "ide.lang.fix",
+                                .label = GetIdeString(runtime.get(), s::editor_quick_fix_ellipsis, "Quick Fix..."),
+                                .secondary_label = sc("ide.language.codeActions"),
+                                .enabled = !is_read_only,
+                            });
+                            lang_items.push_back({
+                                .id = "ide.lang.format",
+                                .label = GetIdeString(runtime.get(), s::cmd_lang_format, "Format Document"),
+                                .secondary_label = sc("ide.language.formatDocument"),
+                                .enabled = !is_read_only,
+                            });
+                            sections.push_back(ce::ContextMenuSection{.items = std::move(lang_items)});
                             if (!is_synthetic) {
                               std::vector<ce::ContextMenuItem> dbg_items;
                               dbg_items.push_back({.id = "ide.debug.toggle_bp",
@@ -4036,8 +4124,16 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           const std::string& id = ev.item.id;
                           if (id == "ide.lang.def") {
                             (void)runtime->Commands()->Execute("ide.language.gotoDefinition");
+                          } else if (id == "ide.lang.impl") {
+                            (void)runtime->Commands()->Execute("ide.language.gotoImplementation");
+                          } else if (id == "ide.lang.typedef") {
+                            (void)runtime->Commands()->Execute("ide.language.gotoTypeDefinition");
                           } else if (id == "ide.lang.refs") {
                             (void)runtime->Commands()->Execute("ide.language.findReferences");
+                          } else if (id == "ide.lang.call_hierarchy") {
+                            (void)runtime->Commands()->Execute("ide.language.callHierarchy");
+                          } else if (id == "ide.lang.switch_sh") {
+                            (void)runtime->Commands()->Execute("ide.language.switchSourceHeader");
                           } else if (id == "ide.lang.rename") {
                             (void)runtime->Commands()->Execute("ide.language.rename");
                           } else if (id == "ide.lang.fix") {

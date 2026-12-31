@@ -139,6 +139,19 @@ public:
 
   Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, sdk::TextPosition position) override;
 
+  Task<std::vector<sdk::Location>> ImplementationAsync(std::string uri, sdk::TextPosition position) override;
+
+  Task<std::vector<sdk::Location>> TypeDefinitionAsync(std::string uri, sdk::TextPosition position) override;
+
+  Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string uri) override;
+
+  Task<std::vector<sdk::CallHierarchyItem>> PrepareCallHierarchyAsync(std::string uri,
+      sdk::TextPosition position) override;
+
+  Task<std::vector<sdk::CallHierarchyCall>> IncomingCallsAsync(sdk::CallHierarchyItem item) override;
+
+  Task<std::vector<sdk::CallHierarchyCall>> OutgoingCallsAsync(sdk::CallHierarchyItem item) override;
+
   Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, sdk::TextPosition position,
       bool include_declaration) override;
 
@@ -280,15 +293,16 @@ struct WorkspaceEditPreview {
 /// the Problems panel, the Outline panel, and the workbench status bar.
 class LanguageManager final {
 public:
-  /// @brief Constructs a `LanguageManager` bound to workspace, document, VFS, and optional view/task services.
+  /// @brief Constructs a `LanguageManager` bound to workspace, document, VFS, and optional view/index/task services.
   /// @param workspace Shared `WorkspaceService` supplying mounted folder roots.
   /// @param documents Shared `DocumentManager` supplying open document buffers.
   /// @param vfs Shared `VfsRegistry` for URI resolution and closed-file workspace edits.
   /// @param document_views Optional `DocumentViewRegistry` excluding non-code custom viewers from LSP sync.
+  /// @param path_index Optional `PathIndex` supporting non-LSP sibling/header-source switching across workspace folders.
   /// @param task_scope Optional UI-thread `TaskScope` for asynchronous document sync and server tasks.
   LanguageManager(std::shared_ptr<WorkspaceService> workspace, std::shared_ptr<DocumentManager> documents,
       std::shared_ptr<VfsRegistry> vfs, std::shared_ptr<DocumentViewRegistry> document_views = nullptr,
-      std::optional<TaskScope> task_scope = std::nullopt);
+      std::shared_ptr<PathIndex> path_index = nullptr, std::optional<TaskScope> task_scope = std::nullopt);
   LanguageManager(const LanguageManager&) = delete;
   LanguageManager& operator=(const LanguageManager&) = delete;
   ~LanguageManager();
@@ -406,6 +420,24 @@ public:
 
   /// @brief Resolves symbol definition targets at `position` in `uri`.
   Task<std::vector<sdk::Location>> DefinitionAsync(std::string uri, TextPosition position);
+
+  /// @brief Resolves implementation targets for the interface or virtual symbol at `position` in `uri`.
+  Task<std::vector<sdk::Location>> ImplementationAsync(std::string uri, TextPosition position);
+
+  /// @brief Resolves type definition targets for the symbol or expression at `position` in `uri`.
+  Task<std::vector<sdk::Location>> TypeDefinitionAsync(std::string uri, TextPosition position);
+
+  /// @brief Resolves the paired header or source file URI for `uri` via active LSP with heuristic sibling fallback.
+  Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string uri);
+
+  /// @brief Prepares call-hierarchy anchor items for the symbol at `position` in `uri`.
+  Task<std::vector<sdk::CallHierarchyItem>> PrepareCallHierarchyAsync(std::string uri, TextPosition position);
+
+  /// @brief Resolves callers invoking `item`.
+  Task<std::vector<sdk::CallHierarchyCall>> IncomingCallsAsync(sdk::CallHierarchyItem item);
+
+  /// @brief Resolves callees invoked by `item`.
+  Task<std::vector<sdk::CallHierarchyCall>> OutgoingCallsAsync(sdk::CallHierarchyItem item);
 
   /// @brief Finds workspace-wide symbol references at `position` in `uri`.
   Task<std::vector<sdk::Location>> ReferencesAsync(std::string uri, TextPosition position,

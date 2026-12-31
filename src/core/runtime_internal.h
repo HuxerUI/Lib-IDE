@@ -109,6 +109,12 @@ struct ActiveEditorHooks final {
   std::function<void()> show_hover;
   /// Navigates to symbol definition at the active caret.
   std::function<void()> goto_definition;
+  /// Navigates to implementation target(s) for the symbol at the active caret.
+  std::function<void()> goto_implementation;
+  /// Navigates to type definition target(s) for the symbol at the active caret.
+  std::function<void()> goto_type_definition;
+  /// Opens Call Hierarchy for the symbol at the active caret.
+  std::function<void()> show_call_hierarchy;
   /// Lists all symbol references at the active caret.
   std::function<void()> find_references;
   /// Opens the inline rename prompt for the symbol at the active caret.
@@ -499,6 +505,21 @@ struct EffectiveEditorFormatPolicy final {
   bool operator==(const EffectiveEditorFormatPolicy&) const = default;
 };
 
+/// Active Call Hierarchy traversal direction displayed by `CallHierarchyPanelView`.
+enum class CallHierarchyDirection : std::uint8_t {
+  Incoming = 0,
+  Outgoing = 1,
+};
+
+/// Observable root session state powering the on-demand Right-zone Call Hierarchy panel.
+struct CallHierarchySessionState final {
+  std::uint64_t revision = 0;
+  std::vector<sdk::CallHierarchyItem> roots;
+  CallHierarchyDirection direction = CallHierarchyDirection::Incoming;
+
+  bool operator==(const CallHierarchySessionState&) const = default;
+};
+
 /// Active remote Git transfer category reported to the UI chrome.
 enum class GitTransferKind : std::uint8_t {
   None = 0,
@@ -624,6 +645,12 @@ struct RuntimeInternal final {
   static EffectiveEditorFormatPolicy EffectiveFormatPolicyForUri(const IdeRuntime& runtime, std::string_view uri);
   static State<std::uint64_t> ObservableEditorConfigRevision(const IdeRuntime& runtime);
   static void BumpEditorConfigRevision(IdeRuntime& runtime);
+
+  static void ShowCallHierarchy(IdeRuntime& runtime, std::vector<sdk::CallHierarchyItem> roots,
+      CallHierarchyDirection direction = CallHierarchyDirection::Incoming);
+  static void SetCallHierarchyDirection(IdeRuntime& runtime, CallHierarchyDirection direction);
+  static void ClearCallHierarchy(IdeRuntime& runtime);
+  static State<CallHierarchySessionState> ObservableCallHierarchy(const IdeRuntime& runtime);
 
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   static std::shared_ptr<CachedEditorDocument> GetOrCreateEditorEntry(IdeRuntime& runtime,

@@ -202,6 +202,7 @@ struct IdeRuntime::Impl final {
   mutable std::mutex runtime_mutex;
   detail::ReactiveCell<detail::SettingsCategoryRequest> settings_category_request{};
   detail::ReactiveCell<std::uint64_t> editorconfig_revision{1};
+  detail::ReactiveCell<detail::CallHierarchySessionState> call_hierarchy_session{};
   std::map<std::string, IdeIconFactory, std::less<>> custom_icons;
   std::map<std::string, DiffSessionRequest, std::less<>> diff_sessions;
   std::map<std::string, TextPosition, std::less<>> pending_navigation;
@@ -917,6 +918,58 @@ void RuntimeInternal::BumpEditorConfigRevision(IdeRuntime& runtime) {
   runtime.impl_->editorconfig_revision.Set(runtime.impl_->editorconfig_revision.Get() + 1U);
 }
 
+void RuntimeInternal::ShowCallHierarchy(IdeRuntime& runtime, std::vector<sdk::CallHierarchyItem> roots,
+    CallHierarchyDirection direction) {
+  namespace s = ::huxerui_ide::strings;
+  auto current = runtime.impl_->call_hierarchy_session.Get();
+  current.revision += 1U;
+  current.roots = std::move(roots);
+  current.direction = direction;
+  runtime.impl_->call_hierarchy_session.Set(std::move(current));
+
+  if (runtime.impl_->panels && !runtime.impl_->panels->Find("ide.callHierarchy")) {
+    runtime.impl_->panels->RegisterPanel(
+        PanelDescriptor{
+            .id = "ide.callHierarchy",
+            .title = s::panel_call_hierarchy,
+            .icon_id = "call_hierarchy",
+            .preferred_zone = PanelZone::Right,
+            .allowed_zones = {PanelZone::Right, PanelZone::Left, PanelZone::Bottom},
+            .default_visible = false,
+            .preferred_extent_dp = 300,
+            .order = 20,
+        },
+        [](const std::shared_ptr<IdeRuntime>& rt) { return ui::CallHierarchyPanelView(rt); }
+    );
+  }
+  if (runtime.impl_->workbench) {
+    runtime.impl_->workbench->ShowPanel("ide.callHierarchy", false);
+  }
+}
+
+void RuntimeInternal::SetCallHierarchyDirection(IdeRuntime& runtime, CallHierarchyDirection direction) {
+  auto current = runtime.impl_->call_hierarchy_session.Get();
+  if (current.direction == direction) {
+    return;
+  }
+  current.direction = direction;
+  runtime.impl_->call_hierarchy_session.Set(std::move(current));
+}
+
+void RuntimeInternal::ClearCallHierarchy(IdeRuntime& runtime) {
+  auto current = runtime.impl_->call_hierarchy_session.Get();
+  if (current.roots.empty()) {
+    return;
+  }
+  current.revision += 1U;
+  current.roots.clear();
+  runtime.impl_->call_hierarchy_session.Set(std::move(current));
+}
+
+State<CallHierarchySessionState> RuntimeInternal::ObservableCallHierarchy(const IdeRuntime& runtime) {
+  return runtime.impl_->call_hierarchy_session.Observable();
+}
+
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
 std::shared_ptr<CachedEditorDocument> RuntimeInternal::GetOrCreateEditorEntry(IdeRuntime& runtime,
     const std::shared_ptr<DocumentModel>& doc) {
@@ -1150,8 +1203,8 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
   }
   impl_->themes = std::make_shared<IdeThemeRegistry>(impl_->options.default_theme_id);
   impl_->projects = std::make_shared<ProjectManager>(impl_->workspace, impl_->state_store, task_scope);
-  impl_->languages =
-      std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs, impl_->document_views, task_scope);
+  impl_->languages = std::make_shared<LanguageManager>(impl_->workspace, impl_->documents, impl_->vfs,
+      impl_->document_views, impl_->paths, task_scope);
   impl_->debug =
       std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects, impl_->state_store, task_scope);
 
@@ -3746,6 +3799,83 @@ void IdeRuntime::RegisterCoreCommands() {
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
+          .id = "ide.language.gotoImplementation",
+          .title = s::cmd_lang_implementation,
+          .category = s::cat_language,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F12, CommandRegistry::PrimaryModifier()},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->goto_implementation) {
+            hooks->goto_implementation();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.gotoTypeDefinition",
+          .title = s::cmd_lang_type_definition,
+          .category = s::cat_language,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F12, CommandRegistry::PrimaryModifier(true)},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->goto_type_definition) {
+            hooks->goto_type_definition();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.switchSourceHeader",
+          .title = s::cmd_lang_switch_source_header,
+          .category = s::cat_language,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::O, KeyModifiers{.alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock(); self && self->impl_->app_task_scope) {
+          const std::string active_uri = self->Documents()->ActiveUri();
+          if (active_uri.empty()) {
+            return;
+          }
+          self->impl_->app_task_scope->Launch([self, active_uri]() -> Task<void> {
+            auto paired = co_await self->Languages()->SwitchSourceHeaderAsync(active_uri);
+            if (!paired || paired->empty()) {
+              self->Workbench()->SetStatusMessage(s::msg_switch_source_header_unavailable, false);
+              co_return;
+            }
+            (void)co_await self->OpenFileAtPositionAsync(*paired, TextPosition{0, 0});
+          });
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.language.callHierarchy",
+          .title = s::cmd_lang_call_hierarchy,
+          .category = s::cat_language,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::H, KeyModifiers{.shift = true, .alt = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->show_call_hierarchy) {
+            hooks->show_call_hierarchy();
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
           .id = "ide.language.findReferences",
           .title = s::cmd_lang_references,
           .category = s::cat_language,
@@ -4095,6 +4225,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("edit", {.label = s::cmd_goto_line_ellipsis, .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_goto_symbol, .command_id = "ide.nav.gotoSymbol", .group = "3_nav", .order = 20});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_workspace_symbols, .command_id = "ide.nav.workspaceSymbols", .group = "3_nav", .order = 30});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_lang_switch_source_header, .command_id = "ide.language.switchSourceHeader", .group = "3_nav", .order = 40, .when = "hasActiveDocument"});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_lang_call_hierarchy, .command_id = "ide.language.callHierarchy", .group = "3_nav", .order = 50, .when = "hasActiveDocument"});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_git_toggle_inline_diff, .command_id = "ide.git.toggleInlineDiff", .group = "4_git", .order = 10, .when = "hasActiveDocument"});
 
   impl_->menus->RegisterItem("view", {.label = s::cmd_command_palette, .command_id = "ide.commandPalette", .group = "1_palette", .order = 10});
@@ -4131,6 +4263,7 @@ Task<IoResult<WorkspaceSnapshot>> IdeRuntime::OpenWorkspaceFolderAsync(std::shar
   }
   detail::ProjectInternal::ResetForWorkspaceChange(*impl_->projects);
   detail::LanguageInternal::ResetForWorkspaceChange(*impl_->languages);
+  detail::RuntimeInternal::ClearCallHierarchy(*this);
   impl_->workbench->ClearNavigationHistory();
   co_await detail::DebugInternal::ResetAndRestoreForWorkspaceAsync(*impl_->debug);
   impl_->commands->SetContext("hasProjects", false);

@@ -199,6 +199,12 @@ struct LanguageCapabilities {
   static constexpr std::uint64_t kDocumentHighlights = 1ull << 15;
   /// Function/method call signature help via `SignatureHelpAsync()`.
   static constexpr std::uint64_t kSignatureHelp = 1ull << 16;
+  /// Go-to-implementation via `ImplementationAsync()`.
+  static constexpr std::uint64_t kImplementation = 1ull << 17;
+  /// Go-to-type-definition via `TypeDefinitionAsync()`.
+  static constexpr std::uint64_t kTypeDefinition = 1ull << 18;
+  /// Call hierarchy inspection via `PrepareCallHierarchyAsync()` / `IncomingCallsAsync()` / `OutgoingCallsAsync()`.
+  static constexpr std::uint64_t kCallHierarchy = 1ull << 19;
 };
 
 /// @brief Scheduling role of a `LanguageProvider` registered for a language identifier.
@@ -399,6 +405,36 @@ struct WorkspaceSymbolEntry {
   Location location;
 
   bool operator==(const WorkspaceSymbolEntry&) const = default;
+};
+
+/// @brief Symbol anchor returned by call-hierarchy preparation and incoming/outgoing queries.
+struct CallHierarchyItem {
+  /// Symbol display name (for example function or method name).
+  std::string name;
+  /// Optional qualifier or signature detail (for example enclosing class or namespace).
+  std::string detail;
+  /// Numeric LSP `SymbolKind` code (defaults to `12` = Function).
+  std::uint32_t kind = 12;
+  /// Canonical `VirtualFile` URI containing this symbol.
+  std::string uri;
+  /// Full symbol source range including its body.
+  TextRange range;
+  /// Identifier range targeted when jumping to the symbol.
+  TextRange selection_range;
+  /// Opaque server-supplied JSON payload (LSP `CallHierarchyItem.data`) preserved for follow-up queries.
+  std::string opaque_data_json;
+
+  bool operator==(const CallHierarchyItem&) const = default;
+};
+
+/// @brief Directed incoming or outgoing call-hierarchy edge with call-site ranges.
+struct CallHierarchyCall {
+  /// Caller (for incoming calls) or callee (for outgoing calls) symbol descriptor.
+  CallHierarchyItem item;
+  /// Ranges within the caller body where the call occurs.
+  std::vector<TextRange> from_ranges;
+
+  bool operator==(const CallHierarchyCall&) const = default;
 };
 
 /// @brief Executable quick-fix or refactoring action returned by `LanguageProvider::CodeActionsAsync`.

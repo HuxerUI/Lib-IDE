@@ -142,6 +142,9 @@ inline std::optional<VectorAsset> ResolveIdeIcon(std::string_view icon_id, float
   if (icon_id == "external_link") return ic::ToVectorAsset(ic::external_link, opts);
   if (icon_id == "eraser") return ic::ToVectorAsset(ic::eraser, opts);
   if (icon_id == "tree_view") return ic::ToVectorAsset(ic::list_tree, opts);
+  if (icon_id == "call_hierarchy") return ic::ToVectorAsset(ic::network, opts);
+  if (icon_id == "call_incoming") return ic::ToVectorAsset(ic::arrow_down_left, opts);
+  if (icon_id == "call_outgoing") return ic::ToVectorAsset(ic::arrow_up_right, opts);
   if (icon_id == "list_view") return ic::ToVectorAsset(ic::list, opts);
   if (icon_id == "case_sensitive") return ic::ToVectorAsset(ic::case_sensitive, opts);
   if (icon_id == "whole_word") return ic::ToVectorAsset(ic::whole_word, opts);

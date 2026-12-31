@@ -97,6 +97,40 @@ public:
   /// @return Zero or more target `Location`s.
   IDE_CONCURRENT virtual Task<std::vector<Location>> DefinitionAsync(std::string uri, TextPosition position) = 0;
 
+  /// @brief Resolves implementation target locations for an interface, abstract method, or virtual symbol.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Zero or more implementation `Location`s.
+  IDE_CONCURRENT virtual Task<std::vector<Location>> ImplementationAsync(std::string uri, TextPosition position) = 0;
+
+  /// @brief Resolves type definition locations for the expression or symbol at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Zero or more type definition `Location`s.
+  IDE_CONCURRENT virtual Task<std::vector<Location>> TypeDefinitionAsync(std::string uri, TextPosition position) = 0;
+
+  /// @brief Resolves the paired header or source file URI for `uri` (for example C/C++/Objective-C `.h` <-> `.cpp`).
+  /// @param uri Canonical document URI.
+  /// @return Paired file URI, or `std::nullopt` when unavailable.
+  IDE_CONCURRENT virtual Task<std::optional<std::string>> SwitchSourceHeaderAsync(std::string uri) = 0;
+
+  /// @brief Resolves call-hierarchy anchor items for the symbol at `position`.
+  /// @param uri Canonical document URI.
+  /// @param position Zero-based line and UTF-16 column coordinate.
+  /// @return Zero or more `CallHierarchyItem` anchors.
+  IDE_CONCURRENT virtual Task<std::vector<CallHierarchyItem>> PrepareCallHierarchyAsync(std::string uri,
+      TextPosition position) = 0;
+
+  /// @brief Resolves callers invoking `item`.
+  /// @param item Anchor item returned by `PrepareCallHierarchyAsync()` or a prior hierarchy query.
+  /// @return Incoming caller edges and call-site ranges.
+  IDE_CONCURRENT virtual Task<std::vector<CallHierarchyCall>> IncomingCallsAsync(CallHierarchyItem item) = 0;
+
+  /// @brief Resolves callees invoked by `item`.
+  /// @param item Anchor item returned by `PrepareCallHierarchyAsync()` or a prior hierarchy query.
+  /// @return Outgoing callee edges and call-site ranges.
+  IDE_CONCURRENT virtual Task<std::vector<CallHierarchyCall>> OutgoingCallsAsync(CallHierarchyItem item) = 0;
+
   /// @brief Finds workspace-wide references to the symbol at `position`.
   /// @param uri Canonical document URI.
   /// @param position Zero-based line and UTF-16 column coordinate.
