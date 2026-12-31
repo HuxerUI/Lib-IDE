@@ -10,7 +10,7 @@
   "cpp_abi": "@cpp_abi@",
   "extensions": [
     {
-      "point": "huxerui.ide.project-systems",
+      "point": "nib.project-systems",
       "metadata": {
         "system_id": "huxerui",
         "display_name": "HuxerUI",

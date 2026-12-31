@@ -195,6 +195,22 @@ int main() {
   EXPECT(runtime != nullptr);
   EXPECT(app_scope.has_value());
   EXPECT(runtime->Plugins() != nullptr);
+  EXPECT(runtime->Plugins()->ExtensionPointNamespace() == "huxerui.ide");
+
+  // Compile-time verification of unified sdk::ExtensionPointsFor<Prefix> static storage and formatting.
+  using NibPts = sdk::ExtensionPointsFor<"nib">;
+  using TrailingDotPts = sdk::ExtensionPointsFor<"acme.studio.">;
+  static_assert(NibPts::ProjectSystems.id == "nib.project-systems");
+  static_assert(NibPts::LanguageProviders.id == "nib.language-providers");
+  static_assert(NibPts::LspServerProviders.id == "nib.lsp-server-providers");
+  static_assert(NibPts::DebugProviders.id == "nib.debug-providers");
+  static_assert(NibPts::TestProviders.id == "nib.test-providers");
+  static_assert(NibPts::DocumentViewProviders.id == "nib.document-view-providers");
+  static_assert(NibPts::ToolPanelProviders.id == "nib.tool-panel-providers");
+  static_assert(TrailingDotPts::ProjectSystems.id == "acme.studio.project-systems");
+  static_assert(sdk::ProjectSystems.id == "huxerui.ide.project-systems");
+  static_assert(sdk::ToolPanelProviders.id == "huxerui.ide.tool-panel-providers");
+  EXPECT(NibPts::ProjectSystems.id.data()[NibPts::ProjectSystems.id.size()] == '\0');
 
   // Opening the Extensions panel must render cleanly in both PluginKit=ON and OFF builds.
   runtime->Workbench()->ShowPanel("ide.extensions", false);
@@ -970,6 +986,58 @@ int main() {
         s3_done = true;
       });
       EXPECT(WaitForCondition(ui3, [&] { return s3_done.load(); }, 1000));
+    }
+
+    // Verify custom plugin_extension_namespace isolates a "nib"-branded host from "huxerui.ide.*"-targeted plugins.
+    {
+      const std::filesystem::path nib_storage = temp_root / "nib_ns_storage";
+      const std::filesystem::path nib_profile = temp_root / "nib_ns_profile";
+      std::shared_ptr<IdeRuntime> rt_nib;
+      std::optional<TaskScope> scope_nib;
+      const Application app_nib{
+          []() -> View { return IdeWorkbench(); },
+          AppOptions{
+              .window = {.title = "NibNamespaceTest", .initial_size = {1280.0F, 820.0F}},
+              .show_debug_overlay = false,
+              .application_hooks = {
+                  Install(IdeOptions{
+                      .app_name = "Nib",
+                      .storage_directory_override = File(nib_storage.string()),
+                      .plugin_directory_override = File(nib_profile.string()),
+                      .plugin_worker_executable_override = worker_override,
+                      .plugin_extension_namespace = "nib.",
+                      .modules = {[&](IdeRuntime& rt) { rt_nib = rt.shared_from_this(); }},
+                  }),
+                  [&](ApplicationContext&) { scope_nib = UseApplicationTaskScope(); },
+              },
+          },
+      };
+      testing::UiTestOptions opts_nib{.viewport = {1280.0F, 820.0F}};
+#if defined(HUXERUI_IDE_TEST_BUILTIN_RESOURCES)
+      opts_nib.resource_provider = std::make_shared<DirectoryPlatformResources>(HUXERUI_IDE_TEST_BUILTIN_RESOURCES);
+#endif
+      testing::UiTest ui_nib(app_nib, std::move(opts_nib));
+      ui_nib.UpdateWindowLifecycleState(WindowLifecycleState::Active);
+      ui_nib.PumpAndSettle();
+
+      EXPECT(rt_nib != nullptr && rt_nib->Plugins() != nullptr);
+      EXPECT(rt_nib->Plugins()->ExtensionPointNamespace() == "nib");
+      EXPECT(WaitForCondition(ui_nib, [&] { return rt_nib->Plugins()->Snapshot().ready; }));
+
+      std::atomic<bool> nib_done{false};
+      scope_nib->Launch([&]() -> Task<void> {
+        // Installing the "huxerui.ide.*" mock fixture into a "nib" host must fail or stay unmounted.
+        const auto mock_dir = std::filesystem::path(HUXERUI_IDE_TEST_BUNDLED_PLUGINS_DIR) / "test.bundled.mock";
+        auto insp = co_await rt_nib->Plugins()->InspectPackageAsync(mock_dir.string());
+        if (insp.Succeeded()) {
+          auto inst = co_await rt_nib->Plugins()->InstallPackageAsync(*insp, PluginExecutionMode::InProcess);
+          EXPECT(!inst.Succeeded());
+        }
+        EXPECT(rt_nib->Projects()->RegisteredSystems().empty());
+        co_await rt_nib->ShutdownAsync();
+        nib_done = true;
+      });
+      EXPECT(WaitForCondition(ui_nib, [&] { return nib_done.load(); }, 600));
     }
   }
 #endif

@@ -1,5 +1,6 @@
 #include <huxerui/ide/contracts.bindings.h>
 #include <huxerui/ide/ui_contracts.bindings.h>
+#include <nib/plugin_sdk.h>
 #include <huxerui/ide/uri.h>
 #include <huxerui/pluginkit/plugin.h>
 #include <huxerui/process.h>
@@ -1396,9 +1397,9 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_mcpp::McppProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems),
+        nib::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_mcpp::McpplsLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders),
+        nib::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, nib_mcpp::McppToolPanelProvider>(
-        huxerui::ide::sdk::ToolPanelProviders)
+        nib::sdk::ToolPanelProviders)
 )

@@ -30,12 +30,15 @@ std::string ToLowerAscii(std::string_view text) {
 }
 
 std::string PointDisplayLabel(std::string_view point_id) {
-  if (point_id == "huxerui.ide.project-systems") return "Project System";
-  if (point_id == "huxerui.ide.language-providers") return "Language";
-  if (point_id == "huxerui.ide.lsp-server-providers") return "Language Server";
-  if (point_id == "huxerui.ide.debug-providers") return "Debugger";
-  if (point_id == "huxerui.ide.tool-panel-providers") return "Tool Panel";
-  if (point_id == "huxerui.ide.document-view-providers") return "Document View";
+  const std::size_t dot = point_id.rfind('.');
+  const std::string_view suffix = dot == std::string_view::npos ? point_id : point_id.substr(dot + 1U);
+  if (suffix == "project-systems") return "Project System";
+  if (suffix == "language-providers") return "Language";
+  if (suffix == "lsp-server-providers") return "Language Server";
+  if (suffix == "debug-providers") return "Debugger";
+  if (suffix == "test-providers") return "Testing";
+  if (suffix == "tool-panel-providers") return "Tool Panel";
+  if (suffix == "document-view-providers") return "Document View";
   return std::string(point_id);
 }
 

@@ -190,6 +190,10 @@ struct IdeOptions {
   /// Preferred execution isolation mode when installing host-bundled plugins (`InProcess` by default for
   /// first-party plugins compiled alongside the host; automatically falls back to a package-supported mode).
   PluginExecutionMode bundled_plugin_execution_mode = PluginExecutionMode::InProcess;
+  /// Namespace prefix for `Lib-PluginKit` extension point IDs (default `"huxerui.ide"` ->
+  /// `"huxerui.ide.project-systems"`, etc.). Upper-layer applications may set a branded prefix
+  /// (for example `"nib"` -> `"nib.project-systems"`) paired with `sdk::ExtensionPointsFor<"nib">` in plugins.
+  std::string plugin_extension_namespace = "huxerui.ide";
   /// Optional module setup callbacks executed in order after built-in core services initialize.
   std::vector<IdeModuleCallback> modules;
 };

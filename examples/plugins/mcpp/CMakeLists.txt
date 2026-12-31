@@ -12,7 +12,10 @@ endif ()
 add_library(nib_plugin_mcpp SHARED
         src/mcpp_plugin.cpp
 )
-target_include_directories(nib_plugin_mcpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(nib_plugin_mcpp PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../nib/include"
+)
 target_link_libraries(nib_plugin_mcpp PRIVATE
         HuxerUI::Process
         HuxerUI::RemoteRender

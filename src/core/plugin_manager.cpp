@@ -44,6 +44,52 @@ using Json = nlohmann::json;
 
 namespace {
 
+std::string NormalizeExtensionNamespace(std::string_view ns) {
+  while (!ns.empty() && ns.back() == '.') {
+    ns.remove_suffix(1U);
+  }
+  while (!ns.empty() && ns.front() == '.') {
+    ns.remove_prefix(1U);
+  }
+  return ns.empty() ? std::string(sdk::kDefaultExtensionPointNamespace) : std::string(ns);
+}
+
+struct ResolvedExtensionPoints final {
+  std::string ns;
+  std::string project_systems;
+  std::string language_providers;
+  std::string lsp_server_providers;
+  std::string debug_providers;
+  std::string test_providers;
+  std::string tool_panel_providers;
+  std::string document_view_providers;
+
+  explicit ResolvedExtensionPoints(std::string_view configured_ns)
+      : ns(NormalizeExtensionNamespace(configured_ns)),
+        project_systems(ns + ".project-systems"),
+        language_providers(ns + ".language-providers"),
+        lsp_server_providers(ns + ".lsp-server-providers"),
+        debug_providers(ns + ".debug-providers"),
+        test_providers(ns + ".test-providers"),
+        tool_panel_providers(ns + ".tool-panel-providers"),
+        document_view_providers(ns + ".document-view-providers") {}
+
+  pk::ExtensionPoint<sdk::ProjectSystem> ProjectSystems() const noexcept { return {project_systems}; }
+  pk::ExtensionPoint<sdk::LanguageProvider> LanguageProviders() const noexcept { return {language_providers}; }
+  pk::ExtensionPoint<sdk::LspServerProvider> LspServerProviders() const noexcept { return {lsp_server_providers}; }
+  pk::ExtensionPoint<sdk::DebugProvider> DebugProviders() const noexcept { return {debug_providers}; }
+  pk::ExtensionPoint<sdk::TestProvider> TestProviders() const noexcept { return {test_providers}; }
+  pk::ExtensionPoint<sdk::ToolPanelProvider> ToolPanelProviders() const noexcept { return {tool_panel_providers}; }
+  pk::ExtensionPoint<sdk::DocumentViewProvider> DocumentViewProviders() const noexcept {
+    return {document_view_providers};
+  }
+};
+
+std::string_view ExtensionPointSuffix(std::string_view point_id) noexcept {
+  const std::size_t dot = point_id.rfind('.');
+  return dot == std::string_view::npos ? point_id : point_id.substr(dot + 1U);
+}
+
 constexpr auto kProjectSystemTimeout = std::chrono::minutes(60);
 constexpr auto kLanguageProviderTimeout = std::chrono::seconds(60);
 constexpr auto kDebugProviderTimeout = std::chrono::seconds(30);
@@ -182,17 +228,21 @@ PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
   }
   if (out.icon_id.empty()) {
     for (const auto& ext : pkg.extensions) {
-      const std::string point = ext.Point();
-      if (point == "huxerui.ide.project-systems") {
+      const std::string_view suffix = ExtensionPointSuffix(ext.Point());
+      if (suffix == "project-systems") {
         out.icon_id = "layers";
         break;
       }
-      if (point == "huxerui.ide.language-providers" || point == "huxerui.ide.lsp-server-providers") {
+      if (suffix == "language-providers" || suffix == "lsp-server-providers") {
         out.icon_id = "sparkles";
         break;
       }
-      if (point == "huxerui.ide.debug-providers") {
+      if (suffix == "debug-providers") {
         out.icon_id = "bug";
+        break;
+      }
+      if (suffix == "test-providers") {
+        out.icon_id = "testing";
         break;
       }
     }
@@ -289,7 +339,7 @@ public:
   HandleBox(std::weak_ptr<pk::PluginManager> manager, pk::ExtensionPoint<Interface> point, pk::ExtensionInfo candidate,
       std::chrono::milliseconds timeout)
       : manager_(std::move(manager)),
-        point_(point),
+        point_id_(point.id),
         candidate_(std::move(candidate)),
         timeout_(timeout) {}
 
@@ -302,7 +352,7 @@ public:
       if (!mgr) {
         throw pk::Error(pk::ErrorCode::Closed, "The plugin manager is no longer active");
       }
-      handle_.emplace(mgr->CreateExtension(point_, candidate_, timeout_));
+      handle_.emplace(mgr->CreateExtension(pk::ExtensionPoint<Interface>{point_id_}, candidate_, timeout_));
     }
     return *(*handle_).operator->();
   }
@@ -316,7 +366,7 @@ public:
 
 private:
   std::weak_ptr<pk::PluginManager> manager_;
-  pk::ExtensionPoint<Interface> point_;
+  std::string point_id_;
   pk::ExtensionInfo candidate_;
   std::chrono::milliseconds timeout_;
   std::optional<pk::ExtensionHandle<Interface>> handle_;
@@ -739,6 +789,7 @@ std::function<bool()> MakeExecutableAvailabilityProbe(std::weak_ptr<SettingsRegi
 struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> {
   explicit Impl(PluginHostServices svc)
       : services(std::move(svc)),
+        points(services.extension_point_namespace),
         profile_dir(services.profile_directory),
         explicit_worker_exe(services.worker_executable),
         explicit_bundled_dir(services.bundled_plugins_directory),
@@ -751,6 +802,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
   }
 
   PluginHostServices services;
+  ResolvedExtensionPoints points;
   std::optional<File> profile_dir;
   std::optional<File> explicit_worker_exe;
   std::optional<File> explicit_bundled_dir;
@@ -1177,7 +1229,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 1. ProjectSystems
       if (auto pm = services.projects.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::ProjectSystems)) {
+        for (const auto& candidate : mgr->ListExtensions(points.ProjectSystems())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1194,7 +1246,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.manifest_patterns = JsonStringArray(meta, "manifest_patterns");
 
           auto box = std::make_shared<HandleBox<sdk::ProjectSystem>>(
-              mgr, sdk::ProjectSystems, candidate, kProjectSystemTimeout);
+              mgr, points.ProjectSystems(), candidate, kProjectSystemTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           auto adapter = std::make_shared<PluginProjectSystemAdapter>(box, services.projects, scope);
           pm->RegisterSystem(std::move(desc), std::move(adapter));
@@ -1205,7 +1257,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 2. LanguageProviders
       if (auto lm = services.languages.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::LanguageProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.LanguageProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1234,7 +1286,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.trigger_characters = JsonStringArray(meta, "trigger_characters");
 
           auto box = std::make_shared<HandleBox<sdk::LanguageProvider>>(
-              mgr, sdk::LanguageProviders, candidate, kLanguageProviderTimeout);
+              mgr, points.LanguageProviders(), candidate, kLanguageProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           auto adapter = std::make_shared<PluginLanguageProviderAdapter>(box);
           auto probe = MakeExecutableAvailabilityProbe(services.settings, plugin_id, meta);
@@ -1243,7 +1295,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
 
         // 2b. LspServerProviders (bridged onto host LspLanguageAdapter for zero double-IPC & full LSP 3.17 features)
         idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::LspServerProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.LspServerProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1280,7 +1332,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           }
 
           auto box = std::make_shared<HandleBox<sdk::LspServerProvider>>(
-              mgr, sdk::LspServerProviders, candidate, kLanguageProviderTimeout);
+              mgr, points.LspServerProviders(), candidate, kLanguageProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
 
           const std::string default_exe = JsonString(meta, "executable");
@@ -1327,7 +1379,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 3. DebugProviders
       if (auto dm = services.debug.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::DebugProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.DebugProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1343,7 +1395,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.plugin_id = plugin_id;
 
           auto box = std::make_shared<HandleBox<sdk::DebugProvider>>(
-              mgr, sdk::DebugProviders, candidate, kDebugProviderTimeout);
+              mgr, points.DebugProviders(), candidate, kDebugProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           auto adapter = std::make_shared<PluginDebugProviderAdapter>(box);
           dm->RegisterProvider(std::move(desc), std::move(adapter));
@@ -1353,7 +1405,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 3b. TestProviders
       if (auto tm = services.testing.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::TestProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.TestProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1368,7 +1420,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.plugin_id = plugin_id;
 
           auto box = std::make_shared<HandleBox<sdk::TestProvider>>(
-              mgr, sdk::TestProviders, candidate, kTestProviderTimeout);
+              mgr, points.TestProviders(), candidate, kTestProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           auto adapter = std::make_shared<PluginTestProviderAdapter>(box, services.testing, scope);
           tm->RegisterProvider(std::move(desc), std::move(adapter));
@@ -1379,7 +1431,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 4. ToolPanelProviders
       if (auto panels = services.panels.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::ToolPanelProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.ToolPanelProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1414,7 +1466,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           }
 
           auto box = std::make_shared<HandleBox<sdk::ToolPanelProvider>>(
-              mgr, sdk::ToolPanelProviders, candidate, kUiProviderTimeout);
+              mgr, points.ToolPanelProviders(), candidate, kUiProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           const std::string panel_id = desc.id;
           res.panels.push_back(MountedPanelMeta{
@@ -1434,7 +1486,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
       // 5. DocumentViewProviders
       if (auto views = services.document_views.lock()) {
         std::size_t idx = 0;
-        for (const auto& candidate : mgr->ListExtensions(sdk::DocumentViewProviders)) {
+        for (const auto& candidate : mgr->ListExtensions(points.DocumentViewProviders())) {
           if (candidate.PluginId() != plugin_id) {
             continue;
           }
@@ -1457,7 +1509,7 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
           desc.priority = meta.value("priority", 50);
 
           auto box = std::make_shared<HandleBox<sdk::DocumentViewProvider>>(
-              mgr, sdk::DocumentViewProviders, candidate, kUiProviderTimeout);
+              mgr, points.DocumentViewProviders(), candidate, kUiProviderTimeout);
           res.handle_closers.push_back([box] { box->Reset(); });
           res.doc_views.push_back(MountedDocViewMeta{
               .id = desc.id,
@@ -1631,13 +1683,13 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
     const auto runtime_desc = ResolveDefaultRuntimeDesc(worker_exe);
     auto mgr = std::make_shared<pk::PluginManager>(*profile_dir, runtime_desc, *scope);
 
-    mgr->RegisterExtensionPoint(sdk::ProjectSystems);
-    mgr->RegisterExtensionPoint(sdk::LanguageProviders);
-    mgr->RegisterExtensionPoint(sdk::LspServerProviders);
-    mgr->RegisterExtensionPoint(sdk::DebugProviders);
-    mgr->RegisterExtensionPoint(sdk::TestProviders);
-    mgr->RegisterExtensionPoint(sdk::ToolPanelProviders);
-    mgr->RegisterExtensionPoint(sdk::DocumentViewProviders);
+    mgr->RegisterExtensionPoint(impl_->points.ProjectSystems());
+    mgr->RegisterExtensionPoint(impl_->points.LanguageProviders());
+    mgr->RegisterExtensionPoint(impl_->points.LspServerProviders());
+    mgr->RegisterExtensionPoint(impl_->points.DebugProviders());
+    mgr->RegisterExtensionPoint(impl_->points.TestProviders());
+    mgr->RegisterExtensionPoint(impl_->points.ToolPanelProviders());
+    mgr->RegisterExtensionPoint(impl_->points.DocumentViewProviders());
 
     auto bridge = std::make_shared<IdeWorkbenchBridge>(impl_->services);
 
@@ -2172,6 +2224,10 @@ std::string IdePluginManager::ProfileDirectory() const {
   return impl_->profile_dir ? impl_->profile_dir->Path() : std::string{};
 }
 
+std::string IdePluginManager::ExtensionPointNamespace() const {
+  return impl_->points.ns;
+}
+
 PluginManagerSnapshot IdePluginManager::Snapshot() const { return impl_->snapshot_cell.Get(); }
 
 State<PluginManagerSnapshot> IdePluginManager::ObservableSnapshot() const {
@@ -2181,7 +2237,13 @@ State<PluginManagerSnapshot> IdePluginManager::ObservableSnapshot() const {
 #else // !defined(HUXERUI_IDE_HAS_PLUGINKIT)
 
 struct IdePluginManager::Impl final {
-  explicit Impl(PluginHostServices svc) : profile_dir(std::move(svc.profile_directory)) {
+  explicit Impl(PluginHostServices svc)
+      : profile_dir(std::move(svc.profile_directory)),
+        extension_point_ns([](std::string_view ns) {
+          while (!ns.empty() && ns.back() == '.') ns.remove_suffix(1U);
+          while (!ns.empty() && ns.front() == '.') ns.remove_prefix(1U);
+          return ns.empty() ? std::string(sdk::kDefaultExtensionPointNamespace) : std::string(ns);
+        }(svc.extension_point_namespace)) {
     PluginManagerSnapshot snap;
     snap.supported = false;
     snap.ready = false;
@@ -2191,6 +2253,7 @@ struct IdePluginManager::Impl final {
   }
 
   std::optional<File> profile_dir;
+  std::string extension_point_ns;
   detail::ReactiveCell<PluginManagerSnapshot> snapshot_cell;
 };
 
@@ -2241,6 +2304,10 @@ void detail::PluginInternal::RefreshSnapshot(IdePluginManager&) {}
 
 std::string IdePluginManager::ProfileDirectory() const {
   return impl_->profile_dir ? impl_->profile_dir->Path() : std::string{};
+}
+
+std::string IdePluginManager::ExtensionPointNamespace() const {
+  return impl_->extension_point_ns;
 }
 
 PluginManagerSnapshot IdePluginManager::Snapshot() const { return impl_->snapshot_cell.Get(); }

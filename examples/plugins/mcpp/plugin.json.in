@@ -10,7 +10,7 @@
   "cpp_abi": "@cpp_abi@",
   "extensions": [
     {
-      "point": "huxerui.ide.project-systems",
+      "point": "nib.project-systems",
       "metadata": {
         "system_id": "mcpp",
         "display_name": "mcpp",
@@ -24,7 +24,7 @@
       }
     },
     {
-      "point": "huxerui.ide.lsp-server-providers",
+      "point": "nib.lsp-server-providers",
       "metadata": {
         "provider_id": "nib.lsp.mcppls",
         "display_name": "mcppls",
@@ -38,7 +38,7 @@
       }
     },
     {
-      "point": "huxerui.ide.tool-panel-providers",
+      "point": "nib.tool-panel-providers",
       "metadata": {
         "id": "nib.mcpp.panel",
         "icon_id": "blocks",

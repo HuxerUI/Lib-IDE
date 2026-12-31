@@ -1,6 +1,7 @@
 #include <huxerui/ide/contracts.bindings.h>
 #include <huxerui/ide/uri.h>
 #include <huxerui/pluginkit/plugin.h>
+#include <nib/plugin_sdk.h>
 #include <huxerui/process.h>
 #include <nlohmann/json.hpp>
 
@@ -1661,15 +1662,15 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_cpp::CMakeProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems),
+        nib::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_cpp::MakefileProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems),
+        nib::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::CliceLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders),
+        nib::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_cpp::ClangdLspServerProvider>(
-        huxerui::ide::sdk::LspServerProviders),
+        nib::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::DebugProvider, nib_cpp::LldbDapDebugProvider>(
-        huxerui::ide::sdk::DebugProviders),
+        nib::sdk::DebugProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::TestProvider, nib_cpp::CTestTestProvider>(
-        huxerui::ide::sdk::TestProviders)
+        nib::sdk::TestProviders)
 )

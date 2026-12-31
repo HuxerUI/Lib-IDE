@@ -12,6 +12,7 @@ endif ()
 add_library(nib_plugin_huxerui SHARED
         src/huxerui_plugin.cpp
 )
+target_include_directories(nib_plugin_huxerui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../nib/include")
 target_link_libraries(nib_plugin_huxerui PRIVATE HuxerUI::Process nlohmann_json::nlohmann_json)
 hpk_add_plugin(nib_plugin_huxerui
         SDK_TARGET "${_sdk_target}"

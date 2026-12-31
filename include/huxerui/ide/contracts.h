@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <huxerui/ide/detail/contract_macros.h>
+#include <huxerui/ide/extension_points.h>
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/task.h>
@@ -197,9 +198,6 @@ public:
       std::optional<TextRange> range, FormattingOptions options) = 0;
 };
 
-/// @brief Extension point identifier for registering `LanguageProvider` contributions.
-inline constexpr ExtensionPoint<LanguageProvider> LanguageProviders{"huxerui.ide.language-providers"};
-
 /// @brief Stdio LSP server launch resolver bridged onto the host's built-in `LspLanguageAdapter`.
 ///
 /// Mirrors `DebugProvider` for language servers: plugins supply lightweight, workspace-aware launch
@@ -214,9 +212,6 @@ public:
   /// @return Resolved `LspLaunchSpec`, or `std::nullopt` when this server cannot run in `env`.
   IDE_CONCURRENT virtual Task<std::optional<LspLaunchSpec>> ResolveLaunchSpecAsync(LanguageWorkspaceEnv env) = 0;
 };
-
-/// @brief Extension point identifier for registering stdio `LspServerProvider` contributions.
-inline constexpr ExtensionPoint<LspServerProvider> LspServerProviders{"huxerui.ide.lsp-server-providers"};
 
 /// @brief Generic build and project system contract supporting `0..N` coexisting projects per workspace.
 ///
@@ -290,9 +285,6 @@ public:
   IDE_CONCURRENT virtual Task<std::vector<TargetDevice>> ListDevicesAsync(std::string directory_uri) = 0;
 };
 
-/// @brief Extension point identifier for registering `ProjectSystem` contributions.
-inline constexpr ExtensionPoint<ProjectSystem> ProjectSystems{"huxerui.ide.project-systems"};
-
 /// @brief Provides debug adapter discovery and launch specification synthesis for DAP sessions.
 class IDE_REMOTE_CONTRACT("huxerui.ide.debug-provider", 1) DebugProvider {
 public:
@@ -310,9 +302,6 @@ public:
   /// @return Adapter identifier strings (for example `{"lldb-dap"}`).
   IDE_CONCURRENT virtual Task<std::vector<std::string>> ListAdaptersAsync() = 0;
 };
-
-/// @brief Extension point identifier for registering `DebugProvider` contributions.
-inline constexpr ExtensionPoint<DebugProvider> DebugProviders{"huxerui.ide.debug-providers"};
 
 /// @brief Discovers, executes, and optionally resolves debug launches for automated tests.
 class IDE_REMOTE_CONTRACT("huxerui.ide.test-provider", 1) TestProvider {
@@ -339,9 +328,6 @@ public:
   IDE_CONCURRENT virtual Task<std::optional<LaunchPlan>> ResolveDebugLaunchAsync(std::string directory_uri,
       std::string test_id) = 0;
 };
-
-/// @brief Extension point identifier for registering `TestProvider` contributions.
-inline constexpr ExtensionPoint<TestProvider> TestProviders{"huxerui.ide.test-providers"};
 
 } // namespace huxerui::ide::sdk
 

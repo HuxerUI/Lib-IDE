@@ -10,7 +10,7 @@
   "cpp_abi": "@cpp_abi@",
   "extensions": [
     {
-      "point": "huxerui.ide.project-systems",
+      "point": "nib.project-systems",
       "metadata": {
         "system_id": "cmake",
         "display_name": "CMake",
@@ -25,7 +25,7 @@
       }
     },
     {
-      "point": "huxerui.ide.project-systems",
+      "point": "nib.project-systems",
       "metadata": {
         "system_id": "makefile",
         "display_name": "Makefile",
@@ -40,7 +40,7 @@
       }
     },
     {
-      "point": "huxerui.ide.lsp-server-providers",
+      "point": "nib.lsp-server-providers",
       "metadata": {
         "provider_id": "nib.lsp.clice",
         "display_name": "clice",
@@ -54,7 +54,7 @@
       }
     },
     {
-      "point": "huxerui.ide.lsp-server-providers",
+      "point": "nib.lsp-server-providers",
       "metadata": {
         "provider_id": "nib.lsp.clangd",
         "display_name": "clangd",
@@ -68,7 +68,7 @@
       }
     },
     {
-      "point": "huxerui.ide.debug-providers",
+      "point": "nib.debug-providers",
       "metadata": {
         "provider_id": "lldb-dap",
         "display_name": "LLDB (lldb-dap)",
@@ -77,7 +77,7 @@
       }
     },
     {
-      "point": "huxerui.ide.test-providers",
+      "point": "nib.test-providers",
       "metadata": {
         "provider_id": "ctest",
         "display_name": "CTest (CMake)",

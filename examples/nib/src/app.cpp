@@ -124,6 +124,7 @@ const Application application{
             .builtin_features = ide::IdeBuiltinFeatures::All(),
             .fallback_git_author_name = "Nib User",
             .fallback_git_author_email = "nib@huxerui.local",
+            .plugin_extension_namespace = "nib",
             .modules = {RegisterNibModules},
         })},
     },

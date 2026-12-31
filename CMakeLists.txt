@@ -190,6 +190,7 @@ if (HUXERUI_IDE_ENABLE_PLUGINKIT)
     hpk_add_sdk(huxerui_ide
             HEADERS
                 include/huxerui/ide/detail/contract_macros.h
+                include/huxerui/ide/extension_points.h
                 include/huxerui/ide/types.h
                 include/huxerui/ide/uri.h
                 include/huxerui/ide/receivers.h

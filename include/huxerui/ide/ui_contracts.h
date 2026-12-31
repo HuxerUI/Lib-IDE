@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include <huxerui/ide/detail/contract_macros.h>
+#include <huxerui/ide/extension_points.h>
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/types.h>
 #include <huxerui/view.h>
@@ -53,12 +54,6 @@ public:
   /// @return Declarative `View` mounted inside the panel container.
   virtual View BuildPanelView(std::string_view panel_id, std::shared_ptr<WorkbenchBridge> bridge) = 0;
 };
-
-/// @brief Extension point identifier for registering `DocumentViewProvider` contributions.
-inline constexpr ExtensionPoint<DocumentViewProvider> DocumentViewProviders{"huxerui.ide.document-view-providers"};
-
-/// @brief Extension point identifier for registering `ToolPanelProvider` contributions.
-inline constexpr ExtensionPoint<ToolPanelProvider> ToolPanelProviders{"huxerui.ide.tool-panel-providers"};
 
 } // namespace huxerui::ide::sdk
 

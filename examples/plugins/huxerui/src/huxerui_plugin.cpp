@@ -1,6 +1,7 @@
 #include <huxerui/ide/contracts.bindings.h>
 #include <huxerui/ide/uri.h>
 #include <huxerui/pluginkit/plugin.h>
+#include <nib/plugin_sdk.h>
 #include <huxerui/process.h>
 #include <nlohmann/json.hpp>
 
@@ -1172,5 +1173,5 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_huxerui::HuxerUIProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems)
+        nib::sdk::ProjectSystems)
 )

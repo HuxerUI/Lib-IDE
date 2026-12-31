@@ -769,5 +769,5 @@ HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, android_gradle::AndroidGradleProjectSystem>(
-        huxerui::ide::sdk::ProjectSystems)
+        huxerui::ide::sdk::ExtensionPointsFor<"nib">::ProjectSystems)
 )

@@ -32,6 +32,7 @@
 #include <huxerui/ide/contracts.h>
 #include <huxerui/ide/debug.h>
 #include <huxerui/ide/document.h>
+#include <huxerui/ide/extension_points.h>
 #include <huxerui/ide/git.h>
 #include <huxerui/ide/language.h>
 #include <huxerui/ide/plugin.h>

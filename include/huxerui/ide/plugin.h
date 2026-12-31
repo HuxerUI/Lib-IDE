@@ -204,6 +204,8 @@ struct PluginHostServices {
   std::optional<File> bundled_plugins_directory;
   /// Preferred execution mode when synchronizing bundled plugins (`InProcess` by default).
   PluginExecutionMode bundled_default_mode = PluginExecutionMode::InProcess;
+  /// Namespace prefix for registered extension point IDs (default `"huxerui.ide"`).
+  std::string extension_point_namespace = "huxerui.ide";
   /// Optional UI-thread `TaskScope` required by `Lib-PluginKit` callbacks and IPC.
   std::optional<TaskScope> task_scope;
 };
@@ -276,6 +278,9 @@ public:
 
   /// @brief Returns the active plugin profile directory path (empty if uninitialized).
   std::string ProfileDirectory() const;
+
+  /// @brief Returns the active extension point namespace prefix (for example `"huxerui.ide"` or `"nib"`).
+  std::string ExtensionPointNamespace() const;
 
   /// @brief Returns a thread-safe snapshot of plugin host state and installed plugins.
   PluginManagerSnapshot Snapshot() const;

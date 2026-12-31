@@ -1268,6 +1268,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
       .worker_executable = impl_->options.plugin_worker_executable_override,
       .bundled_plugins_directory = impl_->options.bundled_plugins_directory_override,
       .bundled_default_mode = impl_->options.bundled_plugin_execution_mode,
+      .extension_point_namespace = impl_->options.plugin_extension_namespace,
       .task_scope = task_scope,
   });
 
