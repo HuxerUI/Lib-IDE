@@ -38,6 +38,14 @@
       }
     },
     {
+      "point": "nib.test-providers",
+      "metadata": {
+        "provider_id": "mcpp",
+        "display_name": "mcpp",
+        "priority": 88
+      }
+    },
+    {
       "point": "nib.tool-panel-providers",
       "metadata": {
         "id": "nib.mcpp.panel",

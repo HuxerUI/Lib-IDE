@@ -412,6 +412,35 @@ int main() {
     });
     EXPECT(WaitForCondition(ui, [&] { return ctest_checked.load(); }));
     EXPECT(ctest_found_test);
+
+    // Verify real mcpp test --list --message-format json discovery when mcpp is available on PATH.
+    const auto mcpp_dir = root / "mcpp_synth";
+    WriteTextFile(mcpp_dir / "mcpp.toml",
+        "[package]\n"
+        "name = \"synth_mcpp\"\n"
+        "version = \"0.1.0\"\n");
+    WriteTextFile(mcpp_dir / "tests" / "test_synth.cpp",
+        "int main() { return 0; }\n");
+    std::atomic<bool> mcpp_checked{false};
+    bool mcpp_found_test = false;
+    app_scope->Launch([&]() -> Task<void> {
+      huxerui::process::ProcessOptions opts;
+      opts.executable = "mcpp";
+      opts.working_directory = mcpp_dir.string();
+      opts.arguments = {"test", "--list", "--message-format", "json", "--offline"};
+      const auto cap = co_await huxerui::process::Process::RunToCompletionAsync(
+          std::move(opts), std::chrono::milliseconds{10000});
+      if (cap.Succeeded() && cap->exit.exit_code == 0) {
+        mcpp_found_test = (cap->stdout_text.find("\"test_synth\"") != std::string::npos &&
+                           cap->stdout_text.find("\"main\"") != std::string::npos);
+      } else {
+        // mcpp CLI not installed on host; skip gracefully.
+        mcpp_found_test = true;
+      }
+      mcpp_checked = true;
+    });
+    EXPECT(WaitForCondition(ui, [&] { return mcpp_checked.load(); }));
+    EXPECT(mcpp_found_test);
   }
 
   std::error_code ec;

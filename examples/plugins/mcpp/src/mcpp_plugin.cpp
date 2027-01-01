@@ -13,9 +13,11 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -225,26 +227,9 @@ std::string HostDesktopDisplayName() {
 #endif
 }
 
-huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOptions opts,
-    std::shared_ptr<sdk::OutputSink> output) {
+huxerui::Task<std::int32_t> RunProcessStreamingAsync(huxerui::process::ProcessOptions opts,
+    const std::stop_token& inv_stop, std::function<huxerui::Task<void>(std::string, bool)> on_chunk) {
   using namespace huxerui::process;
-  const auto inv_stop = co_await pk::GetInvocationStopToken();
-
-  if (output) {
-    std::string line = "$ " + opts.executable;
-    for (const auto& arg : opts.arguments) {
-      line.push_back(' ');
-      if (arg.find(' ') != std::string::npos) {
-        line.push_back('"');
-        line += arg;
-        line.push_back('"');
-      } else {
-        line += arg;
-      }
-    }
-    line.push_back('\n');
-    co_await output->OnOutputAsync(std::move(line), false);
-  }
 
   opts.stdin_mode = StdioMode::Null;
   opts.stdout_mode = StdioMode::Pipe;
@@ -254,8 +239,8 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOpti
 
   auto spawned = co_await Process::SpawnAsync(std::move(opts));
   if (!spawned.Succeeded()) {
-    if (output) {
-      co_await output->OnOutputAsync("error: " + spawned.Error().message + "\n", true);
+    if (on_chunk) {
+      co_await on_chunk("error: " + spawned.Error().message + "\n", true);
     }
     co_return 1;
   }
@@ -356,9 +341,9 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOpti
       all_closed = (state->open_streams == 0);
     }
 
-    if (output) {
+    if (on_chunk) {
       for (auto& chunk : batch) {
-        co_await output->OnOutputAsync(std::move(chunk.text), chunk.is_stderr);
+        co_await on_chunk(std::move(chunk.text), chunk.is_stderr);
       }
     }
 
@@ -406,6 +391,32 @@ huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOpti
     co_return 130;
   }
   co_return waited.Succeeded() ? waited->exit_code : 1;
+}
+
+huxerui::Task<std::int32_t> EmitCommandAndRunAsync(huxerui::process::ProcessOptions opts,
+    std::shared_ptr<sdk::OutputSink> output) {
+  const auto inv_stop = co_await pk::GetInvocationStopToken();
+  if (output) {
+    std::string line = "$ " + opts.executable;
+    for (const auto& arg : opts.arguments) {
+      line.push_back(' ');
+      if (arg.find(' ') != std::string::npos) {
+        line.push_back('"');
+        line += arg;
+        line.push_back('"');
+      } else {
+        line += arg;
+      }
+    }
+    line.push_back('\n');
+    co_await output->OnOutputAsync(std::move(line), false);
+  }
+  co_return co_await RunProcessStreamingAsync(std::move(opts), inv_stop,
+      [output = std::move(output)](std::string text, bool is_stderr) -> huxerui::Task<void> {
+        if (output) {
+          co_await output->OnOutputAsync(std::move(text), is_stderr);
+        }
+      });
 }
 
 // `mcpp.toml` Manifest Parser
@@ -656,7 +667,20 @@ std::vector<WorkspacePackage> DiscoverWorkspacePackages(const std::filesystem::p
 struct DiscoveredTest final {
   std::string member;
   std::string name;
+  std::string main_path;
 };
+
+std::string MakeMcppTestId(std::string_view member, std::string_view name) {
+  if (member.empty()) {
+    return std::string(name);
+  }
+  std::string out;
+  out.reserve(member.size() + 1U + name.size());
+  out.append(member);
+  out.push_back('|');
+  out.append(name);
+  return out;
+}
 
 std::vector<DiscoveredTest> FallbackScanTestsFromDisk(const std::vector<WorkspacePackage>& pkgs) {
   std::vector<DiscoveredTest> tests;
@@ -672,9 +696,15 @@ std::vector<DiscoveredTest> FallbackScanTestsFromDisk(const std::vector<Workspac
       }
       const std::string ext = entry.path().extension().string();
       if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".cppm") {
+        std::filesystem::path rel = std::filesystem::relative(entry.path(), tests_dir, ec);
+        std::string test_name = ec ? entry.path().stem().string() : rel.replace_extension().generic_string();
+        if (test_name.empty()) {
+          test_name = entry.path().stem().string();
+        }
         tests.push_back(DiscoveredTest{
             .member = pkg.member_flag,
-            .name = entry.path().stem().string(),
+            .name = std::move(test_name),
+            .main_path = entry.path().string(),
         });
       }
     }
@@ -750,6 +780,314 @@ std::string FormatProfileDisplayName(std::string_view id) {
   return std::string(id);
 }
 
+struct McppCliConfig final {
+  std::string custom_mcpp_path;
+  std::string toolchain_override;
+  std::string features_override;
+  std::vector<std::string> extra_args;
+
+  static McppCliConfig FromContext(const pk::PluginContext& context) {
+    return McppCliConfig{
+        .custom_mcpp_path = ReadSettingString(context.Settings(), "mcpp_path"),
+        .toolchain_override = ReadSettingString(context.Settings(), "toolchain"),
+        .features_override = ReadSettingString(context.Settings(), "features"),
+        .extra_args = SplitWhitespaceArgs(ReadSettingString(context.Settings(), "extra_args")),
+    };
+  }
+
+  std::string Executable() const {
+    return custom_mcpp_path.empty() ? std::string("mcpp") : custom_mcpp_path;
+  }
+
+  huxerui::process::ProcessOptions BaseProcessOptions(const std::filesystem::path& root) const {
+    huxerui::process::ProcessOptions opts;
+    opts.executable = Executable();
+    opts.working_directory = root.string();
+    opts.environment["MCPP_CLIENT"] = "nib";
+    return opts;
+  }
+
+  void AppendExtraArgs(std::vector<std::string>& args) const {
+    for (const auto& a : extra_args) {
+      args.push_back(a);
+    }
+  }
+
+  void AppendProfileAndCommonFlags(std::vector<std::string>& args, std::string_view variant, bool add_workspace_flag,
+      bool include_extra) const {
+    if (add_workspace_flag) {
+      args.push_back("--workspace");
+    }
+    if (!variant.empty()) {
+      if (variant == "release") {
+        args.push_back("--release");
+      } else if (variant != "dev") {
+        args.push_back("--profile");
+        args.push_back(std::string(variant));
+      }
+    }
+    if (!toolchain_override.empty()) {
+      args.push_back("--toolchain");
+      args.push_back(toolchain_override);
+    }
+    if (!features_override.empty()) {
+      args.push_back("--features");
+      args.push_back(features_override);
+    }
+    if (include_extra) {
+      AppendExtraArgs(args);
+    }
+  }
+};
+
+huxerui::Task<std::vector<DiscoveredTest>> DiscoverMcppTestsOfflineAsync(const McppCliConfig& cli,
+    const std::filesystem::path& root, bool is_workspace, const std::vector<WorkspacePackage>& pkgs) {
+  auto spec = cli.BaseProcessOptions(root);
+  spec.arguments = {"test", "--list", "--message-format", "json", "--offline"};
+  if (is_workspace) {
+    spec.arguments.push_back("--workspace");
+  }
+
+  const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
+      std::chrono::milliseconds{4000});
+  if (!res.Succeeded() || res->exit.exit_code != 0) {
+    co_return FallbackScanTestsFromDisk(pkgs);
+  }
+
+  std::vector<DiscoveredTest> tests;
+  std::istringstream iss(res->stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    const std::string trimmed = Trim(line);
+    if (trimmed.empty() || trimmed.front() != '{') {
+      continue;
+    }
+    const auto obj = nlohmann::json::parse(trimmed, nullptr, false);
+    if (!obj.is_object()) {
+      continue;
+    }
+    if (const auto test_it = obj.find("test"); test_it != obj.end() && test_it->is_string()) {
+      DiscoveredTest dt;
+      dt.name = test_it->get<std::string>();
+      if (const auto mem_it = obj.find("member"); mem_it != obj.end() && mem_it->is_string()) {
+        dt.member = mem_it->get<std::string>();
+      }
+      if (const auto main_it = obj.find("main"); main_it != obj.end() && main_it->is_string()) {
+        dt.main_path = main_it->get<std::string>();
+      }
+      if (!dt.name.empty()) {
+        tests.push_back(std::move(dt));
+      }
+    }
+  }
+  co_return tests;
+}
+
+huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveMcppLaunchPlanAsync(const McppCliConfig& cli,
+    const std::filesystem::path& root, std::string_view variant, std::string_view member,
+    std::string_view target_name, bool is_test) {
+  auto spec = cli.BaseProcessOptions(root);
+  spec.arguments = {is_test ? "test" : "run"};
+  cli.AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
+  if (!member.empty()) {
+    spec.arguments.push_back("-p");
+    spec.arguments.push_back(std::string(member));
+  }
+  if (!target_name.empty()) {
+    spec.arguments.push_back(std::string(target_name));
+  }
+  spec.arguments.push_back("--print-launch");
+
+  const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
+      std::chrono::milliseconds{120000});
+  if (!res.Succeeded() || res->exit.exit_code != 0) {
+    co_return std::nullopt;
+  }
+
+  nlohmann::json envelope = nlohmann::json::parse(res->stdout_text, nullptr, false);
+  if (!envelope.is_object() || envelope.value("kind", std::string{}) != "mcpp.launch") {
+    std::istringstream iss(res->stdout_text);
+    std::string line;
+    while (std::getline(iss, line)) {
+      const std::string trimmed = Trim(line);
+      if (trimmed.empty() || trimmed.front() != '{') {
+        continue;
+      }
+      const auto cand = nlohmann::json::parse(trimmed, nullptr, false);
+      if (cand.is_object() && cand.value("kind", std::string{}) == "mcpp.launch") {
+        envelope = cand;
+      }
+    }
+  }
+  if (!envelope.is_object() || !envelope.contains("data") || !envelope["data"].is_object()) {
+    co_return std::nullopt;
+  }
+
+  const auto& data = envelope["data"];
+  sdk::LaunchPlan plan{
+      .mode = sdk::LaunchMode::LocalExecutable,
+      .cwd = root.string(),
+      .debug_adapter_id = "lldb-dap",
+  };
+  if (const auto argv_it = data.find("argv"); argv_it != data.end() && argv_it->is_array() && !argv_it->empty()) {
+    if (argv_it->front().is_string()) {
+      plan.program = argv_it->front().get<std::string>();
+    }
+    for (std::size_t i = 1; i < argv_it->size(); ++i) {
+      if ((*argv_it)[i].is_string()) {
+        plan.args.push_back((*argv_it)[i].get<std::string>());
+      }
+    }
+  }
+  if (plan.program.empty()) {
+    if (const auto prog_it = data.find("program"); prog_it != data.end() && prog_it->is_string()) {
+      plan.program = prog_it->get<std::string>();
+    }
+  }
+  if (plan.program.empty()) {
+    co_return std::nullopt;
+  }
+  if (const auto cwd_it = data.find("cwd");
+      cwd_it != data.end() && cwd_it->is_string() && !cwd_it->get_ref<const std::string&>().empty()) {
+    plan.cwd = cwd_it->get<std::string>();
+  }
+  if (const auto env_it = data.find("env"); env_it != data.end() && !env_it->is_null()) {
+    if (env_it->is_object()) {
+      for (const auto& [k, v] : env_it->items()) {
+        if (v.is_string()) {
+          plan.env[k] = v.get<std::string>();
+        }
+      }
+    } else if (env_it->is_array()) {
+      for (const auto& entry : *env_it) {
+        if (entry.is_string()) {
+          const std::string& kv = entry.get_ref<const std::string&>();
+          if (const std::size_t eq = kv.find('='); eq != std::string::npos) {
+            plan.env[kv.substr(0, eq)] = kv.substr(eq + 1);
+          }
+        }
+      }
+    }
+  }
+  co_return plan;
+}
+
+std::string FormatDurationMs(double ms) {
+  char buf[32];
+  if (ms >= 1000.0) {
+    std::snprintf(buf, sizeof(buf), "%.2fs", ms / 1000.0);
+  } else if (ms >= 10.0) {
+    std::snprintf(buf, sizeof(buf), "%.0f ms", ms);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.2f ms", ms);
+  }
+  return std::string(buf);
+}
+
+std::optional<sdk::Location> MakeSourceLocation(const std::filesystem::path& root, std::string_view file_str,
+    std::int64_t one_based_line, std::int64_t one_based_col = 1) {
+  const std::string trimmed = Trim(file_str);
+  if (trimmed.empty()) {
+    return std::nullopt;
+  }
+  std::filesystem::path p(trimmed);
+  if (p.is_relative()) {
+    p = (root / p).lexically_normal();
+  }
+  const std::uint32_t line0 = one_based_line > 0 ? static_cast<std::uint32_t>(one_based_line - 1) : 0U;
+  const std::uint32_t col0 = one_based_col > 0 ? static_cast<std::uint32_t>(one_based_col - 1) : 0U;
+  return sdk::Location{
+      .uri = huxerui::ide::LocalPathToUri(p.string()),
+      .range = sdk::TextRange{{line0, col0}, {line0, col0}},
+  };
+}
+
+/// Extracts the first compiler error location (`file(line): error` or `file:line:col: error`) from build output.
+std::optional<sdk::Location> ParseCompilerFailureLocation(std::string_view text, const std::filesystem::path& root) {
+  std::istringstream iss{std::string(text)};
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string_view sv(line);
+    // MSVC: path/file.cpp(12): error C2065: ... or path/file.cpp(12,5): error ...
+    if (const std::size_t err_pos = sv.find("): error"); err_pos != std::string_view::npos) {
+      const std::size_t open_paren = sv.rfind('(', err_pos);
+      if (open_paren != std::string_view::npos && open_paren > 0U) {
+        const std::string_view file_part = sv.substr(0, open_paren);
+        const std::string_view num_part = sv.substr(open_paren + 1U, err_pos - open_paren - 1U);
+        const std::size_t comma = num_part.find(',');
+        try {
+          const std::int64_t ln = std::stoll(std::string(num_part.substr(0, comma)));
+          const std::int64_t col =
+              (comma != std::string_view::npos) ? std::stoll(std::string(num_part.substr(comma + 1U))) : 1;
+          if (ln > 0) {
+            return MakeSourceLocation(root, file_part, ln, col);
+          }
+        } catch (...) {
+        }
+      }
+    }
+    // Clang / GCC: path/file.cpp:12:5: error: ...
+    if (const std::size_t err_pos = sv.find(": error:"); err_pos != std::string_view::npos) {
+      const std::size_t colon2 = sv.rfind(':', err_pos - 1U);
+      if (colon2 != std::string_view::npos && colon2 > 0U) {
+        const std::size_t colon1 = sv.rfind(':', colon2 - 1U);
+        try {
+          if (colon1 != std::string_view::npos && colon1 > 0U) {
+            const std::int64_t ln = std::stoll(std::string(sv.substr(colon1 + 1U, colon2 - colon1 - 1U)));
+            const std::int64_t col = std::stoll(std::string(sv.substr(colon2 + 1U, err_pos - colon2 - 1U)));
+            if (ln > 0) {
+              return MakeSourceLocation(root, sv.substr(0, colon1), ln, col);
+            }
+          } else {
+            const std::int64_t ln = std::stoll(std::string(sv.substr(colon2 + 1U, err_pos - colon2 - 1U)));
+            if (ln > 0) {
+              return MakeSourceLocation(root, sv.substr(0, colon2), ln, 1);
+            }
+          }
+        } catch (...) {
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::string FormatCaseFailureSummary(std::string_view case_id, const nlohmann::json& failure) {
+  std::string detail;
+  const std::string expected = failure.value("expected", std::string{});
+  const std::string actual = failure.value("actual", std::string{});
+  const std::string msg = failure.value("message", std::string{});
+  if (!expected.empty() || !actual.empty()) {
+    detail = "expected " + expected + ", actual " + actual;
+  } else if (!msg.empty()) {
+    detail = msg;
+  }
+  if (case_id.empty()) {
+    return detail;
+  }
+  return detail.empty() ? std::string(case_id) : (std::string(case_id) + ": " + detail);
+}
+
+sdk::TestStatus MapMcppTestStatus(std::string_view status, bool timed_out) {
+  if (timed_out) {
+    return sdk::TestStatus::Errored;
+  }
+  if (status == "pass" || status == "passed") {
+    return sdk::TestStatus::Passed;
+  }
+  if (status == "skip" || status == "skipped" || status == "not_run") {
+    return sdk::TestStatus::Skipped;
+  }
+  if (status == "compile_fail" || status == "build_fail" || status == "timeout" || status == "error" ||
+      status == "errored") {
+    return sdk::TestStatus::Errored;
+  }
+  return sdk::TestStatus::Failed;
+}
+
 } // namespace
 
 // mcpp ProjectSystem
@@ -757,10 +1095,7 @@ std::string FormatProfileDisplayName(std::string_view id) {
 class McppProjectSystem final : public sdk::ProjectSystem {
 public:
   explicit McppProjectSystem(const pk::PluginContext& context)
-      : custom_mcpp_path_(ReadSettingString(context.Settings(), "mcpp_path")),
-        toolchain_override_(ReadSettingString(context.Settings(), "toolchain")),
-        features_override_(ReadSettingString(context.Settings(), "features")),
-        extra_args_(SplitWhitespaceArgs(ReadSettingString(context.Settings(), "extra_args"))) {}
+      : cli_(McppCliConfig::FromContext(context)) {}
 
   huxerui::Task<sdk::ProjectProbeResult> ProbeAsync(std::string directory_uri) override {
     const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
@@ -827,13 +1162,14 @@ public:
       active_variants_[norm_uri] = variant;
       is_workspace_root_[norm_uri] = root_manifest->has_workspace;
     }
+    McppSharedState::Instance().SetActiveVariant(norm_uri, variant);
 
     // Only invoke `mcpp build --configure-only` on explicit user Sync (never mutate target/
     // or trigger network downloads on passive initial folder open).
     if (is_explicit_sync && output) {
-      auto cfg_spec = MakeBaseProcessOptions(root);
+      auto cfg_spec = cli_.BaseProcessOptions(root);
       cfg_spec.arguments = {"build", "--configure-only"};
-      AppendProfileAndCommonFlags(cfg_spec.arguments, variant, root_manifest->has_workspace, true);
+      cli_.AppendProfileAndCommonFlags(cfg_spec.arguments, variant, root_manifest->has_workspace, true);
       const std::int32_t rc = co_await EmitCommandAndRunAsync(std::move(cfg_spec), output);
       if (rc != 0 && output) {
         co_await output->OnOutputAsync("mcpp configure exited with code " + std::to_string(rc) + "\n", true);
@@ -846,7 +1182,7 @@ public:
         .project_name = root_manifest->DisplayName(root),
         .dependencies = root_manifest->dependencies,
     });
-    const auto tests = co_await DiscoverTestsOfflineAsync(root, root_manifest->has_workspace, pkgs);
+    const auto tests = co_await DiscoverMcppTestsOfflineAsync(cli_, root, root_manifest->has_workspace, pkgs);
     co_return BuildSnapshot(root, norm_uri, *root_manifest, pkgs, tests, variant);
   }
 
@@ -866,24 +1202,24 @@ public:
     const std::string variant = ActiveVariantFor(norm_uri);
     const bool is_ws = IsWorkspaceRoot(norm_uri, root);
 
-    auto spec = MakeBaseProcessOptions(root);
+    auto spec = cli_.BaseProcessOptions(root);
     if (task_id == "mcpp:clean") {
       spec.arguments = {"clean"};
     } else if (task_id == "mcpp:clean:stale") {
       spec.arguments = {"clean", "--stale"};
     } else if (task_id == "mcpp:configure") {
       spec.arguments = {"build", "--configure-only"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
     } else if (task_id == "mcpp:pack") {
       spec.arguments = {"pack"};
-      AppendExtraArgs(spec.arguments);
+      cli_.AppendExtraArgs(spec.arguments);
     } else if (task_id == "mcpp:test") {
       spec.arguments = {"test"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
     } else if (task_id.starts_with("mcpp:test:")) {
       const auto [member, test_name] = SplitQualifiedId(task_id.substr(std::string_view("mcpp:test:").size()));
       spec.arguments = {"test"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
       if (!member.empty()) {
         spec.arguments.push_back("-p");
         spec.arguments.push_back(member);
@@ -894,13 +1230,13 @@ public:
     } else if (task_id.starts_with("mcpp:build:pkg:")) {
       const std::string member = task_id.substr(std::string_view("mcpp:build:pkg:").size());
       spec.arguments = {"build"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
       spec.arguments.push_back("-p");
       spec.arguments.push_back(member);
     } else {
       // Default: mcpp:build
       spec.arguments = {"build"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, variant, is_ws, true);
     }
 
     co_return co_await EmitCommandAndRunAsync(std::move(spec), std::move(output));
@@ -920,107 +1256,17 @@ public:
     const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
     const std::string variant = ActiveVariantFor(norm_uri);
 
-    auto spec = MakeBaseProcessOptions(root);
     if (target_id.starts_with("mcpp:run:test:")) {
       const auto [member, test_name] =
           SplitQualifiedId(target_id.substr(std::string_view("mcpp:run:test:").size()));
-      spec.arguments = {"test"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
-      if (!member.empty()) {
-        spec.arguments.push_back("-p");
-        spec.arguments.push_back(member);
-      }
-      spec.arguments.push_back(test_name);
-      spec.arguments.push_back("--print-launch");
-    } else {
-      spec.arguments = {"run"};
-      AppendProfileAndCommonFlags(spec.arguments, variant, false, true);
-      if (target_id.starts_with("mcpp:run:bin:")) {
-        const auto [member, bin_name] =
-            SplitQualifiedId(target_id.substr(std::string_view("mcpp:run:bin:").size()));
-        if (!member.empty()) {
-          spec.arguments.push_back("-p");
-          spec.arguments.push_back(member);
-        }
-        if (!bin_name.empty()) {
-          spec.arguments.push_back(bin_name);
-        }
-      }
-      spec.arguments.push_back("--print-launch");
+      co_return co_await ResolveMcppLaunchPlanAsync(cli_, root, variant, member, test_name, true);
     }
-
-    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
-        std::chrono::milliseconds{120000});
-    if (!res.Succeeded() || res->exit.exit_code != 0) {
-      co_return std::nullopt;
+    std::string member;
+    std::string bin_name;
+    if (target_id.starts_with("mcpp:run:bin:")) {
+      std::tie(member, bin_name) = SplitQualifiedId(target_id.substr(std::string_view("mcpp:run:bin:").size()));
     }
-
-    nlohmann::json envelope = nlohmann::json::parse(res->stdout_text, nullptr, false);
-    if (!envelope.is_object() || envelope.value("kind", std::string{}) != "mcpp.launch") {
-      std::istringstream iss(res->stdout_text);
-      std::string line;
-      while (std::getline(iss, line)) {
-        const std::string trimmed = Trim(line);
-        if (trimmed.empty() || trimmed.front() != '{') {
-          continue;
-        }
-        const auto cand = nlohmann::json::parse(trimmed, nullptr, false);
-        if (cand.is_object() && cand.value("kind", std::string{}) == "mcpp.launch") {
-          envelope = cand;
-        }
-      }
-    }
-    if (!envelope.is_object() || !envelope.contains("data") || !envelope["data"].is_object()) {
-      co_return std::nullopt;
-    }
-
-    const auto& data = envelope["data"];
-    sdk::LaunchPlan plan{
-        .mode = sdk::LaunchMode::LocalExecutable,
-        .cwd = root.string(),
-        .debug_adapter_id = "lldb-dap",
-    };
-    if (const auto argv_it = data.find("argv"); argv_it != data.end() && argv_it->is_array() && !argv_it->empty()) {
-      if (argv_it->front().is_string()) {
-        plan.program = argv_it->front().get<std::string>();
-      }
-      for (std::size_t i = 1; i < argv_it->size(); ++i) {
-        if ((*argv_it)[i].is_string()) {
-          plan.args.push_back((*argv_it)[i].get<std::string>());
-        }
-      }
-    }
-    if (plan.program.empty()) {
-      if (const auto prog_it = data.find("program"); prog_it != data.end() && prog_it->is_string()) {
-        plan.program = prog_it->get<std::string>();
-      }
-    }
-    if (plan.program.empty()) {
-      co_return std::nullopt;
-    }
-    if (const auto cwd_it = data.find("cwd");
-        cwd_it != data.end() && cwd_it->is_string() && !cwd_it->get_ref<const std::string&>().empty()) {
-      plan.cwd = cwd_it->get<std::string>();
-    }
-    if (const auto env_it = data.find("env"); env_it != data.end() && !env_it->is_null()) {
-      if (env_it->is_object()) {
-        for (const auto& [k, v] : env_it->items()) {
-          if (v.is_string()) {
-            plan.env[k] = v.get<std::string>();
-          }
-        }
-      } else if (env_it->is_array()) {
-        for (const auto& entry : *env_it) {
-          if (entry.is_string()) {
-            const std::string& kv = entry.get_ref<const std::string&>();
-            if (const std::size_t eq = kv.find('='); eq != std::string::npos) {
-              plan.env[kv.substr(0, eq)] = kv.substr(eq + 1);
-            }
-          }
-        }
-      }
-    }
-    co_return plan;
+    co_return co_await ResolveMcppLaunchPlanAsync(cli_, root, variant, member, bin_name, false);
   }
 
   huxerui::Task<std::int32_t> RunTargetAsync(std::string directory_uri, std::string target_id,
@@ -1036,7 +1282,7 @@ public:
       }
       const std::filesystem::path root(*local_opt);
       const std::string norm_uri = huxerui::ide::NormalizeUri(directory_uri);
-      auto spec = MakeBaseProcessOptions(root);
+      auto spec = cli_.BaseProcessOptions(root);
       if (!options.cwd.empty()) {
         spec.working_directory = options.cwd;
       }
@@ -1044,7 +1290,8 @@ public:
         spec.environment[k] = v;
       }
       spec.arguments = {"test"};
-      AppendProfileAndCommonFlags(spec.arguments, ActiveVariantFor(norm_uri), IsWorkspaceRoot(norm_uri, root), true);
+      cli_.AppendProfileAndCommonFlags(spec.arguments, ActiveVariantFor(norm_uri), IsWorkspaceRoot(norm_uri, root),
+                                       true);
       for (const auto& a : options.args) {
         spec.arguments.push_back(a);
       }
@@ -1069,50 +1316,6 @@ public:
   }
 
 private:
-  std::string ResolveMcppExecutable() const {
-    return custom_mcpp_path_.empty() ? std::string("mcpp") : custom_mcpp_path_;
-  }
-
-  huxerui::process::ProcessOptions MakeBaseProcessOptions(const std::filesystem::path& root) const {
-    huxerui::process::ProcessOptions opts;
-    opts.executable = ResolveMcppExecutable();
-    opts.working_directory = root.string();
-    opts.environment["MCPP_CLIENT"] = "nib";
-    return opts;
-  }
-
-  void AppendProfileAndCommonFlags(std::vector<std::string>& args, std::string_view variant, bool add_workspace_flag,
-      bool include_extra) const {
-    if (add_workspace_flag) {
-      args.push_back("--workspace");
-    }
-    if (!variant.empty()) {
-      if (variant == "release") {
-        args.push_back("--release");
-      } else if (variant != "dev") {
-        args.push_back("--profile");
-        args.push_back(std::string(variant));
-      }
-    }
-    if (!toolchain_override_.empty()) {
-      args.push_back("--toolchain");
-      args.push_back(toolchain_override_);
-    }
-    if (!features_override_.empty()) {
-      args.push_back("--features");
-      args.push_back(features_override_);
-    }
-    if (include_extra) {
-      AppendExtraArgs(args);
-    }
-  }
-
-  void AppendExtraArgs(std::vector<std::string>& args) const {
-    for (const auto& a : extra_args_) {
-      args.push_back(a);
-    }
-  }
-
   std::string ActiveVariantFor(const std::string& norm_uri) const {
     std::lock_guard lock(mutex_);
     if (const auto it = active_variants_.find(norm_uri); it != active_variants_.end()) {
@@ -1130,46 +1333,6 @@ private:
     }
     const auto mf = ParseMcppManifest(root / "mcpp.toml");
     return mf && mf->has_workspace;
-  }
-
-  huxerui::Task<std::vector<DiscoveredTest>> DiscoverTestsOfflineAsync(const std::filesystem::path& root,
-      bool is_workspace, const std::vector<WorkspacePackage>& pkgs) const {
-    auto spec = MakeBaseProcessOptions(root);
-    spec.arguments = {"test", "--list", "--message-format", "json", "--offline"};
-    if (is_workspace) {
-      spec.arguments.push_back("--workspace");
-    }
-
-    const auto res = co_await huxerui::process::Process::RunToCompletionAsync(std::move(spec),
-        std::chrono::milliseconds{4000});
-    if (!res.Succeeded() || res->exit.exit_code != 0) {
-      co_return FallbackScanTestsFromDisk(pkgs);
-    }
-
-    std::vector<DiscoveredTest> tests;
-    std::istringstream iss(res->stdout_text);
-    std::string line;
-    while (std::getline(iss, line)) {
-      const std::string trimmed = Trim(line);
-      if (trimmed.empty() || trimmed.front() != '{') {
-        continue;
-      }
-      const auto obj = nlohmann::json::parse(trimmed, nullptr, false);
-      if (!obj.is_object()) {
-        continue;
-      }
-      if (const auto test_it = obj.find("test"); test_it != obj.end() && test_it->is_string()) {
-        DiscoveredTest dt;
-        dt.name = test_it->get<std::string>();
-        if (const auto mem_it = obj.find("member"); mem_it != obj.end() && mem_it->is_string()) {
-          dt.member = mem_it->get<std::string>();
-        }
-        if (!dt.name.empty()) {
-          tests.push_back(std::move(dt));
-        }
-      }
-    }
-    co_return tests;
   }
 
   sdk::ProjectSnapshot BuildSnapshot(const std::filesystem::path& root, const std::string& norm_uri,
@@ -1341,14 +1504,557 @@ private:
     return snap;
   }
 
-  std::string custom_mcpp_path_;
-  std::string toolchain_override_;
-  std::string features_override_;
-  std::vector<std::string> extra_args_;
+  McppCliConfig cli_;
   mutable std::mutex mutex_;
   std::map<std::string, std::string> active_variants_;
   std::map<std::string, bool> is_workspace_root_;
   std::set<std::string> initial_probed_roots_;
+};
+
+// mcpp TestProvider (`mcpp test --list --message-format json` + streaming NDJSON + `--print-launch` DAP debug)
+
+class McppTestProvider final : public sdk::TestProvider {
+public:
+  explicit McppTestProvider(const pk::PluginContext& context) : cli_(McppCliConfig::FromContext(context)) {}
+
+  huxerui::Task<std::vector<sdk::TestItem>> DiscoverTestsAsync(std::string directory_uri) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+    const std::filesystem::path root(*local_opt);
+    const std::filesystem::path manifest_path = root / "mcpp.toml";
+    const auto root_manifest = ParseMcppManifest(manifest_path);
+    if (!root_manifest) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+
+    const auto pkgs = DiscoverWorkspacePackages(root, *root_manifest);
+    const auto tests = co_await DiscoverMcppTestsOfflineAsync(cli_, root, root_manifest->has_workspace, pkgs);
+    if (tests.empty()) {
+      co_return std::vector<sdk::TestItem>{};
+    }
+
+    const std::string proj_name = root_manifest->DisplayName(root);
+    const std::string root_suite_id = "suite:mcpp";
+    const bool debuggable = !HostDesktopPlatform().empty();
+
+    std::vector<sdk::TestItem> items;
+    items.reserve(tests.size() + 4U);
+    items.push_back(sdk::TestItem{
+        .id = root_suite_id,
+        .parent_id = {},
+        .label = proj_name.empty() ? "mcpp" : ("mcpp (" + proj_name + ")"),
+        .kind = sdk::TestNodeKind::Suite,
+        .source_uri = huxerui::ide::LocalPathToUri(manifest_path.string()),
+        .source_line = 0,
+        .can_debug = false,
+    });
+
+    std::set<std::string> emitted_members;
+    std::vector<DiscoveredTest> cached_tests;
+    cached_tests.reserve(tests.size());
+
+    for (const auto& dt : tests) {
+      std::string parent_id = root_suite_id;
+      if (!dt.member.empty()) {
+        const std::string member_suite_id = "suite:member:" + dt.member;
+        if (emitted_members.insert(member_suite_id).second) {
+          items.push_back(sdk::TestItem{
+              .id = member_suite_id,
+              .parent_id = root_suite_id,
+              .label = dt.member,
+              .kind = sdk::TestNodeKind::Suite,
+              .can_debug = false,
+          });
+        }
+        parent_id = member_suite_id;
+      }
+
+      std::string src_uri;
+      if (!dt.main_path.empty()) {
+        std::filesystem::path mp(dt.main_path);
+        if (mp.is_relative()) {
+          mp = (root / mp).lexically_normal();
+        }
+        src_uri = huxerui::ide::LocalPathToUri(mp.string());
+      }
+
+      items.push_back(sdk::TestItem{
+          .id = MakeMcppTestId(dt.member, dt.name),
+          .parent_id = std::move(parent_id),
+          .label = dt.name,
+          .kind = sdk::TestNodeKind::Case,
+          .source_uri = std::move(src_uri),
+          .source_line = 0,
+          .can_debug = debuggable,
+      });
+      cached_tests.push_back(dt);
+    }
+
+    const std::string norm_ws = huxerui::ide::NormalizeUri(directory_uri);
+    {
+      std::lock_guard lock(mutex_);
+      cache_by_workspace_[norm_ws] = WorkspaceCache{
+          .is_workspace = root_manifest->has_workspace,
+          .tests = std::move(cached_tests),
+      };
+    }
+
+    co_return items;
+  }
+
+  huxerui::Task<std::int32_t> RunTestsAsync(std::string directory_uri, std::vector<std::string> test_ids,
+      std::shared_ptr<sdk::TestResultSink> sink) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt) {
+      co_return 1;
+    }
+    const std::filesystem::path root(*local_opt);
+    const auto root_manifest = ParseMcppManifest(root / "mcpp.toml");
+    if (!root_manifest) {
+      co_return 1;
+    }
+
+    const std::string norm_ws = huxerui::ide::NormalizeUri(directory_uri);
+    WorkspaceCache cache;
+    {
+      std::lock_guard lock(mutex_);
+      if (const auto it = cache_by_workspace_.find(norm_ws); it != cache_by_workspace_.end()) {
+        cache = it->second;
+      }
+    }
+    if (cache.tests.empty()) {
+      (void)co_await DiscoverTestsAsync(directory_uri);
+      std::lock_guard lock(mutex_);
+      if (const auto it = cache_by_workspace_.find(norm_ws); it != cache_by_workspace_.end()) {
+        cache = it->second;
+      }
+    }
+
+    if (test_ids.empty()) {
+      for (const auto& dt : cache.tests) {
+        test_ids.push_back(MakeMcppTestId(dt.member, dt.name));
+      }
+    }
+    if (test_ids.empty()) {
+      co_return 0;
+    }
+
+    // Build optimal invocation plan: single `mcpp test` for Run All or full member suite,
+    // or targeted `mcpp test [-p <member>] <name>` for individual test selections.
+    struct InvocationPlan {
+      bool use_workspace = false;
+      std::string member;
+      std::string pattern;
+      std::vector<std::string> expected_ids;
+    };
+
+    const std::set<std::string> requested_set(test_ids.begin(), test_ids.end());
+    std::set<std::string> all_discovered_set;
+    std::map<std::string, std::set<std::string>> discovered_by_member;
+    for (const auto& dt : cache.tests) {
+      const std::string tid = MakeMcppTestId(dt.member, dt.name);
+      all_discovered_set.insert(tid);
+      discovered_by_member[dt.member].insert(tid);
+    }
+
+    std::vector<InvocationPlan> plans;
+    if (!all_discovered_set.empty() && requested_set == all_discovered_set) {
+      plans.push_back(InvocationPlan{
+          .use_workspace = root_manifest->has_workspace,
+          .member = {},
+          .pattern = {},
+          .expected_ids = test_ids,
+      });
+    } else {
+      std::vector<std::string> member_order;
+      std::map<std::string, std::vector<std::string>> ids_by_member;
+      for (const auto& tid : test_ids) {
+        const auto [member, _name] = SplitQualifiedId(tid);
+        if (ids_by_member.find(member) == ids_by_member.end()) {
+          member_order.push_back(member);
+        }
+        ids_by_member[member].push_back(tid);
+      }
+
+      for (const auto& member : member_order) {
+        const auto& mem_ids = ids_by_member[member];
+        const std::set<std::string> mem_req_set(mem_ids.begin(), mem_ids.end());
+        const auto disc_it = discovered_by_member.find(member);
+        if (disc_it != discovered_by_member.end() && !disc_it->second.empty() && mem_req_set == disc_it->second &&
+            mem_ids.size() > 1U) {
+          plans.push_back(InvocationPlan{
+              .use_workspace = false,
+              .member = member,
+              .pattern = {},
+              .expected_ids = mem_ids,
+          });
+        } else {
+          for (const auto& tid : mem_ids) {
+            const auto [m, name] = SplitQualifiedId(tid);
+            plans.push_back(InvocationPlan{
+                .use_workspace = false,
+                .member = m,
+                .pattern = name,
+                .expected_ids = {tid},
+            });
+          }
+        }
+      }
+    }
+
+    const auto inv_stop = co_await pk::GetInvocationStopToken();
+    const std::string variant = McppSharedState::Instance().GetActiveVariant(norm_ws);
+    std::int32_t aggregate_exit = 0;
+
+    for (const auto& plan : plans) {
+      if (inv_stop.stop_requested()) {
+        aggregate_exit = 130;
+        for (const auto& tid : plan.expected_ids) {
+          if (sink) {
+            co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+                .test_id = tid,
+                .status = sdk::TestStatus::Skipped,
+                .message = "Cancelled",
+            });
+          }
+        }
+        continue;
+      }
+
+      const std::int32_t rc = co_await ExecuteMcppTestInvocationAsync(
+          root, variant, plan.use_workspace, plan.member, plan.pattern, plan.expected_ids, sink, inv_stop);
+      if (rc != 0 && aggregate_exit == 0) {
+        aggregate_exit = rc;
+      }
+    }
+
+    co_return aggregate_exit;
+  }
+
+  huxerui::Task<std::optional<sdk::LaunchPlan>> ResolveDebugLaunchAsync(std::string directory_uri,
+      std::string test_id) override {
+    const auto local_opt = huxerui::ide::UriToLocalPath(directory_uri);
+    if (!local_opt || test_id.empty()) {
+      co_return std::nullopt;
+    }
+    const std::filesystem::path root(*local_opt);
+    const std::string norm_ws = huxerui::ide::NormalizeUri(directory_uri);
+    const std::string variant = McppSharedState::Instance().GetActiveVariant(norm_ws);
+    const auto [member, test_name] = SplitQualifiedId(test_id);
+    co_return co_await ResolveMcppLaunchPlanAsync(cli_, root, variant, member, test_name, true);
+  }
+
+private:
+  struct WorkspaceCache {
+    bool is_workspace = false;
+    std::vector<DiscoveredTest> tests;
+  };
+
+  struct LiveTestTracking {
+    bool started = false;
+    std::size_t streamed_cases = 0;
+    std::string first_failure_msg;
+    std::optional<sdk::Location> first_failure_loc;
+  };
+
+  huxerui::Task<std::int32_t> ExecuteMcppTestInvocationAsync(const std::filesystem::path& root,
+      std::string_view variant, bool use_workspace, std::string_view requested_member, std::string_view pattern,
+      const std::vector<std::string>& expected_ids, const std::shared_ptr<sdk::TestResultSink>& sink,
+      const std::stop_token& inv_stop) const {
+    auto opts = cli_.BaseProcessOptions(root);
+    opts.arguments = {"test", "--message-format", "json"};
+    cli_.AppendProfileAndCommonFlags(opts.arguments, variant, use_workspace, true);
+    if (!requested_member.empty()) {
+      opts.arguments.push_back("-p");
+      opts.arguments.push_back(std::string(requested_member));
+    }
+    if (!pattern.empty()) {
+      opts.arguments.push_back(std::string(pattern));
+    }
+
+    const std::set<std::string> expected_set(expected_ids.begin(), expected_ids.end());
+    const bool single_target = (expected_ids.size() == 1U);
+    if (single_target && sink) {
+      co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+          .test_id = expected_ids.front(),
+          .status = sdk::TestStatus::Running,
+      });
+    }
+
+    auto resolve_test_id = [&](std::string_view rec_member, std::string_view rec_test) -> std::string {
+      std::string tid = MakeMcppTestId(rec_member, rec_test);
+      if (expected_set.contains(tid)) {
+        return tid;
+      }
+      if (rec_member.empty() && !requested_member.empty()) {
+        std::string qualified = MakeMcppTestId(requested_member, rec_test);
+        if (expected_set.contains(qualified)) {
+          return qualified;
+        }
+      }
+      if (single_target) {
+        return expected_ids.front();
+      }
+      return tid;
+    };
+
+    std::string stdout_line_buf;
+    std::string invocation_stderr;
+    std::map<std::string, LiveTestTracking> tracking;
+    std::set<std::string> completed_ids;
+    std::int32_t observed_failure_exit = 0;
+
+    auto process_json_line = [&](std::string_view raw_line) -> huxerui::Task<void> {
+      const std::string trimmed = Trim(raw_line);
+      if (trimmed.empty() || trimmed.front() != '{') {
+        co_return;
+      }
+      const auto obj = nlohmann::json::parse(trimmed, nullptr, false);
+      if (!obj.is_object()) {
+        co_return;
+      }
+
+      // 1. Live per-case streaming event: {"case": {"member":..., "test":..., "id":..., "event":"begin"|"end", ...}}
+      if (const auto case_it = obj.find("case"); case_it != obj.end() && case_it->is_object()) {
+        const auto& c = *case_it;
+        const std::string rec_member = c.value("member", std::string{});
+        const std::string rec_test = c.value("test", std::string{});
+        if (rec_test.empty()) {
+          co_return;
+        }
+        const std::string tid = resolve_test_id(rec_member, rec_test);
+        auto& tr = tracking[tid];
+        const std::string event = c.value("event", std::string{});
+        if (event == "begin") {
+          if (!tr.started) {
+            tr.started = true;
+            if (sink) {
+              co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+                  .test_id = tid,
+                  .status = sdk::TestStatus::Running,
+              });
+            }
+          }
+          co_return;
+        }
+        if (event == "end") {
+          tr.started = true;
+          ++tr.streamed_cases;
+          const std::string cid = c.value("id", std::string{});
+          const std::string cst = c.value("status", std::string{});
+          const double dur_ms = c.value("duration_ms", 0.0);
+          std::string tag = "PASS";
+          if (cst == "skip" || cst == "skipped") {
+            tag = "SKIP";
+          } else if (cst != "pass" && cst != "passed") {
+            tag = "FAIL";
+          }
+          std::string line_out = "  [" + tag + "] " + cid + " (" + FormatDurationMs(dur_ms) + ")";
+          if (const auto f_it = c.find("failures"); f_it != c.end() && f_it->is_array() && !f_it->empty()) {
+            const auto& first_f = f_it->front();
+            if (first_f.is_object()) {
+              const std::string f_summary = FormatCaseFailureSummary(cid, first_f);
+              const std::string f_file = first_f.value("file", std::string{});
+              const std::int64_t f_line = first_f.value("line", std::int64_t{0});
+              if (tr.first_failure_msg.empty() && !f_summary.empty()) {
+                tr.first_failure_msg = f_summary;
+              }
+              if (!tr.first_failure_loc.has_value() && !f_file.empty()) {
+                tr.first_failure_loc = MakeSourceLocation(root, f_file, f_line);
+              }
+              if (!f_summary.empty()) {
+                line_out += " — " + f_summary;
+              }
+            }
+          }
+          line_out.push_back('\n');
+          if (sink) {
+            co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+                .test_id = tid,
+                .status = sdk::TestStatus::Running,
+                .output_chunk = std::move(line_out),
+            });
+          }
+        }
+        co_return;
+      }
+
+      // 2. Final per-test result record: {"member":..., "test":..., "status":..., "duration_ms":..., ...}
+      if (obj.contains("test") && obj["test"].is_string() && obj.contains("status") && obj["status"].is_string()) {
+        const std::string rec_member = obj.value("member", std::string{});
+        const std::string rec_test = obj["test"].get<std::string>();
+        const std::string status_str = obj["status"].get<std::string>();
+        if (rec_test.empty() || status_str == "built") {
+          co_return;
+        }
+        const std::string tid = resolve_test_id(rec_member, rec_test);
+        auto& tr = tracking[tid];
+
+        const bool timed_out = obj.value("timed_out", false);
+        const sdk::TestStatus final_status = MapMcppTestStatus(status_str, timed_out);
+        const std::int64_t dur_ms = std::max<std::int64_t>(0, obj.value("duration_ms", std::int64_t{0}));
+        const std::int32_t exit_code = obj.value("exit_code", 0);
+        const std::string compile_out = obj.value("compile_output", std::string{});
+        const std::string run_out = obj.value("run_output", std::string{});
+        const std::string reason = obj.value("reason", std::string{});
+
+        std::string failure_msg = tr.first_failure_msg;
+        std::optional<sdk::Location> failure_loc = tr.first_failure_loc;
+
+        if ((!failure_loc.has_value() || failure_msg.empty()) && obj.contains("cases") && obj["cases"].is_array()) {
+          for (const auto& c : obj["cases"]) {
+            if (!c.is_object()) {
+              continue;
+            }
+            const auto f_it = c.find("failures");
+            if (f_it == c.end() || !f_it->is_array() || f_it->empty()) {
+              continue;
+            }
+            const auto& first_f = f_it->front();
+            if (!first_f.is_object()) {
+              continue;
+            }
+            if (failure_msg.empty()) {
+              failure_msg = FormatCaseFailureSummary(c.value("id", std::string{}), first_f);
+            }
+            if (!failure_loc.has_value()) {
+              const std::string f_file = first_f.value("file", std::string{});
+              const std::int64_t f_line = first_f.value("line", std::int64_t{0});
+              if (!f_file.empty()) {
+                failure_loc = MakeSourceLocation(root, f_file, f_line);
+              }
+            }
+            break;
+          }
+        }
+
+        if (!failure_loc.has_value() && !compile_out.empty()) {
+          failure_loc = ParseCompilerFailureLocation(compile_out, root);
+        }
+
+        if (final_status == sdk::TestStatus::Failed || final_status == sdk::TestStatus::Errored) {
+          if (observed_failure_exit == 0) {
+            observed_failure_exit = exit_code != 0 ? exit_code : 1;
+          }
+          if (failure_msg.empty()) {
+            if (timed_out) {
+              failure_msg = "Test timed out";
+            } else if (!reason.empty()) {
+              failure_msg = reason;
+            } else if (status_str == "compile_fail" || status_str == "build_fail") {
+              failure_msg = "Compilation failed";
+            } else if (exit_code != 0) {
+              failure_msg = "Exited with code " + std::to_string(exit_code);
+            } else {
+              failure_msg = "Test failed";
+            }
+          }
+        } else if (final_status == sdk::TestStatus::Skipped && failure_msg.empty() && !reason.empty()) {
+          failure_msg = reason;
+        }
+
+        std::string chunk;
+        if (!compile_out.empty()) {
+          chunk += compile_out;
+          if (chunk.back() != '\n') {
+            chunk.push_back('\n');
+          }
+        }
+        // Avoid duplicating per-case passing output already streamed above; always show full run_output
+        // for failures or non-protocol test binaries (e.g. gtest / plain main).
+        if (!run_out.empty() && (tr.streamed_cases == 0U || final_status != sdk::TestStatus::Passed)) {
+          if (!chunk.empty()) {
+            chunk.push_back('\n');
+          }
+          chunk += run_out;
+          if (chunk.back() != '\n') {
+            chunk.push_back('\n');
+          }
+        }
+
+        completed_ids.insert(tid);
+        if (sink) {
+          co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+              .test_id = tid,
+              .status = final_status,
+              .duration_ms = dur_ms,
+              .message = std::move(failure_msg),
+              .output_chunk = std::move(chunk),
+              .failure_location = std::move(failure_loc),
+          });
+        }
+      }
+    };
+
+    const std::int32_t proc_exit = co_await RunProcessStreamingAsync(std::move(opts), inv_stop,
+        [&](std::string text, bool is_stderr) -> huxerui::Task<void> {
+          if (is_stderr) {
+            if (invocation_stderr.size() < 64U * 1024U) {
+              invocation_stderr.append(text);
+            }
+            if (single_target && sink && !text.empty()) {
+              co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+                  .test_id = expected_ids.front(),
+                  .status = sdk::TestStatus::Running,
+                  .output_chunk = std::move(text),
+              });
+            }
+          } else {
+            stdout_line_buf.append(text);
+            std::size_t nl = std::string::npos;
+            while ((nl = stdout_line_buf.find('\n')) != std::string::npos) {
+              std::string line = stdout_line_buf.substr(0, nl);
+              stdout_line_buf.erase(0, nl + 1U);
+              if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+              }
+              co_await process_json_line(line);
+            }
+          }
+        });
+
+    if (!stdout_line_buf.empty()) {
+      co_await process_json_line(stdout_line_buf);
+      stdout_line_buf.clear();
+    }
+
+    // Ensure every expected test transitions out of Queued/Running even on early build/CLI failure or cancel.
+    const auto stderr_loc = ParseCompilerFailureLocation(invocation_stderr, root);
+    for (const auto& tid : expected_ids) {
+      if (completed_ids.contains(tid)) {
+        continue;
+      }
+      if (sink) {
+        if (inv_stop.stop_requested()) {
+          co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+              .test_id = tid,
+              .status = sdk::TestStatus::Skipped,
+              .message = "Cancelled",
+          });
+        } else {
+          co_await sink->OnTestUpdateAsync(sdk::TestRunUpdate{
+              .test_id = tid,
+              .status = proc_exit == 0 ? sdk::TestStatus::Skipped : sdk::TestStatus::Errored,
+              .message = proc_exit == 0 ? "Test did not report a result"
+                                        : ("mcpp test exited with code " + std::to_string(proc_exit)),
+              .output_chunk = single_target ? std::string{} : invocation_stderr,
+              .failure_location = stderr_loc,
+          });
+        }
+      }
+    }
+
+    if (inv_stop.stop_requested()) {
+      co_return 130;
+    }
+    co_return proc_exit != 0 ? proc_exit : observed_failure_exit;
+  }
+
+  McppCliConfig cli_;
+  mutable std::mutex mutex_;
+  std::map<std::string, WorkspaceCache> cache_by_workspace_;
 };
 
 class McpplsLspServerProvider final : public sdk::LspServerProvider {
@@ -1400,6 +2106,8 @@ HPK_EXPORT_PLUGIN(
         nib::sdk::ProjectSystems),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::LspServerProvider, nib_mcpp::McpplsLspServerProvider>(
         nib::sdk::LspServerProviders),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::TestProvider, nib_mcpp::McppTestProvider>(
+        nib::sdk::TestProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, nib_mcpp::McppToolPanelProvider>(
         nib::sdk::ToolPanelProviders)
 )

@@ -46,7 +46,7 @@ struct ActiveProjectContext final {
 
 std::optional<ActiveProjectContext> LoadActiveProjectContext(const std::string& root_dir);
 
-/// In-plugin shared state connecting `McppProjectSystem` and `McppToolPanelProvider`.
+/// In-plugin shared state connecting `McppProjectSystem`, `McppTestProvider`, and `McppToolPanelProvider`.
 class McppSharedState final {
 public:
   static McppSharedState& Instance() {
@@ -64,9 +64,23 @@ public:
     return active_project_;
   }
 
+  void SetActiveVariant(std::string norm_uri, std::string variant) {
+    std::lock_guard lock(mutex_);
+    active_variants_[std::move(norm_uri)] = std::move(variant);
+  }
+
+  std::string GetActiveVariant(const std::string& norm_uri) const {
+    std::lock_guard lock(mutex_);
+    if (const auto it = active_variants_.find(norm_uri); it != active_variants_.end() && !it->second.empty()) {
+      return it->second;
+    }
+    return "dev";
+  }
+
 private:
   mutable std::mutex mutex_;
   std::optional<ActiveProjectContext> active_project_;
+  std::map<std::string, std::string, std::less<>> active_variants_;
 };
 
 namespace panel_detail {
