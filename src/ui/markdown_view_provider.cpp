@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -30,8 +31,21 @@ namespace huxerui::ide::ui {
 namespace {
 
 std::string ResolveRelativeUri(std::string_view base_uri, std::string_view relative) {
+  // Strip fragment / query before resolving a local document path.
+  if (const std::size_t q = relative.find_first_of("?#"); q != std::string_view::npos) {
+    relative = relative.substr(0, q);
+  }
+  if (relative.empty()) {
+    return std::string(base_uri);
+  }
   if (relative.find("://") != std::string_view::npos) {
     return std::string(relative);
+  }
+  if (const auto base_local = UriToLocalPath(base_uri)) {
+    std::filesystem::path resolved = (std::filesystem::path(*base_local).parent_path() /
+                                      std::filesystem::path(relative))
+                                         .lexically_normal();
+    return LocalPathToUri(resolved.string());
   }
   const std::size_t slash = base_uri.find_last_of('/');
   if (slash == std::string_view::npos) {
@@ -40,6 +54,55 @@ std::string ResolveRelativeUri(std::string_view base_uri, std::string_view relat
   std::string target(base_uri.substr(0, slash + 1));
   target.append(relative);
   return NormalizeUri(target);
+}
+
+std::string HeadingAnchorSlug(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  bool prev_dash = false;
+  for (const unsigned char uc : text) {
+    if (std::isalnum(uc) != 0) {
+      out.push_back(static_cast<char>(std::tolower(uc)));
+      prev_dash = false;
+    } else if (uc >= 0x80U) {
+      // Preserve UTF-8 non-ASCII bytes (e.g. CJK headings).
+      out.push_back(static_cast<char>(uc));
+      prev_dash = false;
+    } else if (uc == ' ' || uc == '-' || uc == '_') {
+      if (!out.empty() && !prev_dash) {
+        out.push_back('-');
+        prev_dash = true;
+      }
+    }
+  }
+  while (!out.empty() && out.back() == '-') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::optional<std::size_t> FindHeadingBlockIndex(const markdown::MarkdownDocument& doc, std::string_view fragment) {
+  if (!fragment.empty() && fragment.front() == '#') {
+    fragment.remove_prefix(1);
+  }
+  if (fragment.empty()) {
+    return std::nullopt;
+  }
+  const std::string want = HeadingAnchorSlug(fragment);
+  if (want.empty()) {
+    return std::nullopt;
+  }
+  const auto& blocks = doc.Root().children;
+  for (std::size_t i = 0; i < blocks.size(); ++i) {
+    if (blocks[i].kind != markdown::NodeKind::Heading) {
+      continue;
+    }
+    const std::string slug = HeadingAnchorSlug(markdown::PlainText(blocks[i]));
+    if (slug == want) {
+      return i;
+    }
+  }
+  return std::nullopt;
 }
 
 std::string TrimTrailingSingleNewline(std::string_view text) {
@@ -142,9 +205,10 @@ View MarkdownCodeBlockCard(std::shared_ptr<IdeRuntime> runtime, std::string raw_
   const Color copy_fg = is_copied ? pal.git_added : (static_cast<bool>(copy_hovered) ? theme.colors.on_surface : pal.muted_text);
 
   const std::string copy_label = UseIdeString(::huxerui_ide::strings::common_copy, "Copy");
+  const std::string copied_label = UseIdeString(::huxerui_ide::strings::markdown_copied, "Copied");
   View copy_btn = Row {
     icon ? View(Image(*icon).Tint(copy_fg).With(Frame{.width = 12.0F, .height = 12.0F})) : View{},
-    Text(is_copied ? "Copied" : copy_label)
+    Text(is_copied ? copied_label : copy_label)
         .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::Medium), .foreground = copy_fg}),
   }.With(
       Frame{.height = 20.0F},
@@ -185,11 +249,13 @@ View MarkdownCodeBlockCard(std::shared_ptr<IdeRuntime> runtime, std::string raw_
         Background{header_bg}
     ),
     Column {}.With(Frame{.height = 1.0F}, Background{pal.hairline}),
-    ScrollView(
-        Text(std::move(highlighted))
-            .Style(std::move(code_style))
-            .With(Padding(EdgeInsets::Symmetric(14.0F, 11.0F)))
-    ).ScrollAxis(Axis::Horizontal),
+    SelectionArea(
+        ScrollView(
+            Text(std::move(highlighted))
+                .Style(std::move(code_style))
+                .With(Padding(EdgeInsets::Symmetric(14.0F, 11.0F)))
+        ).ScrollAxis(Axis::Horizontal)
+    ),
   }.With(
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{code_bg},
@@ -283,7 +349,8 @@ View RenderAdmonitionBlock(const markdown::MarkdownNode& node, const ThemeSpec& 
 }
 
 View RenderStandaloneImage(const markdown::MarkdownNode& node, const std::string& base_uri, const ThemeSpec& theme,
-    const IdeWorkbenchPalette& pal) {
+    const IdeWorkbenchPalette& pal,
+    const std::shared_ptr<std::unordered_map<std::string, ImageAsset>>& image_cache = nullptr) {
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const std::string alt = markdown::PlainText(node);
   const std::string caption = !node.title.empty() ? node.title : alt;
@@ -293,32 +360,50 @@ View RenderStandaloneImage(const markdown::MarkdownNode& node, const std::string
       !node.destination.starts_with("https://")) {
     const std::string resolved_uri = ResolveRelativeUri(base_uri, node.destination);
     if (const auto local_path = UriToLocalPath(resolved_uri)) {
-      std::error_code ec;
-      if (std::filesystem::is_regular_file(*local_path, ec)) {
-        try {
-          auto asset = ImageAsset::FromFile(File(*local_path));
-          return Column {
-            Image(std::move(asset))
-                .Fit(ImageFit::ScaleDown)
-                .With(Frame{.max_width = 760.0F, .max_height = 440.0F},
-                      CornerRadius(6.0F)),
-            !caption.empty()
-                ? View(Text(caption)
-                           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text})
-                           .Align(TextAlign::Center))
-                : View{},
-          }.With(
-              Padding(EdgeInsets::Symmetric(0.0F, 4.0F)),
-              Spacing(6.0F),
-              CrossAlign(CrossAxisAlignment::Start)
-          );
-        } catch (...) {
+      std::optional<ImageAsset> cached_asset;
+      if (image_cache) {
+        if (const auto it = image_cache->find(*local_path); it != image_cache->end()) {
+          cached_asset = it->second;
         }
+      }
+      if (!cached_asset) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(*local_path, ec)) {
+          try {
+            auto loaded = ImageAsset::FromFile(File(*local_path));
+            if (image_cache) {
+              if (image_cache->size() >= 32U) {
+                image_cache->clear();
+              }
+              image_cache->emplace(*local_path, loaded);
+            }
+            cached_asset = std::move(loaded);
+          } catch (...) {
+          }
+        }
+      }
+      if (cached_asset) {
+        return Column {
+          Image(std::move(*cached_asset))
+              .Fit(ImageFit::ScaleDown)
+              .With(Frame{.max_width = 760.0F, .max_height = 440.0F},
+                    CornerRadius(6.0F)),
+          !caption.empty()
+              ? View(Text(caption)
+                         .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text})
+                         .Align(TextAlign::Center))
+              : View{},
+        }.With(
+            Padding(EdgeInsets::Symmetric(0.0F, 4.0F)),
+            Spacing(6.0F),
+            CrossAlign(CrossAxisAlignment::Start)
+        );
       }
     }
   }
 #else
   (void)base_uri;
+  (void)image_cache;
 #endif
 
   const Color box_bg = dark ? Color::Rgb(255, 255, 255, 0.035F) : Color::Rgb(15, 23, 42, 0.030F);
@@ -340,7 +425,89 @@ struct MarkdownPreviewController final {
   IdeSubscription bus_subscription;
   TaskHandle pending_parse;
   std::atomic<std::uint64_t> generation{0};
+  std::shared_ptr<std::unordered_map<std::string, AttributedText>> highlight_cache =
+      std::make_shared<std::unordered_map<std::string, AttributedText>>();
+  std::shared_ptr<std::unordered_map<std::string, ImageAsset>> image_cache =
+      std::make_shared<std::unordered_map<std::string, ImageAsset>>();
 };
+
+markdown::MarkdownOptions BuildIdeMarkdownOptionsCached(std::shared_ptr<IdeRuntime> runtime, const ThemeSpec& theme,
+    const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, bool compact_hover, std::string base_uri,
+    std::string default_code_lang,
+    std::shared_ptr<std::unordered_map<std::string, AttributedText>> highlight_cache,
+    std::shared_ptr<std::unordered_map<std::string, ImageAsset>> image_cache) {
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const markdown::MarkdownStyle md_style = BuildIdeMarkdownStyle(theme, pal, compact_hover);
+  const std::string configured_syntax = runtime ? runtime->Settings()->GetString("editor.syntaxTheme", "auto")
+                                                : std::string("auto");
+
+  markdown::MarkdownOptions opts;
+  opts.style = md_style;
+  opts.selectable = true;
+
+  opts.code_block_renderer = [runtime, theme, wb_style, pal, md_style, compact_hover,
+                              default_code_lang = std::move(default_code_lang), dark, configured_syntax,
+                              highlight_cache = std::move(highlight_cache)](const markdown::MarkdownNode& node) -> View {
+    const std::string code = TrimTrailingSingleNewline(node.text);
+    const std::string fence_lang = NormalizeDisplayLang(node.language);
+    const std::string highlight_lang = !fence_lang.empty() ? fence_lang : NormalizeDisplayLang(default_code_lang);
+    AttributedText highlighted;
+    bool hit_cache = false;
+    std::string cache_key;
+    if (highlight_cache && !highlight_lang.empty()) {
+      cache_key.reserve(configured_syntax.size() + highlight_lang.size() + code.size() + 8U);
+      cache_key += dark ? "1|" : "0|";
+      cache_key += configured_syntax;
+      cache_key.push_back('|');
+      cache_key += highlight_lang;
+      cache_key.push_back('|');
+      cache_key += code;
+      if (const auto it = highlight_cache->find(cache_key); it != highlight_cache->end()) {
+        highlighted = it->second;
+        hit_cache = true;
+      }
+    }
+    if (!hit_cache) {
+      highlighted = HighlightMarkdownCodeBlock(runtime, theme, wb_style, pal, code, highlight_lang);
+      if (highlight_cache && !cache_key.empty()) {
+        if (highlight_cache->size() >= 128U) {
+          highlight_cache->clear();
+        }
+        highlight_cache->emplace(std::move(cache_key), highlighted);
+      }
+    }
+
+    if (compact_hover) {
+      const Color code_bg = dark ? Color::Rgb(255, 255, 255, 0.042F) : Color::Rgb(15, 23, 42, 0.032F);
+      return ScrollView(
+                 Text(std::move(highlighted))
+                     .Style(md_style.code)
+                     .With(Padding(EdgeInsets::Symmetric(9.0F, 7.0F)))
+             )
+          .ScrollAxis(Axis::Horizontal)
+          .With(
+              Background{code_bg},
+              Border(pal.hairline, 1.0F),
+              CornerRadius(6.0F)
+          );
+    }
+
+    return MarkdownCodeBlockCard(runtime, code, std::move(highlighted), fence_lang, md_style.code);
+  };
+
+  opts.admonition_renderer = [theme, wb_style, pal, md_style, compact_hover](const markdown::MarkdownNode& node) -> View {
+    return RenderAdmonitionBlock(node, theme, wb_style, pal, md_style, compact_hover);
+  };
+
+  if (!compact_hover) {
+    opts.standalone_image_renderer = [base_uri = std::move(base_uri), theme, pal,
+                                      image_cache = std::move(image_cache)](const markdown::MarkdownNode& node) -> View {
+      return RenderStandaloneImage(node, base_uri, theme, pal, image_cache);
+    };
+  }
+
+  return opts;
+}
 
 } // namespace
 
@@ -372,49 +539,8 @@ markdown::MarkdownStyle BuildIdeMarkdownStyle(const ThemeSpec& theme, const IdeW
 markdown::MarkdownOptions BuildIdeMarkdownOptions(std::shared_ptr<IdeRuntime> runtime, const ThemeSpec& theme,
     const IdeWorkbenchStyle& wb_style, const IdeWorkbenchPalette& pal, bool compact_hover, std::string base_uri,
     std::string default_code_lang) {
-  const bool dark = theme.brightness == ThemeBrightness::Dark;
-  const markdown::MarkdownStyle md_style = BuildIdeMarkdownStyle(theme, pal, compact_hover);
-
-  markdown::MarkdownOptions opts;
-  opts.style = md_style;
-  opts.selectable = true;
-
-  opts.code_block_renderer = [runtime, theme, wb_style, pal, md_style, compact_hover,
-                              default_code_lang = std::move(default_code_lang), dark](const markdown::MarkdownNode& node) -> View {
-    const std::string code = TrimTrailingSingleNewline(node.text);
-    const std::string fence_lang = NormalizeDisplayLang(node.language);
-    const std::string highlight_lang = !fence_lang.empty() ? fence_lang : NormalizeDisplayLang(default_code_lang);
-    AttributedText highlighted = HighlightMarkdownCodeBlock(runtime, theme, wb_style, pal, code, highlight_lang);
-
-    if (compact_hover) {
-      const Color code_bg = dark ? Color::Rgb(255, 255, 255, 0.042F) : Color::Rgb(15, 23, 42, 0.032F);
-      return ScrollView(
-                 Text(std::move(highlighted))
-                     .Style(md_style.code)
-                     .With(Padding(EdgeInsets::Symmetric(9.0F, 7.0F)))
-             )
-          .ScrollAxis(Axis::Horizontal)
-          .With(
-              Background{code_bg},
-              Border(pal.hairline, 1.0F),
-              CornerRadius(6.0F)
-          );
-    }
-
-    return MarkdownCodeBlockCard(runtime, code, std::move(highlighted), fence_lang, md_style.code);
-  };
-
-  opts.admonition_renderer = [theme, wb_style, pal, md_style, compact_hover](const markdown::MarkdownNode& node) -> View {
-    return RenderAdmonitionBlock(node, theme, wb_style, pal, md_style, compact_hover);
-  };
-
-  if (!compact_hover) {
-    opts.standalone_image_renderer = [base_uri = std::move(base_uri), theme, pal](const markdown::MarkdownNode& node) -> View {
-      return RenderStandaloneImage(node, base_uri, theme, pal);
-    };
-  }
-
-  return opts;
+  return BuildIdeMarkdownOptionsCached(std::move(runtime), theme, wb_style, pal, compact_hover, std::move(base_uri),
+                                       std::move(default_code_lang), nullptr, nullptr);
 }
 #endif
 
@@ -435,6 +561,8 @@ View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
 
 #if defined(HUXERUI_IDE_HAS_MARKDOWN)
   const auto tasks = UseTaskScope();
+  const auto application = TryUseApplication();
+  const auto md_scroll = UseScrollController();
   const std::uint64_t settings_rev = runtime->Settings()->ObservableRevision();
   (void)settings_rev;
 
@@ -510,18 +638,46 @@ View MarkdownPreviewView(std::shared_ptr<IdeRuntime> runtime, std::string uri) {
     };
   });
 
-  auto opts = BuildIdeMarkdownOptions(runtime, theme, wb_style, pal, /*compact_hover=*/false, uri);
+  auto opts = BuildIdeMarkdownOptionsCached(runtime, theme, wb_style, pal, /*compact_hover=*/false, uri, {},
+                                            state->highlight_cache, state->image_cache);
+  markdown::MarkdownVirtualizationOptions virt_opts;
+  virt_opts.scroll_controller = md_scroll;
+  const markdown::MarkdownDocument current_doc = parsed.Get();
 
   return Stack {
-    markdown::VirtualizedMarkdown(parsed.Get(), std::move(opts))
+    markdown::VirtualizedMarkdown(current_doc, std::move(opts), std::move(virt_opts))
         .With(Frame{.max_width = 860.0F},
               Padding(EdgeInsets::Symmetric(28.0F, 22.0F)))
         .On<markdown::MarkdownEvents::LinkActivated>(
-            [runtime, uri, tasks](const markdown::MarkdownLinkActivation& link) {
-              if (link.destination.empty() || link.destination.front() == '#') {
+            [runtime, uri, tasks, application, md_scroll, current_doc](const markdown::MarkdownLinkActivation& link) {
+              if (link.destination.empty()) {
                 return;
               }
-              if (link.destination.starts_with("http://") || link.destination.starts_with("https://")) {
+              if (link.destination.front() == '#') {
+                if (const auto idx = FindHeadingBlockIndex(current_doc, link.destination)) {
+                  (void)md_scroll.ScrollToItem(*idx, ScrollAlignment::Start);
+                }
+                return;
+              }
+              if (link.destination.starts_with("http://") || link.destination.starts_with("https://") ||
+                  link.destination.starts_with("mailto:")) {
+                if (application.has_value()) {
+                  if (auto parsed_uri = Uri::Parse(link.destination)) {
+                    tasks.Launch([runtime, app = *application, target = std::move(*parsed_uri),
+                                  raw = link.destination]() -> Task<void> {
+                      bool ok = false;
+                      try {
+                        ok = co_await app.OpenUriAsync(target);
+                      } catch (...) {
+                        ok = false;
+                      }
+                      if (!ok) {
+                        runtime->Workbench()->SetStatusMessage("Link: " + raw, false);
+                      }
+                    });
+                    return;
+                  }
+                }
                 runtime->Workbench()->SetStatusMessage("Link: " + link.destination, false);
                 return;
               }

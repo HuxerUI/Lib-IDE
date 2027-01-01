@@ -86,6 +86,33 @@ std::string BasenameOfUri(std::string_view uri) {
   return slash == std::string_view::npos ? std::string(uri) : std::string(uri.substr(slash + 1));
 }
 
+std::string ParentUriOf(std::string_view uri) {
+  const std::string norm = NormalizeUri(uri);
+  const std::size_t slash = norm.rfind('/');
+  if (slash == std::string::npos || slash <= 7U) {
+    return {};
+  }
+  return NormalizeUri(norm.substr(0, slash));
+}
+
+bool CanDropExplorerPayloadIntoDir(const ExplorerDragPayload& payload, std::string_view target_dir_uri) {
+  if (payload.uri.empty() || target_dir_uri.empty()) {
+    return false;
+  }
+  const std::string src = NormalizeUri(payload.uri);
+  const std::string dst = NormalizeUri(target_dir_uri);
+  if (src == dst) {
+    return false;
+  }
+  if (payload.is_directory) {
+    const std::string prefix = src.back() == '/' ? src : (src + "/");
+    if (dst.starts_with(prefix)) {
+      return false;
+    }
+  }
+  return ParentUriOf(src) != dst;
+}
+
 bool IsPathGitIgnored(std::string_view rel_path, const std::vector<std::string>& ignored_paths) {
   if (rel_path.empty() || ignored_paths.empty()) {
     return false;
@@ -442,8 +469,11 @@ std::optional<std::size_t> FindVisibleRowIndex(const std::vector<std::shared_ptr
 
 [[huxerui::composable]]
 View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::optional<GitDecoration> git_deco,
-    bool dimmed_ignored, bool cut_pending, std::function<void(Point)> on_context_menu) {
+    bool dimmed_ignored, bool cut_pending, bool can_drop_here, bool is_drop_target,
+    std::function<void(Point)> on_context_menu, std::function<void(const ExplorerDragPayload&)> on_drop_item,
+    std::function<void(bool)> on_drop_hover) {
   const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = UseIdePalette(theme);
   const auto icon = ResolveFileIcon(node->name, node->is_directory, expanded, 14.0F);
   Color icon_tint = ResolveFileIconTint(node->name, node->is_directory, pal, theme.colors);
@@ -456,7 +486,30 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::
     name_color = WithAlpha(theme.colors.on_surface_variant, 0.56F);
   }
 
-  return Row {
+  ExplorerDragPayload drag_payload{
+      .uri = node->uri,
+      .name = node->name,
+      .is_directory = node->is_directory,
+  };
+  auto drag_preview = [icon, icon_tint, name = node->name, pal, theme, dark]() -> View {
+    return Row {
+      icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 14.0F, .height = 14.0F})) : View{},
+      Text(name)
+          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::Medium),
+                           .foreground = theme.colors.on_surface})
+          .LineLimit(1),
+    }.With(
+        Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.elevated_bg},
+        Border(theme.colors.primary, 1.0F),
+        CornerRadius(6.0F),
+        Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.45F : 0.18F), .offset = {0.0F, 4.0F}, .blur_radius = 12.0F}
+    );
+  };
+
+  View row = Row {
     icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 14.0F, .height = 14.0F})) : View{},
     Text(node->name)
         .Style(TextStyle{.font = Font::System(12.5F), .foreground = name_color})
@@ -471,8 +524,35 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::
         : View{},
   }.With(
       Spacing(6.0F),
-      CrossAlign(CrossAxisAlignment::Center)
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{is_drop_target ? WithAlpha(theme.colors.primary, dark ? 0.22F : 0.12F) : Color::Transparent()},
+      Border(is_drop_target ? theme.colors.primary : Color::Transparent(), is_drop_target ? 1.0F : 0.0F),
+      CornerRadius(4.0F),
+      DragSource(std::move(drag_payload), std::move(drag_preview))
   ).On<ViewEvents::ContextMenuRequested>(std::move(on_context_menu));
+
+  if (node->is_directory && can_drop_here) {
+    const std::string target_uri = node->uri;
+    row = std::move(row)
+              .With(DropTarget::Accepts<ExplorerDragPayload>(
+                  [target_uri](const ExplorerDragPayload& payload) {
+                    return CanDropExplorerPayloadIntoDir(payload, target_uri);
+                  }))
+              .On<DropEvents<ExplorerDragPayload>::Entered>(
+                  [on_drop_hover](const ExplorerDragPayload&, const DropEvent&) {
+                    if (on_drop_hover) on_drop_hover(true);
+                  })
+              .On<DropEvents<ExplorerDragPayload>::Exited>(
+                  [on_drop_hover](const ExplorerDragPayload&, const DropEvent&) {
+                    if (on_drop_hover) on_drop_hover(false);
+                  })
+              .On<DropEvents<ExplorerDragPayload>::Dropped>(
+                  [on_drop_hover, on_drop_item](const ExplorerDragPayload& payload, const DropEvent&) {
+                    if (on_drop_hover) on_drop_hover(false);
+                    if (on_drop_item) on_drop_item(payload);
+                  });
+  }
+  return row;
 }
 
 enum class ExplorerPromptKind : std::uint8_t {
@@ -896,6 +976,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   auto tree_scroll = UseScrollController();
   auto pending_scroll_uri = UseState(std::string{});
   auto pending_scroll_rev = UseState<std::uint64_t>(0);
+  auto drop_target_uri = UseState(std::string{});
   (void)static_cast<std::uint64_t>(runtime->Settings()->ObservableRevision());
   const bool dim_ignored_enabled = runtime->Settings()->GetBool("explorer.dimIgnoredFiles", true);
 
@@ -1239,6 +1320,58 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
     });
   };
 
+  auto move_uri_into_dir = [runtime, ctrl, tasks, folder_uri, revision](std::string src_uri,
+      std::shared_ptr<VirtualFile> target_dir) {
+    if (!target_dir || src_uri.empty()) {
+      return;
+    }
+    tasks.Launch([runtime, ctrl, folder_uri, revision, src_uri = std::move(src_uri),
+                  target_dir = std::move(target_dir)]() -> Task<void> {
+      const std::string norm_src = NormalizeUri(src_uri);
+      std::shared_ptr<VirtualFile> src_file;
+      if (const auto it = ctrl->nodes_by_uri.find(norm_src); it != ctrl->nodes_by_uri.end() && it->second) {
+        src_file = it->second->file;
+      }
+      if (!src_file) {
+        if (auto resolved = co_await runtime->Vfs()->ResolveAsync(norm_src); resolved.Succeeded()) {
+          src_file = resolved.Value();
+        }
+      }
+      if (!src_file || !src_file->Capabilities().can_mutate_tree || !target_dir->Capabilities().can_create_children) {
+        co_return;
+      }
+      const bool is_dir = (src_file->Kind() == VirtualFileKind::Directory);
+      const std::string dest_name = std::string(src_file->Name());
+      auto moved = co_await src_file->MoveToAsync(target_dir, dest_name);
+      if (!moved.Succeeded()) {
+        runtime->Workbench()->SetStatusMessage("Move failed: " + moved.Error().message, true);
+        co_return;
+      }
+      const std::string new_uri = NormalizeUri(moved.Value()->Uri());
+      (void)runtime->Documents()->NotifyFileRenamed(norm_src, moved.Value());
+      runtime->Paths()->RemoveByUri(norm_src);
+      const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+      if (!is_dir && !rel.empty()) {
+        runtime->Paths()->Upsert(IndexedFileEntry{
+            .uri = new_uri,
+            .relative_path = rel,
+            .file_name = std::string(moved.Value()->Name()),
+        });
+      }
+      ctrl->expanded_uris.insert(NormalizeUri(target_dir->Uri()));
+      ctrl->selected_uri = new_uri;
+      co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+      if (is_dir && ctrl->root_file) {
+        (void)co_await runtime->Paths()->IndexDirectoryAsync(
+            ctrl->root_file, runtime->Workspace()->IgnoredDirectories());
+      }
+      if (IdeGitService::IsSupported()) {
+        (void)co_await runtime->Git()->RefreshStatusAsync();
+      }
+      runtime->Workbench()->SetStatusMessage("Moved to " + (rel.empty() ? dest_name : rel), false);
+    });
+  };
+
   auto duplicate_node = [runtime, ctrl, tasks, folder_uri, revision](std::shared_ptr<ExplorerNode> node) {
     if (!node || !node->file) {
       return;
@@ -1522,68 +1655,102 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       reveal_row_idx.value_or(0U)
   );
 
-  return Column {
-    Row {
-      Text(workspace_title)
-          .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
-                           .foreground = theme.colors.on_surface})
-          .LineLimit(1)
-          .Overflow(TextOverflow::Ellipsis)
-          .With(Grow()),
-      can_create && file_plus_icon
-          ? View(IconButton(*file_plus_icon, UseIdeString(s::common_new_file, "New File"))
-                     .With(Tooltip(UseIdeString(s::common_new_file, "New File")))
-                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(1, resolve_selected_dir_uri()); })
-                     .Key("explorer-new-file-btn"))
-          : View{},
-      can_create && folder_plus_icon
-          ? View(IconButton(*folder_plus_icon, UseIdeString(s::common_new_folder, "New Folder"))
-                     .With(Tooltip(UseIdeString(s::common_new_folder, "New Folder")))
-                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); })
-                     .Key("explorer-new-folder-btn"))
-          : View{},
-      IdeIconToggle(
-          "filter",
-          static_cast<bool>(filter_open),
-          UseIdeString(s::explorer_filter_tooltip, "Filter Explorer Files"),
-          [filter_open, filter_query] {
-            const bool next = !static_cast<bool>(filter_open);
-            filter_open = next;
-            if (!next) {
-              filter_query = TextEditingValue{};
-            }
-          },
-          13.5F
-      ),
-      collapse_icon
-          ? View(IconButton(*collapse_icon, UseIdeString(s::explorer_collapse_all, "Collapse All"))
-                     .With(Tooltip(UseIdeString(s::explorer_collapse_all_tooltip, "Collapse All Folders")))
-                     .OnClick([ctrl, revision] {
-                       ctrl->expanded_uris.clear();
-                       revision = static_cast<std::uint64_t>(revision) + 1;
-                     })
-                     .Key("explorer-collapse-all-btn"))
-          : View{},
-      refresh_icon
-          ? View(IconButton(*refresh_icon, UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer"))
-                     .With(Tooltip(UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer")))
-                     .OnClick([runtime, ctrl, tasks, folder_uri, revision] {
-                       tasks.Launch([runtime, ctrl, folder_uri, revision]() -> Task<void> {
-                         co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
-                       });
-                     }))
-          : View{},
-    }.With(
-        Frame{.height = 28.0F},
-        Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
-        Spacing(2.0F),
-        CrossAlign(CrossAxisAlignment::Center)
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const std::string active_drop_uri = static_cast<std::string>(drop_target_uri);
+  const bool root_drop_active = (!ctrl->root_uri.empty() && active_drop_uri == ctrl->root_uri);
+  View root_header = Row {
+    Text(workspace_title)
+        .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
+                         .foreground = theme.colors.on_surface})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Grow()),
+    can_create && file_plus_icon
+        ? View(IconButton(*file_plus_icon, UseIdeString(s::common_new_file, "New File"))
+                   .With(Tooltip(UseIdeString(s::common_new_file, "New File")))
+                   .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(1, resolve_selected_dir_uri()); })
+                   .Key("explorer-new-file-btn"))
+        : View{},
+    can_create && folder_plus_icon
+        ? View(IconButton(*folder_plus_icon, UseIdeString(s::common_new_folder, "New Folder"))
+                   .With(Tooltip(UseIdeString(s::common_new_folder, "New Folder")))
+                   .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); })
+                   .Key("explorer-new-folder-btn"))
+        : View{},
+    IdeIconToggle(
+        "filter",
+        static_cast<bool>(filter_open),
+        UseIdeString(s::explorer_filter_tooltip, "Filter Explorer Files"),
+        [filter_open, filter_query] {
+          const bool next = !static_cast<bool>(filter_open);
+          filter_open = next;
+          if (!next) {
+            filter_query = TextEditingValue{};
+          }
+        },
+        13.5F
     ),
+    collapse_icon
+        ? View(IconButton(*collapse_icon, UseIdeString(s::explorer_collapse_all, "Collapse All"))
+                   .With(Tooltip(UseIdeString(s::explorer_collapse_all_tooltip, "Collapse All Folders")))
+                   .OnClick([ctrl, revision] {
+                     ctrl->expanded_uris.clear();
+                     revision = static_cast<std::uint64_t>(revision) + 1;
+                   })
+                   .Key("explorer-collapse-all-btn"))
+        : View{},
+    refresh_icon
+        ? View(IconButton(*refresh_icon, UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer"))
+                   .With(Tooltip(UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer")))
+                   .OnClick([runtime, ctrl, tasks, folder_uri, revision] {
+                     tasks.Launch([runtime, ctrl, folder_uri, revision]() -> Task<void> {
+                       co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+                     });
+                   }))
+        : View{},
+  }.With(
+      Frame{.height = 28.0F},
+      Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 0.0F, .left = 12.0F}),
+      Spacing(2.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background{root_drop_active ? WithAlpha(theme.colors.primary, dark ? 0.22F : 0.12F) : Color::Transparent()},
+      Border(root_drop_active ? theme.colors.primary : Color::Transparent(), root_drop_active ? 1.0F : 0.0F),
+      CornerRadius(4.0F)
+  ).Key("explorer-root-header");
+
+  if (can_create && ctrl->root_file && !ctrl->root_uri.empty()) {
+    const std::string root_uri_copy = ctrl->root_uri;
+    root_header = std::move(root_header)
+                      .With(DropTarget::Accepts<ExplorerDragPayload>(
+                          [root_uri_copy](const ExplorerDragPayload& payload) {
+                            return CanDropExplorerPayloadIntoDir(payload, root_uri_copy);
+                          }))
+                      .On<DropEvents<ExplorerDragPayload>::Entered>(
+                          [drop_target_uri, root_uri_copy](const ExplorerDragPayload&, const DropEvent&) {
+                            drop_target_uri = root_uri_copy;
+                          })
+                      .On<DropEvents<ExplorerDragPayload>::Exited>(
+                          [drop_target_uri, root_uri_copy](const ExplorerDragPayload&, const DropEvent&) {
+                            if (static_cast<std::string>(drop_target_uri) == root_uri_copy) {
+                              drop_target_uri = std::string{};
+                            }
+                          })
+                      .On<DropEvents<ExplorerDragPayload>::Dropped>(
+                          [drop_target_uri, move_uri_into_dir, root_file = ctrl->root_file](
+                              const ExplorerDragPayload& payload, const DropEvent&) {
+                            drop_target_uri = std::string{};
+                            move_uri_into_dir(payload.uri, root_file);
+                          });
+  }
+
+  return Column {
+    std::move(root_header),
     std::move(filter_bar),
     TreeView<std::shared_ptr<ExplorerNode>>(
         visible_roots,
         [ctrl, git_decos, ignored_paths = git_summary.ignored_paths, dim_ignored_enabled,
-         open_node_context_menu](const std::shared_ptr<ExplorerNode>& node) {
+         open_node_context_menu, move_uri_into_dir, drop_target_uri, active_drop_uri](
+            const std::shared_ptr<ExplorerNode>& node) {
           const bool exp = ctrl->expanded_uris.count(node->uri) > 0;
           const bool is_ignored = dim_ignored_enabled && IsPathGitIgnored(node->rel_path, ignored_paths);
           const bool is_cut = ctrl->clipboard_cut && !ctrl->clipboard_uri.empty() && ctrl->clipboard_uri == node->uri;
@@ -1604,9 +1771,23 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
               }
             }
           }
-          return ExplorerRow(node, exp, std::move(deco), is_ignored, is_cut, [open_node_context_menu, node](Point pt) {
-                   open_node_context_menu(node, pt);
-                 }).Key("exp-node-" + node->uri);
+          const bool can_drop_here =
+              node->is_directory && node->file && node->file->Capabilities().can_create_children;
+          const bool is_drop_target = can_drop_here && (active_drop_uri == node->uri);
+          return ExplorerRow(
+                     node, exp, std::move(deco), is_ignored, is_cut, can_drop_here, is_drop_target,
+                     [open_node_context_menu, node](Point pt) { open_node_context_menu(node, pt); },
+                     [move_uri_into_dir, dir_file = node->file](const ExplorerDragPayload& payload) {
+                       move_uri_into_dir(payload.uri, dir_file);
+                     },
+                     [drop_target_uri, dir_uri = node->uri](bool entering) {
+                       if (entering) {
+                         drop_target_uri = dir_uri;
+                       } else if (static_cast<std::string>(drop_target_uri) == dir_uri) {
+                         drop_target_uri = std::string{};
+                       }
+                     })
+              .Key("exp-node-" + node->uri);
         },
         [ctrl](const std::shared_ptr<ExplorerNode>& node) {
           return TreeItemInfo{

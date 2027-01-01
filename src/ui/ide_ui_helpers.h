@@ -10,6 +10,7 @@
 #include <huxerui/huxerui.h>
 #include <huxerui/ide/app.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -254,6 +255,83 @@ private:
   float width_ = 1.0F;
   float radius_ = 0.0F;
 };
+
+/// Records a mounted horizontal tab's layout offset and width inside its ScrollView Row
+/// so active tab changes scroll the tab cleanly into view without fighting manual scrolling.
+struct HorizontalTabBounds final {
+  std::string token;
+  float x = 0.0F;
+  float width = 0.0F;
+};
+
+/// Lightweight NodeExtension reporting a tab's laid-out horizontal bounds to its enclosing tab strip.
+struct HorizontalTabBoundsTracker final {
+  class Extension;
+  std::shared_ptr<HorizontalTabBounds> target;
+  std::string token;
+
+  bool operator==(const HorizontalTabBoundsTracker& other) const = default;
+};
+
+class HorizontalTabBoundsTracker::Extension final : public NodeExtension {
+public:
+  Extension(ViewNode& node, const HorizontalTabBoundsTracker& value) {
+    Update(node, value);
+  }
+
+  void Update(ViewNode&, const HorizontalTabBoundsTracker& value) {
+    target_ = value.target;
+    token_ = value.token;
+  }
+
+  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
+    if (target_) {
+      target_->token = token_;
+      target_->x = node.LayoutOffset().x;
+      target_->width = node.Bounds().width;
+    }
+    return PaintInvalidation::None;
+  }
+
+private:
+  std::shared_ptr<HorizontalTabBounds> target_;
+  std::string token_;
+};
+
+/// Scrolls a connected horizontal ScrollController just enough to reveal `[x, x + width]` with margin.
+inline void RevealHorizontalBoundsInScroll(const ScrollController& scroll,
+    const std::shared_ptr<HorizontalTabBounds>& bounds, std::string_view expected_token, float margin = 12.0F) {
+  if (!bounds || !scroll.IsConnected() || bounds->token != expected_token || bounds->width <= 0.0F) {
+    return;
+  }
+  const ScrollMetrics m = scroll.Metrics();
+  if (m.viewport_extent <= 0.0F || m.maximum_offset <= 0.0F) {
+    return;
+  }
+  const float left = bounds->x;
+  const float right = bounds->x + bounds->width;
+  const float view_left = m.offset;
+  const float view_right = m.offset + m.viewport_extent;
+  if (left < view_left) {
+    (void)scroll.ScrollTo(std::max(0.0F, left - margin));
+  } else if (right > view_right) {
+    (void)scroll.ScrollTo(std::min(m.maximum_offset, right - m.viewport_extent + margin));
+  }
+}
+
+/// Converts vertical mouse-wheel deltas into horizontal scrolling on single-row horizontal tab strips.
+inline bool HandleHorizontalTabWheel(const ScrollController& scroll, const ScrollInputEvent& ev) {
+  if (ev.kind != ScrollInputKind::Wheel || !scroll.IsConnected()) {
+    return false;
+  }
+  if (std::abs(ev.delta_x) > 0.01F || std::abs(ev.delta_y) <= 0.01F) {
+    return false;
+  }
+  if (scroll.MaxOffset() <= 0.0F) {
+    return false;
+  }
+  return scroll.ScrollBy(ev.delta_y);
+}
 
 /// Formats a byte count into a compact human-readable size label (e.g. `512 B`, `14.2 KB`, `2.4 MB`).
 inline std::string FormatByteSize(std::size_t bytes) {

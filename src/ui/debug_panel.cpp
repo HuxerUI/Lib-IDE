@@ -1705,8 +1705,12 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
     if (cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Debugger)) {
       const float ratio = std::clamp(static_cast<float>(split_ratio), 0.18F, 0.72F);
       content = SplitLayout {
-        CallStackPane(runtime, snap).With(Grow(ratio)).Key("debug-split-stack"),
-        VariablesPane(runtime, snap).With(Grow(1.0F - ratio)).Key("debug-split-vars"),
+        Column { CallStackPane(runtime, snap) }
+            .With(Frame{.min_width = 140.0F}, Grow(ratio), CrossAlign(CrossAxisAlignment::Stretch))
+            .Key("debug-split-stack"),
+        Column { VariablesPane(runtime, snap) }
+            .With(Frame{.min_width = 160.0F}, Grow(1.0F - ratio), CrossAlign(CrossAxisAlignment::Stretch))
+            .Key("debug-split-vars"),
       }
           .Orientation(Axis::Horizontal)
           .ShowSeparators(true)
@@ -1714,10 +1718,14 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
             float w0 = -1.0F;
             float w1 = -1.0F;
             for (const auto& ch : changes) {
-              if (ch.index == 0U && ch.grow.factor > 0.0F) {
-                w0 = ch.grow.factor;
-              } else if (ch.index == 1U && ch.grow.factor > 0.0F) {
-                w1 = ch.grow.factor;
+              const float proposed =
+                  ch.grow.factor > 0.0F
+                      ? ch.grow.factor
+                      : (ch.frame.width.has_value() && *ch.frame.width > 0.0F ? *ch.frame.width : -1.0F);
+              if (ch.index == 0U && proposed > 0.0F) {
+                w0 = proposed;
+              } else if (ch.index == 1U && proposed > 0.0F) {
+                w1 = proposed;
               }
             }
             if (w0 > 0.0F && w1 > 0.0F) {

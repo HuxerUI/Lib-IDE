@@ -47,6 +47,13 @@ struct IconSegmentOption {
   std::string key;
 };
 
+/// Typed drag-and-drop payload carried when dragging files or folders from the Explorer tree.
+struct ExplorerDragPayload {
+  std::string uri;
+  std::string name;
+  bool is_directory = false;
+};
+
 /// Sleek 24x22dp rounded icon toggle button (used for Align, Collapse, Case/Word/Regex, Tree/List).
 View IdeIconToggle(std::string icon_id, bool active, std::string tooltip, std::function<void()> on_click,
     float icon_size_dp = 14.0F);

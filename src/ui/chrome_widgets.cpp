@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -371,13 +373,54 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
   auto only_errors = UseState(false);
+  auto selected_channel = UseState(std::string{});
+  auto filter_open = UseState(false);
+  auto filter_query = UseState(TextEditingValue{});
+  auto filter_focus = UseViewHandle();
+  auto filter_focus_rev = UseState<std::uint64_t>(0);
+  auto channel_anchor = UseViewHandle();
   auto auto_follow = UseState(true);
   auto soft_wrap = UseState(false);
   auto scroll_ctrl = UseScrollController();
   const auto tracker = UseState(std::make_shared<OutputFollowTracker>()).Get();
 
+  Lifecycle(
+      [filter_focus, filter_query, open = static_cast<bool>(filter_open)] {
+        if (open) {
+          if (!filter_query->text.empty()) {
+            filter_query = TextEditingValueSelectAll(filter_query->text);
+          }
+          filter_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(filter_open),
+      static_cast<std::uint64_t>(filter_focus_rev)
+  );
+
+  auto lower_ascii = [](std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char ch : sv) {
+      out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return out;
+  };
+
+  std::set<std::string, std::less<>> channel_set;
+  for (const auto& entry : logs) {
+    if (!entry.source.empty()) {
+      channel_set.insert(entry.source);
+    }
+  }
+  std::vector<std::string> channels(channel_set.begin(), channel_set.end());
+  const std::string active_channel = static_cast<std::string>(selected_channel);
+  const std::string filter_lower = lower_ascii(filter_query->text);
+  const bool has_active_filter = static_cast<bool>(only_errors) || !active_channel.empty() || !filter_lower.empty();
+
   const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
   const auto copy_icon = ResolveIdeIcon("copy", 13.0F);
+  const auto chevron_icon = ResolveIdeIcon("chevron_down", 12.0F);
+  const auto close_icon = ResolveIdeIcon("close", 12.5F);
   auto visible = std::make_shared<std::vector<OutputLogEntry>>();
   visible->reserve(logs.size());
   std::vector<LineListSelectionSource::Entry> sel_entries;
@@ -385,6 +428,13 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
   for (std::size_t i = 0; i < logs.size(); ++i) {
     const auto& entry = logs[i];
     if (static_cast<bool>(only_errors) && !entry.is_error) {
+      continue;
+    }
+    if (!active_channel.empty() && entry.source != active_channel) {
+      continue;
+    }
+    if (!filter_lower.empty() && lower_ascii(entry.message).find(filter_lower) == std::string::npos &&
+        lower_ascii(entry.source).find(filter_lower) == std::string::npos) {
       continue;
     }
     visible->push_back(entry);
@@ -468,14 +518,28 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   View log_body;
   if (visible->empty()) {
+    const bool filtered_empty = !logs.empty() && has_active_filter;
     log_body = Column {
       Spacer(),
-      Text(static_cast<bool>(only_errors)
-               ? UseIdeString(s::output_empty_errors, "No error events recorded.")
-               : UseIdeString(s::output_empty, "Workbench activity output will appear here."))
+      Text(filtered_empty
+               ? UseIdeString(s::output_no_matches, "No output events match the current filter.")
+               : (static_cast<bool>(only_errors)
+                      ? UseIdeString(s::output_empty_errors, "No error events recorded.")
+                      : UseIdeString(s::output_empty, "Workbench activity output will appear here.")))
           .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
+      filtered_empty
+          ? View(Button(UseIdeString(s::output_reset_filters, "Reset Filters"))
+                     .With(Frame{.height = 24.0F}, CornerRadius(5.0F))
+                     .OnClick([only_errors, selected_channel, filter_open, filter_query] {
+                       only_errors = false;
+                       selected_channel = std::string{};
+                       filter_query = TextEditingValue{};
+                       filter_open = false;
+                     })
+                     .Key("output-reset-filters"))
+          : View{},
       Spacer(),
-    }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg});
+    }.With(Grow(), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg});
   } else if (wrap_on) {
     log_body = SelectionArea(
                    VirtualList(visible->size(), std::move(build_row))
@@ -498,11 +562,105 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
                    .With(Grow());
   }
 
+  const std::string all_channels_label = UseIdeString(s::output_all_channels, "All Channels");
+  const std::string channel_btn_label = active_channel.empty() ? all_channels_label : active_channel;
+  View channel_picker;
+  if (channels.size() > 1U || !active_channel.empty()) {
+    channel_picker = Row {
+      Text(channel_btn_label)
+          .Style(TextStyle{.font = Font::System(11.0F).WithWeight(active_channel.empty() ? FontWeight::Regular : FontWeight::Medium),
+                           .foreground = active_channel.empty() ? theme.colors.on_surface_variant : theme.colors.primary})
+          .LineLimit(1),
+      chevron_icon ? View(Image(*chevron_icon).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F}))
+                   : View{},
+    }.With(
+        channel_anchor,
+        Frame{.height = 22.0F},
+        Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+        Spacing(4.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{active_channel.empty() ? pal.hover_bg : pal.active_bg},
+        Border(pal.hairline, 1.0F),
+        CornerRadius(5.0F),
+        PointerCursor(PointerCursorKind::Hand),
+        Tooltip(UseIdeString(s::output_channel_tooltip, "Filter by Output Channel"))
+    )
+        .OnClick([menu, channel_anchor, channels, active_channel, selected_channel, all_channels_label] {
+          std::vector<MenuEntry> entries;
+          entries.push_back(MenuItem(all_channels_label, [selected_channel] { selected_channel = std::string{}; })
+                                .Checked(active_channel.empty()));
+          if (!channels.empty()) {
+            entries.push_back(MenuSection{});
+            for (const auto& ch : channels) {
+              entries.push_back(MenuItem(ch, [selected_channel, ch] { selected_channel = ch; })
+                                    .Checked(active_channel == ch));
+            }
+          }
+          menu.Show(channel_anchor, std::move(entries));
+        })
+        .Key("output-channel-btn");
+  }
+
+  View filter_bar;
+  if (static_cast<bool>(filter_open)) {
+    filter_bar = Column {
+      Row {
+        TextField(filter_query)
+            .Placeholder(UseIdeString(s::output_filter_placeholder, "Filter output..."))
+            .OnChanged([filter_query](const TextEditingValue& v) { filter_query = v; })
+            .With(filter_focus, Frame{.height = 24.0F}, Grow())
+            .Key("output-filter-input"),
+        close_icon ? View(IconButton(*close_icon, UseIdeString(s::editor_close_find, "Close (Esc)"))
+                              .OnClick([filter_open, filter_query] {
+                                filter_open = false;
+                                filter_query = TextEditingValue{};
+                              })
+                              .Key("output-filter-close"))
+                   : View{},
+      }.With(
+          Frame{.height = 30.0F},
+          Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+          Spacing(4.0F),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background{pal.chrome_bg}
+      ),
+      Divider(),
+    }.On<ViewEvents::KeyIntercept>([filter_open, filter_query](const KeyEvent& ev) {
+      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+        filter_open = false;
+        filter_query = TextEditingValue{};
+        return true;
+      }
+      return false;
+    }).Key("output-filter-bar");
+  }
+
+  const std::string count_text =
+      has_active_filter ? (std::to_string(row_count) + " / " + std::to_string(logs.size()))
+                        : (std::to_string(row_count) + " event" + (row_count == 1 ? "" : "s"));
+
   return Column {
     Row {
-      Text(std::to_string(row_count) + " event" + (row_count == 1 ? "" : "s"))
+      std::move(channel_picker),
+      Text(count_text)
           .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+          .LineLimit(1)
           .With(Grow()),
+      IdeIconToggle(
+          "filter",
+          static_cast<bool>(filter_open) || !filter_lower.empty(),
+          UseIdeString(s::output_filter_tooltip, "Filter Output"),
+          [filter_open, filter_query, filter_focus_rev] {
+            const bool next = !static_cast<bool>(filter_open);
+            filter_open = next;
+            if (next) {
+              filter_focus_rev = static_cast<std::uint64_t>(filter_focus_rev) + 1U;
+            } else {
+              filter_query = TextEditingValue{};
+            }
+          },
+          13.0F
+      ).Key("output-filter-toggle"),
       IdeIconToggle(
           "arrow_down",
           follow_on,
@@ -550,9 +708,20 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Background{pal.chrome_bg}
     ),
     Divider(),
+    std::move(filter_bar),
     std::move(log_body),
     OutputAutoScrollObserver(scroll_ctrl, auto_follow, tracker, row_count, last_entry_id),
-  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg})
+      .On<ViewEvents::KeyIntercept>([filter_open, filter_focus_rev](const KeyEvent& ev) {
+        if (ev.type == KeyEventType::Down && ev.key == Key::F &&
+            ev.modifiers == CommandRegistry::PrimaryModifier()) {
+          filter_open = true;
+          filter_focus_rev = static_cast<std::uint64_t>(filter_focus_rev) + 1U;
+          return true;
+        }
+        return false;
+      })
+      .Key("ide-output-panel");
 }
 
 void RegisterBuiltinM1Modules(IdeRuntime& runtime, const IdeBuiltinFeatures& features) {

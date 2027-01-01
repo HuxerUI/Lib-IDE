@@ -324,12 +324,17 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto tasks = UseTaskScope();
   const auto menu = UseMenu();
   const auto application = UseApplication();
+  const auto clipboard = TryUseClipboard();
   auto revision = UseState<std::uint64_t>(0);
   auto search_open = UseState(false);
   auto search_query = UseState(TextEditingValue{});
   auto search_case = UseState(false);
   auto search_word = UseState(false);
   auto search_focus = UseViewHandle();
+  auto search_focus_rev = UseState<std::uint64_t>(0);
+  auto term_focus = UseViewHandle();
+  auto tab_scroll = UseScrollController();
+  const auto active_tab_bounds = UseState(std::make_shared<HorizontalTabBounds>()).Get();
   auto holder = UseState<std::shared_ptr<TerminalSessionController>>(nullptr);
   if (!holder.Get()) {
     holder = std::make_shared<TerminalSessionController>();
@@ -441,6 +446,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const std::string restart_term_label = UseIdeString(s::terminal_restart, "Restart Terminal");
   const std::string interrupt_term_label = UseIdeString(s::terminal_interrupt, "Interrupt (Ctrl+C)");
   const std::string clear_term_label = UseIdeString(s::terminal_clear, "Clear Terminal");
+  const std::string paste_term_label = UseIdeString(s::terminal_paste, "Paste");
   const std::string find_term_label = UseIdeString(s::terminal_find, "Find in Terminal");
   const std::string kill_term_label = UseIdeString(s::terminal_kill, "Kill Terminal");
   const std::string kill_active_label = UseIdeString(s::terminal_kill_active, "Kill Active Terminal");
@@ -490,7 +496,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
           Tooltip(close_term_label)
       ).OnClick([close_tab, tab] { close_tab(tab); });
     }
-    tab_buttons.push_back(
+    View tab_pill =
         Row {
           term_icon
               ? View(Image(*term_icon)
@@ -523,9 +529,15 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
             CornerRadius(is_m3 ? 12.0F : (is_flat ? 4.0F : 6.0F)),
             PointerCursor(PointerCursorKind::Hand)
         )
-            .OnClick([state, revision, tid] {
+            .OnClick([state, revision, tid, term_focus] {
               state->active_id = tid;
               revision = static_cast<std::uint64_t>(revision) + 1;
+              term_focus.RequestFocus();
+            })
+            .On<ViewEvents::Pointer>([close_tab, tab](const PointerEvent& ev) {
+              if (ev.type == PointerEventType::Up && ev.changed_button == PointerButton::Middle) {
+                close_tab(tab);
+              }
             })
             .On<ViewEvents::ContextMenuRequested>(
                 [menu, spawn_new, restart_tab, close_tab, tab, new_term_label, restart_term_label, clear_term_label,
@@ -537,9 +549,14 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
                       MenuSection{},
                       MakeIdeMenuItem("trash", kill_term_label, [close_tab, tab] { close_tab(tab); }),
                   });
-                })
-            .Key("term-tab-" + std::to_string(tid))
-    );
+                });
+    if (active) {
+      tab_pill = std::move(tab_pill).With(HorizontalTabBoundsTracker{
+          .target = active_tab_bounds,
+          .token = std::to_string(tid),
+      });
+    }
+    tab_buttons.push_back(std::move(tab_pill).Key("term-tab-" + std::to_string(tid)));
   }
 
   const bool is_active_open = active_snap && active_snap->status == terminal::TerminalStatus::Open;
@@ -556,17 +573,82 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }
   };
 
+  auto open_search = [search_open, search_focus_rev] {
+    search_open = true;
+    search_focus_rev = static_cast<std::uint64_t>(search_focus_rev) + 1U;
+  };
+
+  auto close_search = [search_open, search_query, active_tab, term_focus] {
+    search_open = false;
+    search_query = TextEditingValue{};
+    if (active_tab) {
+      active_tab->session.Search().Clear();
+    }
+    term_focus.RequestFocus();
+  };
+
+  auto paste_clipboard_to_terminal = [clipboard, tasks, active_tab] {
+    if (!clipboard || !active_tab) {
+      return;
+    }
+    if (clipboard->SupportsSynchronousText()) {
+      std::string text;
+      try {
+        text = clipboard->ReadText().value_or(std::string{});
+      } catch (...) {
+      }
+      if (!text.empty()) {
+        tasks.Launch([session = active_tab->session, text = std::move(text)]() mutable -> Task<void> {
+          (void)co_await session.SendTextAsync(
+              std::move(text), terminal::TerminalSendOptions{.bracketed_paste = true, .execute = false});
+        });
+      }
+      return;
+    }
+    tasks.Launch([clipboard, session = active_tab->session]() -> Task<void> {
+      std::string text;
+      try {
+        if (auto res = co_await clipboard->ReadTextAsync(); res.Succeeded()) {
+          text = std::move(res).Value();
+        }
+      } catch (...) {
+      }
+      if (!text.empty()) {
+        (void)co_await session.SendTextAsync(
+            std::move(text), terminal::TerminalSendOptions{.bracketed_paste = true, .execute = false});
+      }
+    });
+  };
+
   Lifecycle(
-      [search_focus, open = static_cast<bool>(search_open)] {
+      [search_focus, search_query, open = static_cast<bool>(search_open)] {
         if (open) {
+          if (!search_query->text.empty()) {
+            search_query = TextEditingValueSelectAll(search_query->text);
+          }
           search_focus.RequestFocus();
         }
       },
-      static_cast<bool>(search_open)
+      static_cast<bool>(search_open),
+      static_cast<std::uint64_t>(search_focus_rev)
   );
 
   // Synchronize terminal search query when switching between tabs while the search bar is open.
   const std::uint64_t cur_active_tab_id = active_tab ? active_tab->id : 0U;
+  const std::size_t tab_count = state->tabs.size();
+  Lifecycle(
+      [tasks, tab_scroll, active_tab_bounds, cur_active_tab_id] {
+        if (cur_active_tab_id == 0U) {
+          return;
+        }
+        const std::string token = std::to_string(cur_active_tab_id);
+        tasks.Post([tab_scroll, active_tab_bounds, token] {
+          RevealHorizontalBoundsInScroll(tab_scroll, active_tab_bounds, token);
+        });
+      },
+      cur_active_tab_id,
+      tab_count
+  );
   Lifecycle(
       [active_tab, open = static_cast<bool>(search_open), query_text = search_query->text,
        cs = static_cast<bool>(search_case), ww = static_cast<bool>(search_word)] {
@@ -585,12 +667,11 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
         "search",
         static_cast<bool>(search_open),
         find_term_label,
-        [search_open, search_query, active_tab] {
-          const bool next = !static_cast<bool>(search_open);
-          search_open = next;
-          if (!next) {
-            search_query = TextEditingValue{};
-            active_tab->session.Search().Clear();
+        [search_open, open_search, close_search] {
+          if (static_cast<bool>(search_open)) {
+            close_search();
+          } else {
+            open_search();
           }
         },
         13.0F
@@ -696,11 +777,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
                              .Key("term-search-next"))
                   : View{},
         close_icon ? View(IconButton(*close_icon, UseIdeString(s::editor_close_find, "Close (Esc)"))
-                              .OnClick([search_open, search_query, session = active_tab->session] {
-                                search_open = false;
-                                search_query = TextEditingValue{};
-                                session.Search().Clear();
-                              })
+                              .OnClick(close_search)
                               .Key("term-search-close"))
                    : View{},
       }.With(
@@ -711,11 +788,16 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
           Background{pal.chrome_bg}
       ),
       Divider(),
-    }.On<ViewEvents::KeyIntercept>([search_open, search_query, session = active_tab->session](const KeyEvent& ev) {
-      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
-        search_open = false;
-        search_query = TextEditingValue{};
-        session.Search().Clear();
+    }.On<ViewEvents::KeyIntercept>([close_search, session = active_tab->session](const KeyEvent& ev) {
+      if (ev.type != KeyEventType::Down) {
+        return false;
+      }
+      if (ev.key == Key::Escape) {
+        close_search();
+        return true;
+      }
+      if ((ev.key == Key::Enter || ev.key == Key::NumpadEnter) && ev.modifiers.shift) {
+        (void)session.Search().Previous();
         return true;
       }
       return false;
@@ -727,7 +809,7 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     const auto ws_dir = ResolveWorkspaceDirectory(runtime);
     const auto tab_cwd = active_tab->working_directory;
     body = terminal::Terminal(active_tab->session, BuildIdeTerminalStyle(theme, pal, term_font_size),
-                              terminal::TerminalOptions{.detect_urls = true})
+                              terminal::TerminalOptions{.handle = term_focus, .detect_urls = true})
                .On<terminal::TerminalEvents::DetectLink>(
                    [tab_cwd, ws_dir](const terminal::TerminalLinkContext& ctx) {
                      return DetectTerminalFileLink(ctx, tab_cwd, ws_dir);
@@ -770,6 +852,28 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
                        runtime->Workbench()->SetStatusMessage("Link: " + link.target, false);
                      }
                    })
+               .On<ViewEvents::ContextMenuRequested>(
+                   [menu, active_tab, is_active_open, clipboard, paste_clipboard_to_terminal, open_search, spawn_new,
+                    restart_tab, close_tab, paste_term_label, find_term_label, clear_term_label, interrupt_term_label,
+                    new_term_label, restart_term_label, kill_term_label](Point pt) {
+                     std::vector<MenuEntry> entries;
+                     entries.push_back(MakeIdeMenuItem("copy", paste_term_label, paste_clipboard_to_terminal,
+                                                       is_active_open && static_cast<bool>(clipboard)));
+                     entries.push_back(MakeIdeMenuItem("search", find_term_label, open_search));
+                     entries.push_back(MakeIdeMenuItem("eraser", clear_term_label,
+                                                       [session = active_tab->session] { (void)session.Clear(); }));
+                     if (is_active_open) {
+                       entries.push_back(MakeIdeMenuItem("stop", interrupt_term_label,
+                                                         [session = active_tab->session] { (void)session.Interrupt(); }));
+                     }
+                     entries.push_back(MenuSection{});
+                     entries.push_back(MakeIdeMenuItem("plus", new_term_label, spawn_new));
+                     entries.push_back(MakeIdeMenuItem("refresh", restart_term_label,
+                                                       [restart_tab, active_tab] { restart_tab(active_tab); }));
+                     entries.push_back(MakeIdeMenuItem("trash", kill_term_label,
+                                                       [close_tab, active_tab] { close_tab(active_tab); }));
+                     menu.ShowAt(pt, std::move(entries));
+                   })
                .With(Grow())
                .Key("term-view-" + std::to_string(active_tab->id) + "-" + std::to_string(active_tab->session_gen));
   } else {
@@ -788,9 +892,31 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }.With(Grow(), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
   }
 
+  tab_buttons.push_back(
+      Row {}
+          .With(Grow(), Frame{.height = 24.0F, .min_width = 18.0F}, MultiTapGesture{.count = 2})
+          .On<MultiTapEvents::Recognized>([spawn_new](const MultiTapEvent&) { spawn_new(); })
+          .Key("term-tab-empty-space")
+  );
+
   return Column {
     Row {
-      Row(std::move(tab_buttons)).With(Spacing(4.0F), Grow(), CrossAlign(CrossAxisAlignment::Center)),
+      Row {
+        ScrollView(
+            Row(std::move(tab_buttons)).With(
+                Frame{.height = 26.0F},
+                Spacing(4.0F),
+                CrossAlign(CrossAxisAlignment::Center)
+            )
+        )
+            .ScrollAxis(Axis::Horizontal)
+            .FillViewport()
+            .Controller(tab_scroll)
+            .With(Grow(), Frame{.height = 26.0F}),
+      }.With(Grow(), Frame{.height = 26.0F}, CrossAlign(CrossAxisAlignment::Center))
+          .On<ViewEvents::ScrollInput>([tab_scroll](const ScrollInputEvent& ev) {
+            return HandleHorizontalTabWheel(tab_scroll, ev);
+          }),
       std::move(find_btn),
       std::move(clear_btn),
       std::move(interrupt_btn),
@@ -807,7 +933,28 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     Divider(),
     std::move(search_bar),
     std::move(body),
-  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg}).Key("ide-terminal-panel");
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg})
+      .On<ViewEvents::KeyIntercept>([active_tab, search_open, open_search](const KeyEvent& ev) {
+        if (ev.type != KeyEventType::Down || !active_tab) {
+          return false;
+        }
+        const KeyModifiers primary = CommandRegistry::PrimaryModifier();
+        if (ev.key == Key::F && ev.modifiers == primary) {
+          open_search();
+          return true;
+        }
+        if (ev.key == Key::F3 && static_cast<bool>(search_open) && !ev.modifiers.control && !ev.modifiers.alt &&
+            !ev.modifiers.meta) {
+          if (ev.modifiers.shift) {
+            (void)active_tab->session.Search().Previous();
+          } else {
+            (void)active_tab->session.Search().Next();
+          }
+          return true;
+        }
+        return false;
+      })
+      .Key("ide-terminal-panel");
 #else
   return Column {
     Spacer(),

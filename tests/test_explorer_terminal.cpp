@@ -291,6 +291,7 @@ int main() {
   runtime->Workbench()->RevealInExplorer(deep_uri);
   EXPECT(WaitForCondition(ui, [&] {
     return runtime->Workbench()->IsZoneVisible(PanelZone::Left) &&
+           ui.Find(testing::UiSelector::Key("explorer-root-header")).Exists() &&
            ui.Find(testing::UiSelector::Key("exp-node-" + deep_uri)).Exists();
   }, 300));
   // Collapse all folders, then repeat RevealInExplorer on the same URI: must re-expand and locate it again.
@@ -311,6 +312,7 @@ int main() {
            runtime->Workbench()->ActivePanelInZone(PanelZone::Bottom) == "ide.terminal" &&
            ui.Find(testing::UiSelector::Key("ide-terminal-panel")).Exists() &&
            ui.Find(testing::UiSelector::Key("term-tab-1")).Exists() &&
+           ui.Find(testing::UiSelector::Key("term-tab-empty-space")).Exists() &&
            ui.Find(testing::UiSelector::Key("term-search-toggle")).Exists() &&
            ui.Find(testing::UiSelector::Key("term-clear-btn")).Exists() &&
            ui.Find(testing::UiSelector::Key("term-restart-btn")).Exists();

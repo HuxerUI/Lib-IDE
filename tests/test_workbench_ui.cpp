@@ -622,6 +622,57 @@ int main() try {
     EXPECT(wb->EditorGroupCount() == 1U);
     EXPECT(wb->EditorGroups()[0].tabs.size() == 2U);
     EXPECT(docs->Find(doc_a->uri) != nullptr && docs->Find(doc_b->uri) != nullptr);
+    EXPECT(ui.Find(testing::UiSelector::Key("tab-bar-empty-space")).Exists());
+
+    // Wave 3 Output panel: verify multi-channel selector, text filter bar, empty reset button, and Escape close.
+    wb->ClearOutput();
+    wb->AppendOutput("Workbench", "workspace initialized", false);
+    wb->AppendOutput("Build", "ninja compiled target alpha", false);
+    wb->AppendOutput("Build", "linker error LNK2019", true);
+    wb->ShowPanel("ide.output", false);
+    ui.Pump(std::chrono::milliseconds(50));
+    EXPECT(ui.Find(testing::UiSelector::Key("ide-output-panel")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Key("output-channel-btn")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Key("output-filter-toggle")).Exists());
+    ui.Find(testing::UiSelector::Key("output-filter-toggle")).Tap();
+    ui.Pump(std::chrono::milliseconds(50));
+    EXPECT(ui.Find(testing::UiSelector::Key("output-filter-bar")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Key("output-filter-input")).Exists());
+    {
+      auto filter_input = ui.Find(testing::UiSelector::Key("output-filter-input"));
+      filter_input.Tap();
+      filter_input.ReplaceText("nonexistent_output_token_xyz");
+    }
+    ui.Pump(std::chrono::milliseconds(50));
+    EXPECT(ui.Find(testing::UiSelector::Key("output-reset-filters")).Exists());
+    ui.Find(testing::UiSelector::Key("output-reset-filters")).Tap();
+    ui.Pump(std::chrono::milliseconds(50));
+    EXPECT(!ui.Find(testing::UiSelector::Key("output-filter-bar")).Exists());
+    EXPECT(ui.Find(testing::UiSelector::Key("output-log-list")).Exists());
+
+    // Wave 3 Markdown preview: verify fenced code block (nested SelectionArea), #anchor TOC,
+    // and responsive split-divider dragging (including grabbing 2dp inside the left gutter).
+    auto md_doc = docs->CreateDraft("# Intro\n\nSee [Usage](#usage).\n\n```cpp\nint x = 42;\n```\n\n## Usage\n\nDone.\n",
+                                    "guide.md", "markdown");
+    ui.Pump(std::chrono::milliseconds(100));
+    EXPECT(md_doc != nullptr);
+    EXPECT(ui.Find(testing::UiSelector::Key("markdown-preview-view")).Exists());
+    {
+      const std::string md_tid = wb->ActiveEditorTabId();
+      const auto src_nodes_before = ui.Find(testing::UiSelector::Key("split-doc-src-" + md_tid)).All();
+      const auto prev_nodes_before = ui.Find(testing::UiSelector::Key("split-doc-preview-" + md_tid)).All();
+      EXPECT(!src_nodes_before.empty() && !prev_nodes_before.empty());
+      const auto src_before = src_nodes_before.front().bounds;
+      const auto prev_before = prev_nodes_before.front().bounds;
+      const float sep_x = (src_before.x + src_before.width + prev_before.x) * 0.5F;
+      const float sep_y = src_before.y + src_before.height * 0.5F;
+      ui.Drag({sep_x - 2.0F, sep_y}, {sep_x + 120.0F, sep_y}, testing::UiDragOptions{.segments = 8});
+      ui.Pump(std::chrono::milliseconds(60));
+      const auto src_after = ui.Find(testing::UiSelector::Key("split-doc-src-" + md_tid)).All().front().bounds;
+      const auto prev_after = ui.Find(testing::UiSelector::Key("split-doc-preview-" + md_tid)).All().front().bounds;
+      EXPECT(src_after.width > src_before.width + 100.0F);
+      EXPECT(prev_after.width < prev_before.width - 100.0F);
+    }
   }
 
   // 10. Multi-group editor layout JSON serialization round-trip in IdeStateStore (file + SQLite)

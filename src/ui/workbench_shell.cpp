@@ -1645,8 +1645,11 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
           (void)runtime->Documents()->SetActive(uri);
         }
       })
-      .On<ViewEvents::Pointer>([runtime, uri, tab_id](const PointerEvent& ev) {
+      .On<ViewEvents::Pointer>([runtime, uri, tab_id, is_pinned = tab.is_pinned](const PointerEvent& ev) {
         if (ev.type == PointerEventType::Up && ev.changed_button == PointerButton::Middle) {
+          if (is_pinned) {
+            return;
+          }
           if (!tab_id.empty()) {
             detail::RuntimeInternal::RequestCloseTab(*runtime, tab_id);
           } else {
@@ -1821,7 +1824,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
 
 [[huxerui::composable]]
 View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_selected_tab_id, std::string active_uri,
-    bool is_active_group, bool has_multiple_groups, std::vector<View> items) {
+    bool is_active_group, bool has_multiple_groups, std::vector<View> items,
+    std::optional<std::size_t> selected_index = std::nullopt) {
   const std::uint64_t vm_rev = detail::WorkbenchInternal::ObservableViewModeRevision(*runtime->Workbench());
   (void)vm_rev;
   const auto wb_style = ui::UseIdeWorkbenchStyle();
@@ -1829,11 +1833,36 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto more_anchor = UseViewHandle();
+  const auto tab_scroll = UseScrollController();
+  const auto tasks = UseTaskScope();
+  const auto active_bounds = UseState(std::make_shared<ui::HorizontalTabBounds>()).Get();
   const bool compact = UseViewportClass() == ViewportClass::Compact;
 
   if (items.empty()) {
     return View{};
   }
+
+  std::vector<View> strip_items = items;
+  const std::size_t tab_count = strip_items.size();
+  if (selected_index.has_value() && *selected_index < strip_items.size() && !group_selected_tab_id.empty()) {
+    strip_items[*selected_index] = std::move(strip_items[*selected_index])
+                                       .With(ui::HorizontalTabBoundsTracker{
+                                           .target = active_bounds,
+                                           .token = group_selected_tab_id,
+                                       });
+  }
+  Lifecycle(
+      [tasks, tab_scroll, active_bounds, group_selected_tab_id] {
+        if (group_selected_tab_id.empty()) {
+          return;
+        }
+        tasks.Post([tab_scroll, active_bounds, group_selected_tab_id] {
+          ui::RevealHorizontalBoundsInScroll(tab_scroll, active_bounds, group_selected_tab_id);
+        });
+      },
+      group_selected_tab_id,
+      tab_count
+  );
 
   namespace s = ::huxerui_ide::strings;
   const std::string src_label = ui::UseIdeString(s::tab_view_source, "Source");
@@ -2015,11 +2044,18 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
   const Color strip_bg = is_m3_tabs ? pal.editor_bg : pal.chrome_bg;
   (void)is_active_group;
 
+  strip_items.push_back(
+      Row {}
+          .With(Grow(), Frame{.height = bar_h, .min_width = 24.0F}, MultiTapGesture{.count = 2})
+          .On<MultiTapEvents::Recognized>([create_draft_in_group](const MultiTapEvent&) { create_draft_in_group(); })
+          .Key("tab-bar-empty-space")
+  );
+
   return Column {
     Row {
       Row {
         ScrollView(
-            Row(std::move(items)).With(
+            Row(std::move(strip_items)).With(
                 Frame{.height = bar_h},
                 Padding(EdgeInsets{
                     .top = 0.0F,
@@ -2032,8 +2068,13 @@ View EditorGroupTabBar(std::shared_ptr<IdeRuntime> runtime, std::string group_se
             )
         )
             .ScrollAxis(Axis::Horizontal)
+            .FillViewport()
+            .Controller(tab_scroll)
             .With(Grow(), Frame{.height = bar_h}),
       }.With(Grow(), Frame{.height = bar_h}, CrossAlign(CrossAxisAlignment::Center))
+          .On<ViewEvents::ScrollInput>([tab_scroll](const ScrollInputEvent& ev) {
+            return ui::HandleHorizontalTabWheel(tab_scroll, ev);
+          })
           .OnClick([runtime, group_selected_tab_id] {
             if (!group_selected_tab_id.empty()) {
               (void)runtime->Workbench()->ActivateEditorTab(group_selected_tab_id);
@@ -2702,6 +2743,52 @@ View ActiveDebugSessionBar(std::shared_ptr<IdeRuntime> runtime) {
   }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("editor-debug-session-bar");
 }
 
+/// Dedicated split container isolating resize-ratio state from the breadcrumb bar
+/// while wrapping each pane cleanly so inner view keys are preserved.
+[[huxerui::composable]]
+View SplitDocumentViewBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id, std::string uri,
+    bool is_active_group, DocumentViewFactory custom_factory) {
+  auto split_ratio = UseState(0.5F);
+  const float ratio = std::clamp(static_cast<float>(split_ratio), 0.15F, 0.85F);
+
+  return SplitLayout {
+    Column {
+      ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group).Key("src-" + tab_id + "-" + uri),
+    }
+        .With(Frame{.min_width = 160.0F}, Grow(ratio), CrossAlign(CrossAxisAlignment::Stretch))
+        .Key("split-doc-src-" + tab_id),
+    Column {
+      custom_factory(runtime, uri).Key("preview-" + tab_id + "-" + uri),
+    }
+        .With(Frame{.min_width = 160.0F}, Grow(1.0F - ratio), CrossAlign(CrossAxisAlignment::Stretch))
+        .Key("split-doc-preview-" + tab_id),
+  }
+      .Orientation(Axis::Horizontal)
+      .ShowSeparators(true)
+      .OnChanged([split_ratio](const std::vector<SplitChange>& changes) {
+        float w0 = -1.0F;
+        float w1 = -1.0F;
+        for (const auto& ch : changes) {
+          const float proposed =
+              ch.grow.factor > 0.0F ? ch.grow.factor
+                                    : (ch.frame.width.has_value() && *ch.frame.width > 0.0F ? *ch.frame.width : -1.0F);
+          if (ch.index == 0U && proposed > 0.0F) {
+            w0 = proposed;
+          } else if (ch.index == 1U && proposed > 0.0F) {
+            w1 = proposed;
+          }
+        }
+        if (w0 > 0.0F && w1 > 0.0F) {
+          const float next = std::clamp(w0 / (w0 + w1), 0.15F, 0.85F);
+          if (std::abs(next - static_cast<float>(split_ratio)) >= 0.0005F) {
+            split_ratio = next;
+          }
+        }
+      })
+      .With(Grow())
+      .Key("split-doc-layout-" + tab_id);
+}
+
 [[huxerui::composable]]
 View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id, std::string uri,
     bool is_active_group) {
@@ -2710,7 +2797,6 @@ View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id
   const auto wb_style = ui::UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
-  auto split_ratio = UseState(0.5F);
 
   View body;
   if (uri.empty()) {
@@ -2725,30 +2811,7 @@ View EditorGroupPaneBody(std::shared_ptr<IdeRuntime> runtime, std::string tab_id
       if (mode == DocumentViewMode::Preview) {
         body = custom->factory(runtime, uri).Key("preview-" + tab_id + "-" + uri);
       } else if (mode == DocumentViewMode::Split && custom->descriptor.supports_split) {
-        const float ratio = std::clamp(static_cast<float>(split_ratio), 0.2F, 0.8F);
-        body = SplitLayout {
-          ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group)
-              .With(Grow(ratio))
-              .Key("src-" + tab_id + "-" + uri),
-          custom->factory(runtime, uri).With(Grow(1.0F - ratio)).Key("preview-" + tab_id + "-" + uri),
-        }
-            .Orientation(Axis::Horizontal)
-            .ShowSeparators(true)
-            .OnChanged([split_ratio](const std::vector<SplitChange>& changes) {
-              float w0 = -1.0F;
-              float w1 = -1.0F;
-              for (const auto& ch : changes) {
-                if (ch.index == 0U && ch.grow.factor > 0.0F) {
-                  w0 = ch.grow.factor;
-                } else if (ch.index == 1U && ch.grow.factor > 0.0F) {
-                  w1 = ch.grow.factor;
-                }
-              }
-              if (w0 > 0.0F && w1 > 0.0F) {
-                split_ratio = std::clamp(w0 / (w0 + w1), 0.2F, 0.8F);
-              }
-            })
-            .With(Grow());
+        body = SplitDocumentViewBody(runtime, tab_id, uri, is_active_group, custom->factory);
       } else {
         body = ui::IdeCodeEditorSurface(runtime, uri, tab_id, is_active_group).Key("src-" + tab_id + "-" + uri);
       }
@@ -2784,6 +2847,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const bool compact = UseViewportClass() == ViewportClass::Compact;
   auto tasks = UseTaskScope();
+  auto explorer_drop_hover = UseState(false);
 
   std::map<std::string, DocumentTabSummary, std::less<>> tab_by_uri;
   for (const auto& t : tabs) {
@@ -2806,7 +2870,12 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
     const auto& grp = groups[active_g];
     std::vector<View> compact_tabs;
     compact_tabs.reserve(grp.tabs.size());
-    for (const auto& t : grp.tabs) {
+    std::optional<std::size_t> compact_selected_idx;
+    for (std::size_t ti = 0; ti < grp.tabs.size(); ++ti) {
+      const auto& t = grp.tabs[ti];
+      if (t.id == grp.active_tab.id) {
+        compact_selected_idx = ti;
+      }
       DocumentTabSummary summary;
       if (const auto it = tab_by_uri.find(t.uri); it != tab_by_uri.end()) {
         summary = it->second;
@@ -2821,7 +2890,8 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
     }
     const std::string shown_uri = !grp.active_tab.uri.empty() ? grp.active_tab.uri : active_uri;
     center_content = Column {
-      EditorGroupTabBar(runtime, grp.active_tab.id, shown_uri, true, false, std::move(compact_tabs)),
+      EditorGroupTabBar(runtime, grp.active_tab.id, shown_uri, true, false, std::move(compact_tabs),
+                        compact_selected_idx),
       ActiveDebugSessionBar(runtime),
       EditorGroupPaneBody(runtime, grp.active_tab.id, shown_uri, true).Key("dock-pane-" + grp.active_tab.id),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
@@ -2872,8 +2942,13 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
               const std::string selected_uri = wb->EditorTabUri(selected_id);
               std::vector<View> bound_tabs;
               bound_tabs.reserve(items.size());
-              for (const auto& item : items) {
+              std::optional<std::size_t> selected_idx;
+              for (std::size_t i = 0; i < items.size(); ++i) {
+                const auto& item = items[i];
                 const std::string tid(item.id);
+                if (tid == selected_id) {
+                  selected_idx = i;
+                }
                 const std::string uri = wb->EditorTabUri(tid);
                 DocumentTabSummary summary;
                 if (const auto it = tab_by_uri.find(uri); it != tab_by_uri.end()) {
@@ -2889,7 +2964,7 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
                 );
               }
               return EditorGroupTabBar(runtime, selected_id, selected_uri, group_is_active, has_multiple_groups,
-                  std::move(bound_tabs));
+                  std::move(bound_tabs), selected_idx);
             })
             .OnChanged([wb](DockTree proposed) {
               (void)detail::WorkbenchInternal::ApplyEditorDockTree(*wb, std::move(proposed));
@@ -2908,12 +2983,36 @@ View CenterEditorRegion(std::shared_ptr<IdeRuntime> runtime, bool floating_islan
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.editor_bg},
-      FileDropTarget::Accepts({.entry_type = std::nullopt})
+      FileDropTarget::Accepts({.entry_type = std::nullopt}),
+      DropTarget::Accepts<ui::ExplorerDragPayload>([](const ui::ExplorerDragPayload& p) {
+        return !p.uri.empty() && !p.is_directory;
+      })
   ).On<FileDropEvents::Dropped>([runtime, tasks](const std::vector<FileReference>& files, const ExternalDropEvent&) {
     tasks.Launch([runtime, dropped = files]() mutable -> Task<void> {
       co_await runtime->OpenFileReferencesAsync(std::move(dropped));
     });
-  });
+  }).On<DropEvents<ui::ExplorerDragPayload>::Entered>(
+      [explorer_drop_hover](const ui::ExplorerDragPayload&, const DropEvent&) { explorer_drop_hover = true; })
+   .On<DropEvents<ui::ExplorerDragPayload>::Exited>(
+      [explorer_drop_hover](const ui::ExplorerDragPayload&, const DropEvent&) { explorer_drop_hover = false; })
+   .On<DropEvents<ui::ExplorerDragPayload>::Dropped>(
+      [runtime, tasks, explorer_drop_hover](const ui::ExplorerDragPayload& payload, const DropEvent&) {
+        explorer_drop_hover = false;
+        if (payload.uri.empty() || payload.is_directory) {
+          return;
+        }
+        tasks.Launch([runtime, uri = payload.uri]() -> Task<void> {
+          (void)co_await runtime->Documents()->OpenUriAsync(uri);
+        });
+      });
+
+  if (static_cast<bool>(explorer_drop_hover)) {
+    region = std::move(region).With(ui::IdeCardOutline{
+        .color = theme.colors.primary,
+        .width = 1.5F,
+        .radius = floating_island ? wb_style.panel_corner_radius : 0.0F,
+    });
+  }
 
   if (floating_island && wb_style.panel_corner_radius > 0.0F) {
     region = std::move(region).With(
