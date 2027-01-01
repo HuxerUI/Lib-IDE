@@ -2808,10 +2808,10 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   };
 
   Lifecycle([controller, find_focus, find_val, case_sensitive, whole_word, use_regex, run_search] {
-    // Seed Find box with the current selection (if single-line and compact).
+    // Seed Find box with the current selection (if single-line and compact), pre-selected for easy overwrite.
     const std::string selected = controller.GetSelectedText();
     if (!selected.empty() && selected.size() <= 120 && selected.find('\n') == std::string::npos) {
-      find_val = TextEditingValue{.text = selected};
+      find_val = TextEditingValueSelectAll(selected);
       run_search(selected, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
                  static_cast<bool>(use_regex));
     }
@@ -3587,7 +3587,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     code_actions_overlay = std::nullopt;
     const std::string word = controller.GetWordAtCursor();
     rename_pos = current_cursor_pos();
-    rename_input = TextEditingValue{.text = word};
+    rename_input = TextEditingValueSelectAll(word);
     rename_open = true;
   };
 
@@ -4008,6 +4008,22 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                           [runtime, state, is_read_only, is_synthetic, is_c_family](const ce::ContextMenuRequest& req) {
                             namespace s = ::huxerui_ide::strings;
                             std::vector<ce::ContextMenuSection> sections;
+                            if (req.hit_target.type == ce::HitTargetType::DIFF_REMOVED_LINE) {
+                              sections.push_back(ce::ContextMenuSection{
+                                  .items = {
+                                      {.id = "diff_copy_removed_line",
+                                       .label = GetIdeString(runtime.get(), s::editor_ctx_diff_copy_removed_line,
+                                                             "Copy Removed Line")},
+                                      {.id = "diff_copy_removed_block",
+                                       .label = GetIdeString(runtime.get(), s::editor_ctx_diff_copy_removed_block,
+                                                             "Copy Removed Block")},
+                                      {.id = "diff_revert_hunk",
+                                       .label = GetIdeString(runtime.get(), s::editor_ctx_diff_revert_hunk,
+                                                             "Revert Hunk"),
+                                       .enabled = !is_read_only},
+                                  },
+                              });
+                            }
                             if (!req.link_target.empty()) {
                               sections.push_back(ce::ContextMenuSection{
                                   .items = {
@@ -4111,6 +4127,9 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                                      .label = GetIdeString(runtime.get(), s::editor_ctx_paste, "Paste"),
                                      .secondary_label = ClipboardShortcutText("⌘V", "Ctrl+V"),
                                      .enabled = !is_read_only},
+                                    {.id = "select_all",
+                                     .label = GetIdeString(runtime.get(), s::editor_ctx_select_all, "Select All"),
+                                     .secondary_label = ClipboardShortcutText("⌘A", "Ctrl+A")},
                                 },
                             });
                             const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
@@ -4604,8 +4623,14 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
         [runtime, uri] {
           detail::RuntimeInternal::RequestSaveDocumentInteractive(*runtime, uri);
         },
-        [runtime, uri] {
-          (void)runtime->Documents()->Close(uri);
+        [runtime, uri, tab_id] {
+          if (!tab_id.empty()) {
+            detail::RuntimeInternal::RequestCloseTab(*runtime, tab_id);
+          } else {
+            detail::RuntimeInternal::RequestCloseGuard(*runtime, {uri}, [runtime, uri] {
+              (void)runtime->Documents()->Close(uri);
+            });
+          }
         }
     );
   }

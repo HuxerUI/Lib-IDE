@@ -1030,7 +1030,7 @@ int main() {
         const auto mock_dir = std::filesystem::path(HUXERUI_IDE_TEST_BUNDLED_PLUGINS_DIR) / "test.bundled.mock";
         auto insp = co_await rt_nib->Plugins()->InspectPackageAsync(mock_dir.string());
         if (insp.Succeeded()) {
-          auto inst = co_await rt_nib->Plugins()->InstallPackageAsync(*insp, PluginExecutionMode::InProcess);
+          auto inst = co_await rt_nib->Plugins()->InstallPackageAsync(insp.Value(), PluginExecutionMode::InProcess);
           EXPECT(!inst.Succeeded());
         }
         EXPECT(rt_nib->Projects()->RegisteredSystems().empty());

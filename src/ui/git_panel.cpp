@@ -575,33 +575,51 @@ View GitFolderRow(std::string folder_label, std::string full_dir_path, std::size
 }
 
 [[huxerui::composable]]
-View GitCommitItemRow(std::string subject, std::string short_id, std::string tooltip) {
+View GitCommitItemRow(std::shared_ptr<IdeRuntime> runtime, std::string commit_hash, std::string subject,
+    std::string short_id, std::string tooltip) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
   const auto commit_icon = ResolveIdeIcon("git_commit", 13.0F);
   return Row {
     commit_icon ? View(Image(*commit_icon).Tint(theme.colors.primary).With(Frame{.width = 13.0F, .height = 13.0F}))
                 : View{},
-    Text(std::move(subject))
+    Text(subject)
         .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .With(Grow()),
-    Text(std::move(short_id))
+    Text(short_id)
         .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
         .With(Padding(EdgeInsets::Symmetric(5.0F, 1.0F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
   }.With(
       Spacing(6.0F),
       CrossAlign(CrossAxisAlignment::Center),
       Tooltip(std::move(tooltip))
-  );
+  ).On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, commit_hash, subject](Point pt) {
+    namespace s = ::huxerui_ide::strings;
+    std::vector<MenuEntry> entries;
+    entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::git_copy_commit_hash, "Copy Commit Hash"),
+                                      [runtime, clipboard, commit_hash] {
+                                        CopyTextWithFeedback(runtime, clipboard, commit_hash, "commit hash");
+                                      }));
+    entries.push_back(MakeIdeMenuItem("copy",
+                                      GetIdeString(runtime.get(), s::git_copy_commit_msg, "Copy Commit Message"),
+                                      [runtime, clipboard, subject] {
+                                        CopyTextWithFeedback(runtime, clipboard, subject, "commit message");
+                                      }));
+    menu.ShowAt(pt, std::move(entries));
+  });
 }
 
 [[huxerui::composable]]
-View GitCommitFileRow(std::string label, std::string secondary, std::string rel_path, std::string status_letter,
-    Color status_color) {
+View GitCommitFileRow(std::shared_ptr<IdeRuntime> runtime, std::string label, std::string secondary,
+    std::string rel_path, std::string status_letter, Color status_color) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
   const auto fi = ResolveFileIcon(label, false, false, 12.5F);
   const Color ftint = ResolveFileIconTint(label, false, pal, theme.colors);
   return Row {
@@ -623,8 +641,16 @@ View GitCommitFileRow(std::string label, std::string secondary, std::string rel_
   }.With(
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Center),
-      Tooltip(std::move(rel_path))
-  );
+      Tooltip(rel_path)
+  ).On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, rel_path](Point pt) {
+    namespace s = ::huxerui_ide::strings;
+    std::vector<MenuEntry> entries;
+    entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::git_copy_rel_path, "Copy Relative Path"),
+                                      [runtime, clipboard, rel_path] {
+                                        CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
+                                      }));
+    menu.ShowAt(pt, std::move(entries));
+  });
 }
 
 [[huxerui::composable]]
@@ -735,6 +761,8 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto dialog = UseDialog();
   const auto branch_anchor = UseViewHandle();
   const auto more_anchor = UseViewHandle();
+  const auto create_branch_focus = UseViewHandle();
+  const auto filter_focus = UseViewHandle();
 
   const GitRepositorySummary summary = runtime->Git()->ObservableStatus();
   const bool is_busy = runtime->Git()->ObservableBusy();
@@ -757,6 +785,23 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto expanded_commit_id = UseState<std::string>(std::string{});
   auto expanded_commit_files = UseState<std::vector<GitCommitFileDelta>>({});
   auto selected_key = UseState<std::string>(std::string{});
+
+  Lifecycle(
+      [create_branch_focus, open = static_cast<bool>(creating_branch)] {
+        if (open) {
+          create_branch_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(creating_branch)
+  );
+  Lifecycle(
+      [filter_focus, open = static_cast<bool>(filter_open)] {
+        if (open) {
+          filter_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(filter_open)
+  );
 
   namespace s = ::huxerui_ide::strings;
   if (!IdeGitService::IsSupported()) {
@@ -1094,7 +1139,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
           .Placeholder(UseIdeString(s::git_new_branch_placeholder, "New branch name..."))
           .OnChanged([new_branch_name](const TextEditingValue& v) { new_branch_name = v; })
           .OnSubmitted(do_create_branch)
-          .With(Grow()),
+          .With(create_branch_focus, Grow()),
       check_icon ? View(IconButton(*check_icon, UseIdeString(s::common_create, "Create")).OnClick(do_create_branch))
                  : View(Button(UseIdeString(s::common_create, "Create")).OnClick(do_create_branch)),
       close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel")).OnClick([creating_branch, new_branch_name] {
@@ -1107,7 +1152,14 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Spacing(4.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.chrome_bg}
-    );
+    ).On<ViewEvents::KeyIntercept>([creating_branch, new_branch_name](const KeyEvent& ev) {
+      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+        creating_branch = false;
+        new_branch_name = TextEditingValue{};
+        return true;
+      }
+      return false;
+    });
   }
 
   View filter_bar;
@@ -1116,7 +1168,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       TextField(filter_query)
           .Placeholder(UseIdeString(s::git_filter_placeholder, "Filter changed files..."))
           .OnChanged([filter_query](const TextEditingValue& v) { filter_query = v; })
-          .With(Grow()),
+          .With(filter_focus, Grow()),
       close_icon ? View(IconButton(*close_icon, UseIdeString(s::explorer_close_filter, "Close Filter")).OnClick([filter_open, filter_query] {
                      filter_open = false;
                      filter_query = TextEditingValue{};
@@ -1127,7 +1179,14 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Spacing(4.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.chrome_bg}
-    );
+    ).On<ViewEvents::KeyIntercept>([filter_open, filter_query](const KeyEvent& ev) {
+      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+        filter_open = false;
+        filter_query = TextEditingValue{};
+        return true;
+      }
+      return false;
+    });
   }
 
   // Assemble unified SCM TreeView roots: Merge Conflicts (when non-empty), Staged Changes, Changes, and Commits.
@@ -1174,7 +1233,9 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
       auto hint = std::make_shared<GitScmItem>();
       hint->kind = GitScmItemKind::EmptyHint;
       hint->key = "hint:changes";
-      hint->label = UseIdeString(s::git_clean_working_tree, "Working tree is clean.");
+      hint->label = (!filter_lower.empty() && !summary.changes.empty())
+                        ? UseIdeString(s::git_no_filter_matches, "No changed files match the current filter.")
+                        : UseIdeString(s::git_clean_working_tree, "Working tree is clean.");
       sec->children.push_back(std::move(hint));
     }
     scm_roots.push_back(std::move(sec));
@@ -1623,8 +1684,10 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                   });
                 };
                 const auto paths = item->batch_paths;
-                discard_act = [confirm_discard_paths, paths] {
-                  confirm_discard_paths(paths, "Discard All Unstaged Changes?");
+                const std::string all_unstaged_lbl =
+                    GetIdeString(runtime.get(), s::git_discard_all_unstaged_label, "all unstaged changes");
+                discard_act = [confirm_discard_paths, paths, all_unstaged_lbl] {
+                  confirm_discard_paths(paths, all_unstaged_lbl);
                 };
               }
               return GitSectionRow(item->label, item->count, is_conflicts || is_staged || is_changes || item->count > 0,
@@ -1667,7 +1730,7 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                          },
                          staged ? std::function<void()>{}
                                 : std::function<void()>([confirm_discard_paths, paths, full_dir] {
-                                    confirm_discard_paths(paths, "Discard all changes in \"" + full_dir + "\"?");
+                                    confirm_discard_paths(paths, full_dir);
                                   })
                      )
                   .Key(item->key);
@@ -1700,15 +1763,16 @@ View GitPanelView(std::shared_ptr<IdeRuntime> runtime) {
                          },
                          staged ? std::function<void()>{}
                                 : std::function<void()>([confirm_discard_paths, rel] {
-                                    confirm_discard_paths({rel}, "Discard changes in \"" + rel + "\"?");
+                                    confirm_discard_paths({rel}, rel);
                                   })
                      )
                   .Key(item->key);
             }
             case GitScmItemKind::Commit:
-              return GitCommitItemRow(item->label, item->secondary, item->tooltip).Key(item->key);
+              return GitCommitItemRow(runtime, item->commit_id, item->label, item->secondary, item->tooltip)
+                  .Key(item->key);
             case GitScmItemKind::CommitFile:
-              return GitCommitFileRow(item->label, item->secondary, item->rel_path,
+              return GitCommitFileRow(runtime, item->label, item->secondary, item->rel_path,
                                       item->status_letter, item->status_color)
                   .Key(item->key);
             case GitScmItemKind::EmptyHint:

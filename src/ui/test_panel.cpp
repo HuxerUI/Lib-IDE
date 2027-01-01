@@ -381,13 +381,17 @@ View TestTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<Test
 }
 
 [[huxerui::composable]]
-View TestOutputLineRow(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line) {
+View TestOutputLineRow(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line, TextBlockId block_id,
+    std::string block_text, std::shared_ptr<const LineListSelectionSource> selection_source, bool soft_wrap) {
+  namespace s = ::huxerui_ide::strings;
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
 
   Color fg = theme.colors.on_surface_variant;
   Color bg = Color::Transparent();
@@ -411,40 +415,86 @@ View TestOutputLineRow(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line) {
     bg = pal.hover_bg;
   }
 
-  View row = Row {
-    Text(line.text)
-        .Style(TextStyle{
-            .font = Font::Monospace(11.0F),
-            .foreground = fg,
-            .decoration = (clickable && static_cast<bool>(hovered)) ? TextDecoration::Underline : TextDecoration::None,
-        })
-        .LineLimit(1)
-        .Overflow(TextOverflow::Ellipsis)
-        .With(Grow()),
-  }.With(
-      Frame{.height = 18.0F},
-      Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{bg}
-  );
+  Text line_view = Text(block_text)
+                       .Style(TextStyle{
+                           .font = Font::Monospace(11.0F),
+                           .foreground = fg,
+                           .decoration = (clickable && static_cast<bool>(hovered)) ? TextDecoration::Underline
+                                                                                   : TextDecoration::None,
+                       })
+                       .SelectionBlock(block_id);
+  if (!soft_wrap) {
+    line_view = std::move(line_view).LineLimit(1).Overflow(TextOverflow::Ellipsis);
+  }
 
+  View link_badge;
   if (clickable) {
     const BuildDiagnosticLink target = *line.link;
-    row = std::move(row)
-              .With(PointerCursor(PointerCursorKind::Hand), Tooltip("Open " + target.display_location))
-              .OnClick([runtime, tasks, target] {
-                tasks.Launch([runtime, target]() -> Task<void> {
-                  (void)co_await runtime->OpenFileAtPositionAsync(
-                      target.uri, TextPosition{target.line, target.column});
-                });
-              })
-              .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
-                if (ev.type == HoverEventType::Enter) {
-                  hovered = true;
-                } else if (ev.type == HoverEventType::Leave) {
-                  hovered = false;
-                }
-              });
+    link_badge = Text(target.display_location)
+                     .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = theme.colors.primary})
+                     .LineLimit(1)
+                     .With(
+                         Padding(EdgeInsets::Symmetric(5.0F, 0.5F)),
+                         Background{pal.hover_bg},
+                         CornerRadius(4.0F),
+                         PointerCursor(PointerCursorKind::Hand),
+                         Tooltip("Open " + target.display_location)
+                     )
+                     .OnClick([runtime, tasks, target] {
+                       tasks.Launch([runtime, target]() -> Task<void> {
+                         (void)co_await runtime->OpenFileAtPositionAsync(
+                             target.uri, TextPosition{target.line, target.column});
+                       });
+                     });
+  }
+
+  View row = Row {
+    std::move(line_view).With(Grow()),
+    std::move(link_badge),
+  }.With(
+      soft_wrap ? Frame{.min_height = 18.0F} : Frame{.height = 18.0F},
+      Padding(EdgeInsets::Symmetric(8.0F, soft_wrap ? 1.5F : 0.0F)),
+      Spacing(6.0F),
+      CrossAlign(soft_wrap ? CrossAxisAlignment::Start : CrossAxisAlignment::Center),
+      Background{bg}
+  ).On<ViewEvents::ContextMenuRequested>([runtime, tasks, menu, clipboard, block_text, selection_source,
+                                          link = line.link](Point pt) {
+    std::vector<MenuEntry> entries;
+    if (link.has_value()) {
+      const BuildDiagnosticLink target = *link;
+      entries.push_back(MakeIdeMenuItem("external_link", "Open " + target.display_location, [runtime, tasks, target] {
+        tasks.Launch([runtime, target]() -> Task<void> {
+          (void)co_await runtime->OpenFileAtPositionAsync(target.uri, TextPosition{target.line, target.column});
+        });
+      }));
+      entries.push_back(MenuSection{});
+    }
+    entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_line, "Copy Line"),
+                                      [runtime, clipboard, block_text] {
+                                        CopyTextWithFeedback(runtime, clipboard, block_text, "line");
+                                      }));
+    if (selection_source && selection_source->Count() > 0U) {
+      entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_all, "Copy All Output"),
+                                        [runtime, clipboard, selection_source] {
+                                          CopyTextWithFeedback(runtime, clipboard, selection_source->JoinAllText(),
+                                                               "test output");
+                                        }));
+    }
+    menu.ShowAt(pt, std::move(entries));
+  });
+
+  if (!soft_wrap && !block_text.empty()) {
+    row = std::move(row).With(Tooltip(block_text));
+  }
+
+  if (clickable) {
+    row = std::move(row).On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+      if (ev.type == HoverEventType::Enter) {
+        hovered = true;
+      } else if (ev.type == HoverEventType::Leave) {
+        hovered = false;
+      }
+    });
   }
   return row;
 }
@@ -459,6 +509,7 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
   const auto app_tasks = UseApplicationTaskScope();
+  const auto clipboard = TryUseClipboard();
 
   const WorkspaceSnapshot ws = runtime->Workspace()->ObservableSnapshot();
   const TestManagerSnapshot snap = runtime->Testing() ? runtime->Testing()->ObservableSnapshot().Get()
@@ -467,6 +518,8 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto filter_mode = UseState(TestFilterMode::All);
   auto selected_key = UseState(std::string{});
   auto output_dismissed = UseState(false);
+  auto output_height = UseState(200.0F);
+  auto output_wrap = UseState(false);
   auto tree_rev = UseState<std::uint64_t>(0);
   const auto collapsed_keys = UseState(std::make_shared<std::set<std::string, std::less<>>>()).Get();
   (void)static_cast<std::uint64_t>(tree_rev);
@@ -615,20 +668,28 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
     const auto raw_lines = SplitOutputLines(raw_text);
     const bool treat_as_err = (selected_node->status == sdk::TestStatus::Failed ||
                                selected_node->status == sdk::TestStatus::Errored);
+    const bool wrap_on = static_cast<bool>(output_wrap);
 
-    std::vector<View> line_views;
-    line_views.reserve(raw_lines.size());
+    auto parsed_lines = std::make_shared<std::vector<BuildLogLine>>();
+    parsed_lines->reserve(raw_lines.size());
+    std::vector<LineListSelectionSource::Entry> sel_entries;
+    sel_entries.reserve(raw_lines.size());
     for (std::size_t i = 0; i < raw_lines.size(); ++i) {
       BuildLogLine parsed = ParseBuildLogLine(raw_lines[i], treat_as_err, base_dir);
-      line_views.push_back(TestOutputLineRow(runtime, std::move(parsed)).Key("test-out-line-" + std::to_string(i)));
+      sel_entries.push_back(LineListSelectionSource::Entry{
+          .id = static_cast<TextBlockId>(i + 1U),
+          .text = parsed.text,
+      });
+      parsed_lines->push_back(std::move(parsed));
     }
+    auto sel_source = std::make_shared<LineListSelectionSource>(std::move(sel_entries));
 
     View jump_failure_btn;
     if (selected_node->failure_location.has_value()) {
       const sdk::Location loc = *selected_node->failure_location;
       jump_failure_btn = TestToolbarIconButton(
                              "external_link",
-                             "Jump to Failure Location",
+                             UseIdeString(s::testing_jump_failure, "Jump to Failure Location"),
                              true,
                              pal.git_deleted,
                              [runtime, tasks, loc] {
@@ -640,8 +701,35 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
                              .Key("test-output-jump");
     }
 
+    View output_list =
+        wrap_on
+            ? View(SelectionArea(
+                       VirtualList(parsed_lines->size(),
+                                   [runtime, parsed_lines, sel_source](std::size_t i) -> View {
+                                     return TestOutputLineRow(runtime, (*parsed_lines)[i], sel_source->IdAt(i),
+                                                              sel_source->TextAt(i), sel_source, true)
+                                         .Key("test-out-line-" + std::to_string(i));
+                                   })
+                           .EstimatedItemExtent(20.0F)
+                           .With(Grow(), ScrollBar())
+                   )
+                       .Source(sel_source)
+                       .With(Grow()))
+            : View(SelectionArea(
+                       VirtualList(parsed_lines->size(),
+                                   [runtime, parsed_lines, sel_source](std::size_t i) -> View {
+                                     return TestOutputLineRow(runtime, (*parsed_lines)[i], sel_source->IdAt(i),
+                                                              sel_source->TextAt(i), sel_source, false)
+                                         .Key("test-out-line-" + std::to_string(i));
+                                   })
+                           .ItemExtent(18.0F)
+                           .With(Grow(), ScrollBar())
+                   )
+                       .Source(sel_source)
+                       .With(Grow()));
+
+    const float pane_h = std::clamp(static_cast<float>(output_height), 88.0F, 560.0F);
     output_pane = Column {
-      Divider(),
       Row {
         Text(UseIdeString(s::testing_output_title, "Test Output") + " · " + selected_node->item.label)
             .Style(TextStyle{.font = Font::System(11.0F).WithWeight(FontWeight::SemiBold),
@@ -649,10 +737,26 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
             .LineLimit(1)
             .Overflow(TextOverflow::Ellipsis)
             .With(Grow()),
+        IdeIconToggle(
+            "wrap",
+            wrap_on,
+            UseIdeString(s::log_wrap_lines, "Toggle Soft Wrap"),
+            [output_wrap] { output_wrap = !static_cast<bool>(output_wrap); },
+            12.5F
+        ).Key("test-output-wrap"),
+        TestToolbarIconButton(
+            "copy",
+            UseIdeString(s::testing_copy_output, "Copy Test Output"),
+            sel_source->Count() > 0U,
+            std::nullopt,
+            [runtime, clipboard, sel_source] {
+              CopyTextWithFeedback(runtime, clipboard, sel_source->JoinAllText(), "test output");
+            }
+        ).Key("test-output-copy"),
         std::move(jump_failure_btn),
         TestToolbarIconButton(
             "close",
-            "Close Output",
+            UseIdeString(s::testing_close_output, "Close Output"),
             true,
             std::nullopt,
             [output_dismissed] { output_dismissed = true; }
@@ -666,12 +770,36 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
           Background{pal.chrome_bg}
       ),
       Divider(),
-      ScrollView {
-        Column(std::move(line_views))
-            .With(CrossAlign(CrossAxisAlignment::Stretch), Padding(EdgeInsets::Symmetric(0.0F, 4.0F))),
-      }.With(Grow()),
-    }.With(Frame{.height = 180.0F}, CrossAlign(CrossAxisAlignment::Stretch)).Key("test-output-pane");
+      std::move(output_list),
+    }.With(
+        Frame{.height = pane_h, .min_height = 88.0F, .max_height = 560.0F},
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background{pal.editor_bg}
+    ).Key("test-output-pane");
   }
+
+  View body_region = has_selected_output
+                         ? View(SplitLayout {
+                                    Column {
+                                      std::move(tree_section),
+                                    }
+                                        .With(Frame{.min_height = 88.0F}, Grow(),
+                                              CrossAlign(CrossAxisAlignment::Stretch))
+                                        .Key("test-split-tree"),
+                                    std::move(output_pane),
+                                }
+                                    .Orientation(Axis::Vertical)
+                                    .ShowSeparators(true)
+                                    .OnChanged([output_height](const std::vector<SplitChange>& changes) {
+                                      for (const auto& ch : changes) {
+                                        if (ch.index == 1U && ch.frame.height.has_value()) {
+                                          output_height = std::clamp(*ch.frame.height, 88.0F, 560.0F);
+                                        }
+                                      }
+                                    })
+                                    .With(Grow())
+                                    .Key("test-split-layout"))
+                         : std::move(tree_section);
 
   return Column {
     Row {
@@ -793,8 +921,7 @@ View TestingPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Background{pal.sidebar_bg}
     ),
     Divider(),
-    std::move(tree_section),
-    std::move(output_pane),
+    std::move(body_region),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.sidebar_bg}).Key("ide-testing-panel");
 }
 

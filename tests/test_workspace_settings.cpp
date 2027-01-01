@@ -412,7 +412,8 @@ void RunWorkspaceSettingsAndConflictUiTests() {
   }));
 
   ui.Pump(std::chrono::milliseconds(30));
-  std::filesystem::remove_all(root);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
 }
 
 } // namespace

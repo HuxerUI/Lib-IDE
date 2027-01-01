@@ -312,10 +312,19 @@ int main() {
   EXPECT(has_key("test-row-mock.tests::math_div"));
   EXPECT(!has_key("test-row-mock.tests::math_add"));
 
-  // Select the failed test row -> output detail pane appears with captured failure output.
+  // Select the failed test row -> resizable split output detail pane appears with wrap & copy controls.
   tap_key("test-row-mock.tests::math_div");
   EXPECT(WaitForCondition(ui, [&] { return has_key("test-output-pane"); }));
+  EXPECT(has_key("test-split-layout"));
   EXPECT(has_key("test-output-jump"));
+  EXPECT(has_key("test-output-wrap"));
+  EXPECT(has_key("test-output-copy"));
+  tap_key("test-output-wrap");
+  ui.Pump();
+  EXPECT(has_key("test-output-pane"));
+  tap_key("test-output-wrap");
+  ui.Pump();
+  EXPECT(has_key("test-output-pane"));
 
   // Filter to Passed only: math_add stays visible, math_div is filtered out.
   tap_key("test-filter-passed");

@@ -406,6 +406,408 @@ View ExplorerRow(const std::shared_ptr<ExplorerNode>& node, bool expanded, std::
   ).On<ViewEvents::ContextMenuRequested>(std::move(on_context_menu));
 }
 
+enum class ExplorerPromptKind : std::uint8_t {
+  NewFile = 1,
+  NewFolder = 2,
+  Rename = 3,
+  Move = 4,
+};
+
+struct ExplorerPromptRequest final {
+  ExplorerPromptKind kind = ExplorerPromptKind::NewFile;
+  std::string target_uri;
+  std::string context_label;
+  std::string item_name;
+  std::string initial_text;
+  bool is_directory = false;
+  std::vector<std::string> workspace_folders;
+};
+
+bool ValidateExplorerPathInput(std::string_view raw, bool allow_empty, bool allow_nested,
+    std::vector<std::string>& out_segments) {
+  out_segments.clear();
+  std::string trimmed(raw);
+  while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
+    trimmed.erase(trimmed.begin());
+  }
+  while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) {
+    trimmed.pop_back();
+  }
+  if (trimmed.empty()) {
+    return allow_empty;
+  }
+  std::replace(trimmed.begin(), trimmed.end(), '\\', '/');
+  if (trimmed.front() == '/' || trimmed.back() == '/') {
+    return false;
+  }
+  if (trimmed.find_first_of(":*?\"<>|") != std::string::npos) {
+    return false;
+  }
+  if (!allow_nested && trimmed.find('/') != std::string::npos) {
+    return false;
+  }
+  std::size_t pos = 0;
+  while (pos < trimmed.size()) {
+    const std::size_t sep = trimmed.find('/', pos);
+    const std::string seg =
+        (sep == std::string::npos) ? trimmed.substr(pos) : trimmed.substr(pos, sep - pos);
+    if (seg.empty() || seg == "." || seg == "..") {
+      return false;
+    }
+    out_segments.push_back(seg);
+    if (sep == std::string::npos) {
+      break;
+    }
+    pos = sep + 1U;
+  }
+  return !out_segments.empty();
+}
+
+std::vector<std::string> CollectWorkspaceRelativeFolders(const std::shared_ptr<IdeRuntime>& runtime,
+    const std::shared_ptr<ExplorerController>& ctrl, std::string_view exclude_subtree_rel) {
+  std::set<std::string, std::less<>> unique_dirs;
+  unique_dirs.insert(std::string{}); // Workspace root
+
+  auto add_dir_and_ancestors = [&](std::string_view rel) {
+    std::string cur(rel);
+    while (!cur.empty() && cur.back() == '/') {
+      cur.pop_back();
+    }
+    while (!cur.empty()) {
+      if (!exclude_subtree_rel.empty() &&
+          (cur == exclude_subtree_rel ||
+           (cur.size() > exclude_subtree_rel.size() && cur.starts_with(exclude_subtree_rel) &&
+            cur[exclude_subtree_rel.size()] == '/'))) {
+        const std::size_t slash = cur.rfind('/');
+        if (slash == std::string::npos) {
+          break;
+        }
+        cur.resize(slash);
+        continue;
+      }
+      unique_dirs.insert(cur);
+      const std::size_t slash = cur.rfind('/');
+      if (slash == std::string::npos) {
+        break;
+      }
+      cur.resize(slash);
+    }
+  };
+
+  if (ctrl) {
+    for (const auto& [_, node] : ctrl->nodes_by_uri) {
+      if (node && node->is_directory && !node->rel_path.empty()) {
+        add_dir_and_ancestors(node->rel_path);
+      }
+    }
+  }
+  if (runtime && runtime->Paths()) {
+    for (const auto& entry : runtime->Paths()->AllFiles()) {
+      const std::size_t slash = entry.relative_path.rfind('/');
+      if (slash != std::string::npos && slash > 0U) {
+        add_dir_and_ancestors(std::string_view(entry.relative_path).substr(0, slash));
+      }
+    }
+  }
+  return std::vector<std::string>(unique_dirs.begin(), unique_dirs.end());
+}
+
+[[huxerui::composable]]
+View ExplorerFileActionDialogBody(ExplorerPromptRequest req, DialogContext ctx,
+    std::function<Task<IoResult<void>>(std::string input_text)> on_execute) {
+  namespace s = ::huxerui_ide::strings;
+  const auto wb_style = UseIdeWorkbenchStyle();
+  const ThemeSpec& theme = UseTheme();
+  const bool dark = theme.brightness == ThemeBrightness::Dark;
+  const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto tasks = UseTaskScope();
+  const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
+  const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float card_radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 12.0F);
+  const float btn_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
+
+  const bool is_move = (req.kind == ExplorerPromptKind::Move);
+  const bool is_rename = (req.kind == ExplorerPromptKind::Rename);
+  const bool is_new = (req.kind == ExplorerPromptKind::NewFile || req.kind == ExplorerPromptKind::NewFolder);
+
+  const auto input = UseState<TextEditingValue>(
+      is_rename ? TextEditingValueSelectStem(req.initial_text, req.is_directory)
+                : (is_move ? TextEditingValueSelectAll(req.initial_text) : TextEditingValue{})
+  );
+  const auto error_msg = UseState(std::string{});
+  const auto busy = UseState(false);
+  const auto highlighted_idx = UseState<std::size_t>(0U);
+  const auto focus = UseViewHandle();
+
+  Lifecycle([focus] { focus.RequestFocus(); });
+
+  const char* icon_id = "file_plus";
+  std::string title;
+  std::string placeholder;
+  std::string confirm_lbl;
+  switch (req.kind) {
+    case ExplorerPromptKind::NewFile:
+      icon_id = "file_plus";
+      title = UseIdeString(s::explorer_dialog_new_file_title, "New File");
+      placeholder = UseIdeString(s::explorer_new_file_placeholder, "File name...");
+      confirm_lbl = UseIdeString(s::common_create, "Create");
+      break;
+    case ExplorerPromptKind::NewFolder:
+      icon_id = "folder_plus";
+      title = UseIdeString(s::explorer_dialog_new_folder_title, "New Folder");
+      placeholder = UseIdeString(s::explorer_new_folder_placeholder, "Folder name...");
+      confirm_lbl = UseIdeString(s::common_create, "Create");
+      break;
+    case ExplorerPromptKind::Rename:
+      icon_id = "rename";
+      title = UseIdeString(s::explorer_dialog_rename_title, "Rename");
+      placeholder = UseIdeString(s::explorer_rename_placeholder, "New name...");
+      confirm_lbl = UseIdeString(s::common_confirm, "Confirm");
+      break;
+    case ExplorerPromptKind::Move:
+      icon_id = "folder_open";
+      title = UseIdeString(s::explorer_dialog_move_title, "Move Item");
+      placeholder = UseIdeString(s::explorer_move_placeholder, "Target folder (relative path, empty for root)...");
+      confirm_lbl = UseIdeString(s::explorer_dialog_move_btn, "Move");
+      break;
+  }
+
+  const std::string root_label = UseIdeString(s::explorer_dialog_workspace_root, "(Workspace Root)");
+  const std::string cancel_lbl = UseIdeString(s::common_cancel, "Cancel");
+  const std::string invalid_msg =
+      UseIdeString(s::explorer_dialog_invalid_name, "Enter a valid name without '..' or leading/trailing slashes");
+  const auto title_icon = ResolveIdeIcon(icon_id, 15.0F);
+  const auto folder_icon = ResolveIdeIcon("folder", 13.0F);
+
+  std::string subtitle;
+  if (is_new) {
+    const std::string folder_disp = req.context_label.empty() ? root_label : req.context_label;
+    subtitle = UseIdeFormat(StringVariant::Format(s::explorer_dialog_parent_fmt, folder_disp),
+                            "Target folder: " + folder_disp);
+  } else if (is_rename) {
+    subtitle = req.context_label.empty() ? req.item_name : req.context_label;
+  } else {
+    subtitle = UseIdeFormat(StringVariant::Format(s::explorer_dialog_moving_fmt, req.item_name),
+                            "Move \"" + req.item_name + "\" to folder:");
+  }
+
+  std::vector<std::string> filtered_folders;
+  bool exact_folder_exists = false;
+  if (is_move) {
+    const std::string q_lower = LowerAscii(input->text);
+    for (const auto& dir : req.workspace_folders) {
+      if (dir == input->text) {
+        exact_folder_exists = true;
+      }
+      if (q_lower.empty() || LowerAscii(dir).find(q_lower) != std::string::npos ||
+          (dir.empty() && LowerAscii(root_label).find(q_lower) != std::string::npos)) {
+        filtered_folders.push_back(dir);
+      }
+    }
+  }
+
+  auto submit = [input, error_msg, busy, invalid_msg, is_move, is_rename, ctx, tasks, on_execute] {
+    if (static_cast<bool>(busy)) {
+      return;
+    }
+    std::vector<std::string> segs;
+    if (!ValidateExplorerPathInput(input->text, is_move, !is_rename, segs)) {
+      error_msg = invalid_msg;
+      return;
+    }
+    std::string normalized;
+    for (std::size_t i = 0; i < segs.size(); ++i) {
+      if (i > 0U) normalized.push_back('/');
+      normalized += segs[i];
+    }
+    busy = true;
+    error_msg = std::string{};
+    tasks.Launch([normalized, busy, error_msg, ctx, on_execute]() -> Task<void> {
+      auto res = co_await on_execute(normalized);
+      busy = false;
+      if (res.Succeeded()) {
+        (void)ctx.Dismiss();
+      } else {
+        error_msg = res.Error().message.empty() ? std::string("Operation failed") : res.Error().message;
+      }
+    });
+  };
+
+  View folder_picker_section;
+  if (is_move) {
+    const std::size_t cur_hi =
+        filtered_folders.empty() ? 0U : std::min(static_cast<std::size_t>(highlighted_idx), filtered_folders.size() - 1U);
+    std::vector<View> rows;
+    rows.reserve(filtered_folders.size());
+    for (std::size_t i = 0; i < filtered_folders.size(); ++i) {
+      const std::string dir = filtered_folders[i];
+      const bool active = (i == cur_hi);
+      const std::string label = dir.empty() ? root_label : dir;
+      rows.push_back(
+          Row {
+            folder_icon ? View(Image(*folder_icon)
+                                   .Tint(active ? theme.colors.primary : pal.muted_text)
+                                   .With(Frame{.width = 13.0F, .height = 13.0F}))
+                        : View{},
+            Text(label)
+                .Style(TextStyle{
+                    .font = dir.empty() ? Font::System(12.0F).WithWeight(FontWeight::Medium) : Font::Monospace(11.5F),
+                    .foreground = active ? theme.colors.primary : theme.colors.on_surface,
+                })
+                .LineLimit(1)
+                .Overflow(TextOverflow::StartEllipsis)
+                .With(Grow()),
+          }.With(
+              Frame{.height = 26.0F},
+              Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+              Spacing(7.0F),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background{active ? pal.active_bg : Color::Transparent()},
+              CornerRadius(5.0F),
+              PointerCursor(PointerCursorKind::Hand),
+              Tooltip(label)
+          )
+              .Key("exp-move-dir-" + std::to_string(i))
+              .OnClick([input, highlighted_idx, error_msg, i, dir] {
+                highlighted_idx = i;
+                input = TextEditingValueCaretAtEnd(dir);
+                error_msg = std::string{};
+              })
+      );
+    }
+
+    View create_hint;
+    std::vector<std::string> preview_segs;
+    if (!input->text.empty() && !exact_folder_exists &&
+        ValidateExplorerPathInput(input->text, false, true, preview_segs)) {
+      std::string joined;
+      for (std::size_t i = 0; i < preview_segs.size(); ++i) {
+        if (i > 0U) joined.push_back('/');
+        joined += preview_segs[i];
+      }
+      create_hint = Text(UseIdeFormat(StringVariant::Format(s::explorer_dialog_will_create_fmt, joined),
+                                      "Will create folder: " + joined))
+                        .Style(TextStyle{.font = Font::System(11.0F), .foreground = theme.colors.primary})
+                        .LineLimit(1)
+                        .Overflow(TextOverflow::Ellipsis);
+    }
+
+    folder_picker_section = Column {
+      !rows.empty()
+          ? View(ScrollView(Column(std::move(rows))
+                                .With(Padding(EdgeInsets::All(4.0F)), Spacing(1.0F),
+                                      CrossAlign(CrossAxisAlignment::Stretch)))
+                     .With(
+                         Frame{.max_height = 172.0F},
+                         ScrollBar(),
+                         Background{pal.sidebar_bg},
+                         Border(pal.hairline, 1.0F),
+                         CornerRadius(6.0F)
+                     ))
+          : View{},
+      std::move(create_hint),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  }
+
+  const std::string err = static_cast<std::string>(error_msg);
+  const bool is_busy = static_cast<bool>(busy);
+  const std::string hint =
+      is_move ? UseIdeString(s::explorer_dialog_move_hint,
+                             "Pick an existing folder below or enter a new relative path (empty for root)")
+              : (is_new ? UseIdeString(s::explorer_dialog_new_hint, "Supports nested paths such as src/utils/helper.h")
+                        : std::string{});
+
+  return Column {
+    Row {
+      title_icon ? View(Image(*title_icon).Tint(theme.colors.primary).With(Frame{.width = 15.0F, .height = 15.0F}))
+                 : View{},
+      Text(title)
+          .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
+                           .foreground = theme.colors.on_surface})
+          .With(Grow()),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+    WithOptionalTooltip(
+        Text(subtitle)
+            .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant})
+            .LineLimit(1)
+            .Overflow(TextOverflow::MiddleEllipsis),
+        subtitle),
+    TextField(input)
+        .Placeholder(placeholder)
+        .OnChanged([input, error_msg, highlighted_idx](const TextEditingValue& val) {
+          input = val;
+          error_msg = std::string{};
+          highlighted_idx = std::size_t{0U};
+        })
+        .OnSubmitted(submit)
+        .With(focus, Enabled(!is_busy))
+        .On<ViewEvents::KeyIntercept>([is_move, filtered_folders, highlighted_idx, input, error_msg,
+                                       ctx](const KeyEvent& ev) {
+          if (ev.type != KeyEventType::Down) {
+            return false;
+          }
+          if (ev.key == Key::Escape) {
+            (void)ctx.Dismiss();
+            return true;
+          }
+          if (is_move && !filtered_folders.empty()) {
+            const std::size_t count = filtered_folders.size();
+            const std::size_t cur = std::min(static_cast<std::size_t>(highlighted_idx), count - 1U);
+            if (ev.key == Key::ArrowDown) {
+              const std::size_t next = (cur + 1U) % count;
+              highlighted_idx = next;
+              input = TextEditingValueCaretAtEnd(filtered_folders[next]);
+              error_msg = std::string{};
+              return true;
+            }
+            if (ev.key == Key::ArrowUp) {
+              const std::size_t next = (cur == 0U) ? (count - 1U) : (cur - 1U);
+              highlighted_idx = next;
+              input = TextEditingValueCaretAtEnd(filtered_folders[next]);
+              error_msg = std::string{};
+              return true;
+            }
+          }
+          return false;
+        })
+        .Key("explorer-action-input"),
+    std::move(folder_picker_section),
+    !hint.empty() && err.empty()
+        ? View(Text(hint).Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text}))
+        : View{},
+    err.empty()
+        ? View{}
+        : View(Text(err).Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.error})),
+    Row {
+      Spacer().With(Grow()),
+      Button(cancel_lbl)
+          .With(Frame{.height = 30.0F}, Enabled(!is_busy), CornerRadius(btn_radius))
+          .OnClick([ctx] { (void)ctx.Dismiss(); })
+          .Key("explorer-action-cancel"),
+      Button(confirm_lbl)
+          .With(
+              Frame{.height = 30.0F},
+              Enabled(!is_busy),
+              Background{theme.colors.primary},
+              Foreground(theme.colors.on_primary),
+              Border(Color::Transparent(), 0.0F),
+              CornerRadius(btn_radius)
+          )
+          .OnClick(submit)
+          .Key("explorer-action-confirm"),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(
+      Frame{.width = is_move ? 450.0F : 420.0F, .max_width = 480.0F},
+      Padding(EdgeInsets::All(18.0F)),
+      Spacing(10.0F),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Background{pal.elevated_bg},
+      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
+      CornerRadius(card_radius),
+      Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.50F : 0.18F), .offset = {0.0F, 10.0F}, .blur_radius = 28.0F}
+  ).Key("explorer-action-dialog");
+}
+
 /// Keyed by active folder URI so switching folders cleanly remounts Lifecycle without
 /// ever launching tasks during composition.
 [[huxerui::composable]]
@@ -418,15 +820,20 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   const auto clipboard = TryUseClipboard();
 
   auto revision = UseState<std::uint64_t>(0);
-  // Inline editor bar mode: 0 = none, 1 = new file, 2 = new folder, 3 = rename, 4 = move to folder
-  auto inline_mode = UseState(0);
-  auto inline_target_uri = UseState<std::string>(std::string{});
-  auto inline_input = UseState(TextEditingValue{});
   auto filter_open = UseState(false);
   auto filter_query = UseState(TextEditingValue{});
-  auto inline_focus = UseViewHandle();
+  auto filter_focus = UseViewHandle();
   (void)static_cast<std::uint64_t>(runtime->Settings()->ObservableRevision());
   const bool dim_ignored_enabled = runtime->Settings()->GetBool("explorer.dimIgnoredFiles", true);
+
+  Lifecycle(
+      [filter_focus, open = static_cast<bool>(filter_open)] {
+        if (open) {
+          filter_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(filter_open)
+  );
 
   auto ctrl_state = UseState<std::shared_ptr<ExplorerController>>(nullptr);
   if (!ctrl_state.Get()) {
@@ -504,29 +911,194 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   const auto collapse_icon = ResolveIdeIcon("collapse_all", 14.0F);
   const auto refresh_icon = ResolveIdeIcon("refresh", 14.0F);
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
-  const auto check_icon = ResolveIdeIcon("check", 13.5F);
 
-  auto begin_create = [inline_mode, inline_target_uri, inline_input, inline_focus](int mode, std::string dir_uri) {
-    inline_target_uri = std::move(dir_uri);
-    inline_input = TextEditingValue{};
-    inline_mode = mode;
-    inline_focus.RequestFocus();
+  auto show_file_action_dialog = [dialog](ExplorerPromptRequest req,
+                                          std::function<Task<IoResult<void>>(std::string)> on_execute) {
+    auto layer_id = std::make_shared<LayerId>();
+    *layer_id = dialog.Show(
+        DialogFactory([req = std::move(req), on_execute = std::move(on_execute)](DialogContext ctx) -> View {
+          return ExplorerFileActionDialogBody(req, std::move(ctx), on_execute);
+        }),
+        DialogOptions{
+            .dismiss_on_outside_press = true,
+            .dismiss_on_cancel = true,
+            .on_dismiss_request = [dialog, layer_id] { (void)dialog.Dismiss(*layer_id); },
+        }
+    );
   };
 
-  auto begin_rename = [inline_mode, inline_target_uri, inline_input, inline_focus](std::string node_uri,
+  auto begin_create = [runtime, ctrl, folder_uri, revision, show_file_action_dialog](int mode, std::string dir_uri) {
+    const bool is_dir = (mode == 2);
+    std::shared_ptr<VirtualFile> base_dir = ctrl->root_file;
+    std::string context_rel;
+    if (!dir_uri.empty() && dir_uri != ctrl->root_uri) {
+      if (const auto it = ctrl->nodes_by_uri.find(dir_uri); it != ctrl->nodes_by_uri.end() && it->second->is_directory) {
+        base_dir = it->second->file;
+        context_rel = it->second->rel_path;
+      }
+    }
+    if (!base_dir) {
+      return;
+    }
+    ExplorerPromptRequest req{
+        .kind = is_dir ? ExplorerPromptKind::NewFolder : ExplorerPromptKind::NewFile,
+        .target_uri = dir_uri,
+        .context_label = context_rel,
+    };
+    show_file_action_dialog(
+        std::move(req),
+        [runtime, ctrl, folder_uri, revision, base_dir, dir_uri, is_dir](std::string rel_input) -> Task<IoResult<void>> {
+          std::vector<std::string> segs;
+          if (!ValidateExplorerPathInput(rel_input, false, true, segs)) {
+            co_return IoResult<void>::Failure({IoErrorCode::InvalidEncoding, "Invalid name"});
+          }
+          std::shared_ptr<VirtualFile> parent_dir = base_dir;
+          if (segs.size() > 1U) {
+            std::string nested_dirs;
+            for (std::size_t i = 0; i + 1U < segs.size(); ++i) {
+              if (i > 0U) nested_dirs.push_back('/');
+              nested_dirs += segs[i];
+            }
+            auto resolved_dir = co_await ResolveOrCreateRelativeDirectoryAsync(base_dir, nested_dirs);
+            if (!resolved_dir.Succeeded()) {
+              co_return IoResult<void>::Failure(resolved_dir.Error());
+            }
+            parent_dir = std::move(resolved_dir).Value();
+          }
+          const std::string& leaf_name = segs.back();
+          auto created = is_dir ? co_await parent_dir->CreateChildDirectoryAsync(leaf_name)
+                                : co_await parent_dir->CreateChildFileAsync(leaf_name);
+          if (!created.Succeeded()) {
+            co_return IoResult<void>::Failure(created.Error());
+          }
+          if (!dir_uri.empty()) {
+            ctrl->expanded_uris.insert(NormalizeUri(dir_uri));
+          }
+          ctrl->expanded_uris.insert(NormalizeUri(parent_dir->Uri()));
+          const std::string child_uri = NormalizeUri(created.Value()->Uri());
+          ctrl->selected_uri = child_uri;
+          co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+          if (!is_dir) {
+            const std::string rel = ExtractRelativePath(folder_uri, child_uri);
+            if (!rel.empty()) {
+              runtime->Paths()->Upsert(IndexedFileEntry{
+                  .uri = child_uri,
+                  .relative_path = rel,
+                  .file_name = std::string(created.Value()->Name()),
+              });
+            }
+            (void)co_await runtime->Documents()->OpenFileAsync(created.Value());
+          }
+          if (IdeGitService::IsSupported()) {
+            (void)co_await runtime->Git()->RefreshStatusAsync();
+          }
+          co_return IoResult<void>::Success();
+        }
+    );
+  };
+
+  auto begin_rename = [runtime, ctrl, folder_uri, revision, show_file_action_dialog](std::string node_uri,
       std::string current_name) {
-    inline_target_uri = std::move(node_uri);
-    inline_input = TextEditingValue{.text = std::move(current_name)};
-    inline_mode = 3;
-    inline_focus.RequestFocus();
+    std::shared_ptr<ExplorerNode> target_node;
+    if (const auto it = ctrl->nodes_by_uri.find(node_uri); it != ctrl->nodes_by_uri.end()) {
+      target_node = it->second;
+    }
+    if (!target_node || !target_node->file) {
+      return;
+    }
+    ExplorerPromptRequest req{
+        .kind = ExplorerPromptKind::Rename,
+        .target_uri = node_uri,
+        .context_label = target_node->rel_path,
+        .item_name = current_name,
+        .initial_text = current_name,
+        .is_directory = target_node->is_directory,
+    };
+    show_file_action_dialog(
+        std::move(req),
+        [runtime, ctrl, folder_uri, revision, target_node](std::string new_name) -> Task<IoResult<void>> {
+          if (new_name == target_node->name) {
+            co_return IoResult<void>::Success();
+          }
+          const std::string old_uri = target_node->uri;
+          auto renamed = co_await target_node->file->RenameAsync(new_name);
+          if (!renamed.Succeeded()) {
+            co_return IoResult<void>::Failure(renamed.Error());
+          }
+          (void)runtime->Documents()->NotifyFileRenamed(old_uri, renamed.Value());
+          runtime->Paths()->RemoveByUri(old_uri);
+          const std::string new_uri = NormalizeUri(renamed.Value()->Uri());
+          const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+          if (!target_node->is_directory && !rel.empty()) {
+            runtime->Paths()->Upsert(IndexedFileEntry{
+                .uri = new_uri,
+                .relative_path = rel,
+                .file_name = std::string(renamed.Value()->Name()),
+            });
+          }
+          ctrl->selected_uri = new_uri;
+          co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+          if (IdeGitService::IsSupported()) {
+            (void)co_await runtime->Git()->RefreshStatusAsync();
+          }
+          runtime->Workbench()->SetStatusMessage("Renamed to " + new_name, false);
+          co_return IoResult<void>::Success();
+        }
+    );
   };
 
-  auto begin_move = [inline_mode, inline_target_uri, inline_input, inline_focus](std::string node_uri,
+  auto begin_move = [runtime, ctrl, folder_uri, revision, show_file_action_dialog](std::string node_uri,
       std::string current_parent_rel) {
-    inline_target_uri = std::move(node_uri);
-    inline_input = TextEditingValue{.text = std::move(current_parent_rel)};
-    inline_mode = 4;
-    inline_focus.RequestFocus();
+    std::shared_ptr<ExplorerNode> target_node;
+    if (const auto it = ctrl->nodes_by_uri.find(node_uri); it != ctrl->nodes_by_uri.end()) {
+      target_node = it->second;
+    }
+    if (!target_node || !target_node->file || !ctrl->root_file) {
+      return;
+    }
+    const std::string exclude_rel = target_node->is_directory ? target_node->rel_path : std::string{};
+    ExplorerPromptRequest req{
+        .kind = ExplorerPromptKind::Move,
+        .target_uri = node_uri,
+        .context_label = target_node->rel_path,
+        .item_name = target_node->name,
+        .initial_text = std::move(current_parent_rel),
+        .is_directory = target_node->is_directory,
+        .workspace_folders = CollectWorkspaceRelativeFolders(runtime, ctrl, exclude_rel),
+    };
+    show_file_action_dialog(
+        std::move(req),
+        [runtime, ctrl, folder_uri, revision, target_node](std::string rel_dest) -> Task<IoResult<void>> {
+          auto dest_dir_res = co_await ResolveOrCreateRelativeDirectoryAsync(ctrl->root_file, rel_dest);
+          if (!dest_dir_res.Succeeded()) {
+            co_return IoResult<void>::Failure(dest_dir_res.Error());
+          }
+          const std::string old_uri = target_node->uri;
+          auto moved = co_await target_node->file->MoveToAsync(dest_dir_res.Value(), target_node->name);
+          if (!moved.Succeeded()) {
+            co_return IoResult<void>::Failure(moved.Error());
+          }
+          (void)runtime->Documents()->NotifyFileRenamed(old_uri, moved.Value());
+          runtime->Paths()->RemoveByUri(old_uri);
+          const std::string new_uri = NormalizeUri(moved.Value()->Uri());
+          const std::string rel = ExtractRelativePath(folder_uri, new_uri);
+          if (!target_node->is_directory && !rel.empty()) {
+            runtime->Paths()->Upsert(IndexedFileEntry{
+                .uri = new_uri,
+                .relative_path = rel,
+                .file_name = std::string(moved.Value()->Name()),
+            });
+          }
+          ctrl->expanded_uris.insert(NormalizeUri(dest_dir_res.Value()->Uri()));
+          ctrl->selected_uri = new_uri;
+          co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
+          if (IdeGitService::IsSupported()) {
+            (void)co_await runtime->Git()->RefreshStatusAsync();
+          }
+          runtime->Workbench()->SetStatusMessage("Moved to " + (rel.empty() ? target_node->name : rel), false);
+          co_return IoResult<void>::Success();
+        }
+    );
   };
 
   auto paste_into_dir = [runtime, ctrl, tasks, folder_uri, revision](std::shared_ptr<VirtualFile> target_dir) {
@@ -615,129 +1187,6 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         (void)co_await runtime->Git()->RefreshStatusAsync();
       }
       runtime->Workbench()->SetStatusMessage("Duplicated as " + copy_name, false);
-    });
-  };
-
-  auto commit_inline = [runtime, ctrl, tasks, folder_uri, revision, inline_mode, inline_target_uri, inline_input] {
-    const int mode = inline_mode;
-    const std::string target_uri = inline_target_uri;
-    const std::string name = inline_input->text;
-    inline_mode = 0;
-    inline_input = TextEditingValue{};
-    if (mode == 0 || (name.empty() && mode != 4)) {
-      return;
-    }
-    if (mode == 4) {
-      std::shared_ptr<ExplorerNode> target_node;
-      if (const auto it = ctrl->nodes_by_uri.find(target_uri); it != ctrl->nodes_by_uri.end()) {
-        target_node = it->second;
-      }
-      if (!target_node || !target_node->file || !ctrl->root_file) {
-        return;
-      }
-      tasks.Launch([runtime, ctrl, folder_uri, revision, target_node, rel_dest = name]() -> Task<void> {
-        auto dest_dir_res = co_await ResolveOrCreateRelativeDirectoryAsync(ctrl->root_file, rel_dest);
-        if (!dest_dir_res.Succeeded()) {
-          runtime->Workbench()->SetStatusMessage("Move failed: " + dest_dir_res.Error().message, true);
-          co_return;
-        }
-        const std::string old_uri = target_node->uri;
-        auto moved = co_await target_node->file->MoveToAsync(dest_dir_res.Value(), target_node->name);
-        if (!moved.Succeeded()) {
-          runtime->Workbench()->SetStatusMessage("Move failed: " + moved.Error().message, true);
-          co_return;
-        }
-        (void)runtime->Documents()->NotifyFileRenamed(old_uri, moved.Value());
-        runtime->Paths()->RemoveByUri(old_uri);
-        const std::string new_uri = NormalizeUri(moved.Value()->Uri());
-        const std::string rel = ExtractRelativePath(folder_uri, new_uri);
-        if (!target_node->is_directory && !rel.empty()) {
-          runtime->Paths()->Upsert(IndexedFileEntry{
-              .uri = new_uri,
-              .relative_path = rel,
-              .file_name = std::string(moved.Value()->Name()),
-          });
-        }
-        ctrl->expanded_uris.insert(NormalizeUri(dest_dir_res.Value()->Uri()));
-        ctrl->selected_uri = new_uri;
-        co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
-        if (IdeGitService::IsSupported()) {
-          (void)co_await runtime->Git()->RefreshStatusAsync();
-        }
-        runtime->Workbench()->SetStatusMessage("Moved to " + (rel.empty() ? target_node->name : rel), false);
-      });
-      return;
-    }
-    if (mode == 3) {
-      // Rename existing file or folder.
-      std::shared_ptr<ExplorerNode> target_node;
-      if (const auto it = ctrl->nodes_by_uri.find(target_uri); it != ctrl->nodes_by_uri.end()) {
-        target_node = it->second;
-      }
-      if (!target_node || !target_node->file || name == target_node->name) {
-        return;
-      }
-      tasks.Launch([runtime, ctrl, folder_uri, revision, target_node, name]() -> Task<void> {
-        const std::string old_uri = target_node->uri;
-        auto renamed = co_await target_node->file->RenameAsync(name);
-        if (renamed.Succeeded()) {
-          (void)runtime->Documents()->NotifyFileRenamed(old_uri, renamed.Value());
-          runtime->Paths()->RemoveByUri(old_uri);
-          const std::string new_uri = NormalizeUri(renamed.Value()->Uri());
-          const std::string rel = ExtractRelativePath(folder_uri, new_uri);
-          if (!target_node->is_directory && !rel.empty()) {
-            runtime->Paths()->Upsert(IndexedFileEntry{
-                .uri = new_uri,
-                .relative_path = rel,
-                .file_name = std::string(renamed.Value()->Name()),
-            });
-          }
-          ctrl->selected_uri = new_uri;
-          co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
-          if (IdeGitService::IsSupported()) {
-            (void)co_await runtime->Git()->RefreshStatusAsync();
-          }
-          runtime->Workbench()->SetStatusMessage("Renamed to " + name, false);
-        } else {
-          runtime->Workbench()->SetStatusMessage("Rename failed: " + renamed.Error().message, true);
-        }
-      });
-      return;
-    }
-
-    // Create child file (1) or directory (2).
-    const bool is_dir = (mode == 2);
-    std::shared_ptr<VirtualFile> target_dir = ctrl->root_file;
-    if (!target_uri.empty()) {
-      if (const auto it = ctrl->nodes_by_uri.find(target_uri); it != ctrl->nodes_by_uri.end() && it->second->is_directory) {
-        target_dir = it->second->file;
-        ctrl->expanded_uris.insert(it->second->uri);
-      }
-    }
-    if (!target_dir) {
-      return;
-    }
-    tasks.Launch([runtime, ctrl, folder_uri, revision, target_dir, name, is_dir]() -> Task<void> {
-      auto res = is_dir ? co_await target_dir->CreateChildDirectoryAsync(name)
-                        : co_await target_dir->CreateChildFileAsync(name);
-      if (res.Succeeded()) {
-        co_await ReloadRootAsync(runtime, ctrl, folder_uri, revision);
-        if (!is_dir) {
-          const std::string child_uri = NormalizeUri(res.Value()->Uri());
-          const std::string rel = ExtractRelativePath(folder_uri, child_uri);
-          if (!rel.empty()) {
-            runtime->Paths()->Upsert(IndexedFileEntry{
-                .uri = child_uri,
-                .relative_path = rel,
-                .file_name = std::string(res.Value()->Name()),
-            });
-          }
-          ctrl->selected_uri = child_uri;
-          (void)co_await runtime->Documents()->OpenFileAsync(res.Value());
-        }
-      } else {
-        runtime->Workbench()->SetStatusMessage("Create failed: " + res.Error().message, true);
-      }
     });
   };
 
@@ -911,59 +1360,27 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         if (it->second->is_directory) {
           return it->second->uri;
         }
+        // When a file is selected, create beside it in its parent directory.
+        const std::size_t slash = it->second->uri.rfind('/');
+        if (slash != std::string::npos) {
+          const std::string parent_uri = NormalizeUri(it->second->uri.substr(0, slash));
+          if (ctrl->nodes_by_uri.contains(parent_uri)) {
+            return parent_uri;
+          }
+        }
       }
     }
     return ctrl->root_uri;
   };
 
   namespace s = ::huxerui_ide::strings;
-  View inline_bar;
-  if (static_cast<int>(inline_mode) != 0) {
-    const int mode = inline_mode;
-    const std::string placeholder =
-        mode == 4 ? UseIdeString(s::explorer_move_placeholder, "Target folder (relative path, empty for root)...")
-                  : (mode == 3 ? UseIdeString(s::explorer_rename_placeholder, "New name...")
-                               : (mode == 2 ? UseIdeString(s::explorer_new_folder_placeholder, "Folder name...")
-                                            : UseIdeString(s::explorer_new_file_placeholder, "File name...")));
-    inline_bar = Row {
-      TextField(inline_input)
-          .Placeholder(placeholder)
-          .OnChanged([inline_input](const TextEditingValue& v) { inline_input = v; })
-          .OnSubmitted(commit_inline)
-          .With(inline_focus, Grow()),
-      check_icon ? View(IconButton(*check_icon, UseIdeString(s::common_confirm, "Confirm"))
-                            .With(Tooltip(UseIdeString(s::explorer_confirm_tooltip, "Confirm (Enter)")))
-                            .OnClick(commit_inline))
-                 : View(Button(UseIdeString(s::common_ok, "OK")).OnClick(commit_inline)),
-      close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel"))
-                            .With(Tooltip(UseIdeString(s::explorer_cancel_tooltip, "Cancel (Esc)")))
-                            .OnClick([inline_mode, inline_input] {
-                              inline_mode = 0;
-                              inline_input = TextEditingValue{};
-                            }))
-                 : View{},
-    }.With(
-        Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
-        Spacing(4.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background{pal.chrome_bg}
-    ).On<ViewEvents::KeyIntercept>([inline_mode, inline_input](const KeyEvent& ev) {
-      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
-        inline_mode = 0;
-        inline_input = TextEditingValue{};
-        return true;
-      }
-      return false;
-    });
-  }
-
   View filter_bar;
   if (static_cast<bool>(filter_open)) {
     filter_bar = Row {
       TextField(filter_query)
           .Placeholder(UseIdeString(s::explorer_filter_placeholder, "Filter files..."))
           .OnChanged([filter_query](const TextEditingValue& v) { filter_query = v; })
-          .With(Grow()),
+          .With(filter_focus, Grow()),
       close_icon ? View(IconButton(*close_icon, UseIdeString(s::explorer_close_filter, "Close Filter"))
                             .OnClick([filter_open, filter_query] {
                               filter_open = false;
@@ -975,7 +1392,14 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         Spacing(4.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.chrome_bg}
-    );
+    ).On<ViewEvents::KeyIntercept>([filter_open, filter_query](const KeyEvent& ev) {
+      if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+        filter_open = false;
+        filter_query = TextEditingValue{};
+        return true;
+      }
+      return false;
+    });
   }
 
   const std::string lower_filter = LowerAscii(filter_query->text);
@@ -992,12 +1416,14 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       can_create && file_plus_icon
           ? View(IconButton(*file_plus_icon, UseIdeString(s::common_new_file, "New File"))
                      .With(Tooltip(UseIdeString(s::common_new_file, "New File")))
-                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(1, resolve_selected_dir_uri()); }))
+                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(1, resolve_selected_dir_uri()); })
+                     .Key("explorer-new-file-btn"))
           : View{},
       can_create && folder_plus_icon
           ? View(IconButton(*folder_plus_icon, UseIdeString(s::common_new_folder, "New Folder"))
                      .With(Tooltip(UseIdeString(s::common_new_folder, "New Folder")))
-                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); }))
+                     .OnClick([begin_create, resolve_selected_dir_uri] { begin_create(2, resolve_selected_dir_uri()); })
+                     .Key("explorer-new-folder-btn"))
           : View{},
       IdeIconToggle(
           "filter",
@@ -1036,7 +1462,6 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         CrossAlign(CrossAxisAlignment::Center)
     ),
     std::move(filter_bar),
-    std::move(inline_bar),
     TreeView<std::shared_ptr<ExplorerNode>>(
         visible_roots,
         [ctrl, git_decos, ignored_paths = git_summary.ignored_paths, dim_ignored_enabled,
@@ -1116,7 +1541,60 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         .ShowIndentGuides(true)
         .ExpandOnSingleClick(true)
         .Label("Workspace Explorer")
-        .With(Grow()),
+        .With(Grow())
+        .On<ViewEvents::KeyIntercept>([ctrl, tasks, revision, begin_rename, confirm_delete,
+                                       paste_into_dir](const KeyEvent& ev) {
+          if (ev.type != KeyEventType::Down) {
+            return false;
+          }
+          std::shared_ptr<ExplorerNode> sel;
+          if (!ctrl->selected_uri.empty()) {
+            if (const auto it = ctrl->nodes_by_uri.find(ctrl->selected_uri); it != ctrl->nodes_by_uri.end()) {
+              sel = it->second;
+            }
+          }
+          const KeyModifiers primary = CommandRegistry::PrimaryModifier();
+          const bool primary_only = ev.modifiers == primary;
+          const bool no_mods = ev.modifiers == KeyModifiers{};
+
+          if (ev.key == Key::F2 && no_mods && sel && sel->file && sel->file->Capabilities().can_mutate_tree) {
+            begin_rename(sel->uri, sel->name);
+            return true;
+          }
+          if (ev.key == Key::Delete && no_mods && sel && sel->file && sel->file->Capabilities().can_mutate_tree) {
+            confirm_delete(sel);
+            return true;
+          }
+          if (primary_only && ev.key == Key::C && sel && sel->file) {
+            ctrl->clipboard_uri = sel->uri;
+            ctrl->clipboard_cut = false;
+            revision = static_cast<std::uint64_t>(revision) + 1;
+            return true;
+          }
+          if (primary_only && ev.key == Key::X && sel && sel->file && sel->file->Capabilities().can_mutate_tree) {
+            ctrl->clipboard_uri = sel->uri;
+            ctrl->clipboard_cut = true;
+            revision = static_cast<std::uint64_t>(revision) + 1;
+            return true;
+          }
+          if (primary_only && ev.key == Key::V && !ctrl->clipboard_uri.empty()) {
+            if (sel && sel->is_directory && sel->file) {
+              paste_into_dir(sel->file);
+            } else if (sel && sel->file) {
+              tasks.Launch([sel, ctrl, paste_into_dir]() -> Task<void> {
+                auto parent = co_await sel->file->ParentAsync();
+                auto dest = (parent.Succeeded() && parent.Value().has_value()) ? *parent.Value() : ctrl->root_file;
+                if (dest) {
+                  paste_into_dir(std::move(dest));
+                }
+              });
+            } else if (ctrl->root_file) {
+              paste_into_dir(ctrl->root_file);
+            }
+            return true;
+          }
+          return false;
+        }),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 

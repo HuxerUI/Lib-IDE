@@ -2,6 +2,7 @@
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
 
 #include "core/runtime_internal.h"
 
@@ -127,12 +128,18 @@ View CallHierarchyDirectionButton(std::string icon_id, std::string label, bool a
 }
 
 [[huxerui::composable]]
-View CallHierarchyRow(const std::shared_ptr<CallHierarchyNode>& node) {
+View CallHierarchyRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<CallHierarchyNode>& node) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
   const auto badge = BadgeForCallSymbolKind(node->item.kind, pal, theme);
   const std::string file_loc = BasenameFromUri(node->item.uri) + ":" +
                                std::to_string(node->jump_pos.line + 1U);
+  const std::string rel_loc = RelativePathForUri(runtime, node->item.uri) + ":" +
+                              std::to_string(node->jump_pos.line + 1U);
+  const std::string full_tip =
+      node->item.name + (node->item.detail.empty() ? "" : (" " + node->item.detail)) + " (" + rel_loc + ")";
 
   return Row {
     Row {
@@ -174,7 +181,18 @@ View CallHierarchyRow(const std::shared_ptr<CallHierarchyNode>& node) {
     Text(file_loc)
         .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
         .LineLimit(1),
-  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Tooltip(full_tip))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, name = node->item.name, full_tip](Point pt) {
+        namespace s = ::huxerui_ide::strings;
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::outline_copy_symbol, "Copy Symbol Name"),
+            [runtime, clipboard, name] { CopyTextWithFeedback(runtime, clipboard, name, "symbol name"); }));
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::call_hierarchy_copy_symbol, "Copy Symbol & Location"),
+            [runtime, clipboard, full_tip] { CopyTextWithFeedback(runtime, clipboard, full_tip, "call hierarchy item"); }));
+        menu.ShowAt(pt, std::move(entries));
+      });
 }
 
 void LoadChildrenAsync(const std::shared_ptr<IdeRuntime>& runtime, const TaskScope& tasks,
@@ -285,8 +303,8 @@ View CallHierarchyPanelView(std::shared_ptr<IdeRuntime> runtime) {
     const detail::CallHierarchyDirection dir = session.direction;
     View tree = TreeView(
                     ctrl->roots,
-                    [](const std::shared_ptr<CallHierarchyNode>& node) -> View {
-                      return CallHierarchyRow(node).Key("call-hierarchy-row-" + node->id);
+                    [runtime](const std::shared_ptr<CallHierarchyNode>& node) -> View {
+                      return CallHierarchyRow(runtime, node).Key("call-hierarchy-row-" + node->id);
                     },
                     [ctrl](const std::shared_ptr<CallHierarchyNode>& node) {
                       const bool can_expand = !node->loaded || !node->children.empty();

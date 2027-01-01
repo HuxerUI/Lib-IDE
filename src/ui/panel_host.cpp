@@ -563,7 +563,18 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
 
   const bool is_bottom = (zone == PanelZone::Bottom);
   const float bottom_h = is_bottom ? static_cast<float>(detail::WorkbenchInternal::ObservableBottomHeightDp(*wb)) : 0.0F;
-  const bool bottom_maximized = is_bottom && bottom_h >= 400.0F;
+  const auto restored_bottom_h = UseState(220.0F);
+  const auto vp = UseViewportClass();
+  float max_bottom_h = (vp == ViewportClass::Medium) ? 420.0F : 480.0F;
+  try {
+    const float win_h = UseWindow().ClientSize().height;
+    if (win_h > 300.0F) {
+      const float cap = (vp == ViewportClass::Medium) ? 440.0F : 540.0F;
+      max_bottom_h = std::clamp(win_h * 0.58F, 300.0F, cap);
+    }
+  } catch (...) {
+  }
+  const bool bottom_maximized = is_bottom && bottom_h >= max_bottom_h - 32.0F;
   const auto max_icon = ResolveIdeIcon(bottom_maximized ? "minimize" : "maximize", 13.5F);
 
   const PanelPositionLabels pos_labels = UsePanelPositionLabels();
@@ -574,7 +585,17 @@ View DockedPanelContainer(std::shared_ptr<IdeRuntime> runtime, PanelZone zone) {
                          : UseIdeString(::huxerui_ide::strings::dock_maximize_size, "Maximize Panel Size");
     max_btn = IconButton(*max_icon, max_label)
                   .With(Tooltip(max_label))
-                  .OnClick([wb, bottom_maximized] { wb->SetZoneExtentDp(PanelZone::Bottom, bottom_maximized ? 220.0F : 460.0F); });
+                  .OnClick([wb, bottom_maximized, bottom_h, restored_bottom_h, max_bottom_h] {
+                    if (bottom_maximized) {
+                      const float target = std::clamp(static_cast<float>(restored_bottom_h), 140.0F, max_bottom_h - 60.0F);
+                      wb->SetZoneExtentDp(PanelZone::Bottom, target);
+                    } else {
+                      if (bottom_h >= 120.0F && bottom_h < max_bottom_h - 32.0F) {
+                        restored_bottom_h = bottom_h;
+                      }
+                      wb->SetZoneExtentDp(PanelZone::Bottom, max_bottom_h);
+                    }
+                  });
   }
 
   const std::string more_key = zone == PanelZone::Left

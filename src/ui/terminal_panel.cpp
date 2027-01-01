@@ -556,18 +556,39 @@ View TerminalPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }
   };
 
+  Lifecycle(
+      [search_focus, open = static_cast<bool>(search_open)] {
+        if (open) {
+          search_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(search_open)
+  );
+
+  // Synchronize terminal search query when switching between tabs while the search bar is open.
+  const std::uint64_t cur_active_tab_id = active_tab ? active_tab->id : 0U;
+  Lifecycle(
+      [active_tab, open = static_cast<bool>(search_open), query_text = search_query->text,
+       cs = static_cast<bool>(search_case), ww = static_cast<bool>(search_word)] {
+        if (open && active_tab && !query_text.empty()) {
+          (void)active_tab->session.Search().SetQuery(
+              query_text, terminal::TerminalSearchOptions{.case_sensitive = cs, .whole_word = ww});
+        }
+      },
+      cur_active_tab_id,
+      static_cast<bool>(search_open)
+  );
+
   View find_btn;
   if (active_tab && search_icon) {
     find_btn = IdeIconToggle(
         "search",
         static_cast<bool>(search_open),
         find_term_label,
-        [search_open, search_query, search_focus, active_tab] {
+        [search_open, search_query, active_tab] {
           const bool next = !static_cast<bool>(search_open);
           search_open = next;
-          if (next) {
-            search_focus.RequestFocus();
-          } else {
+          if (!next) {
             search_query = TextEditingValue{};
             active_tab->session.Search().Clear();
           }

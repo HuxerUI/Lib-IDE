@@ -344,6 +344,13 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
     reset_btn = Column {}.With(Frame{.width = 24.0F, .height = 1.0F});
   }
 
+  const auto clipboard = TryUseClipboard();
+  std::shared_ptr<IdeRuntime> runtime_service;
+  try {
+    runtime_service = UseService<IdeRuntime>();
+  } catch (...) {
+  }
+
   return Row {
     // Subtle 2dp vertical modified indicator along left edge (VS Code / JetBrains convention).
     Column {}.With(
@@ -389,7 +396,9 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
       !loc_desc.empty()
           ? View(Text(loc_desc)
                      .Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.on_surface_variant})
-                     .LineLimit(2))
+                     .LineLimit(2)
+                     .Overflow(TextOverflow::Ellipsis)
+                     .With(Tooltip(loc_desc)))
           : View{},
     }.With(Spacing(3.0F), Grow()),
     std::move(control),
@@ -408,6 +417,20 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
     } else if (ev.type == HoverEventType::Leave) {
       hovered = false;
     }
+  }).On<ViewEvents::ContextMenuRequested>([runtime_service, registry, menu, clipboard, id, target, modified,
+                                           reset_tip](Point pt) {
+    namespace s = ::huxerui_ide::strings;
+    std::vector<MenuEntry> entries;
+    entries.push_back(MakeIdeMenuItem(
+        "copy",
+        GetIdeString(runtime_service.get(), s::settings_copy_id, "Copy Setting ID"),
+        [runtime_service, clipboard, id] { CopyTextWithFeedback(runtime_service, clipboard, id, "setting ID"); }));
+    if (modified) {
+      entries.push_back(MenuSection{});
+      entries.push_back(MakeIdeMenuItem("rotate_ccw", reset_tip,
+                                        [registry, id, target] { (void)registry->Reset(id, target); }));
+    }
+    menu.ShowAt(pt, std::move(entries));
   });
 }
 
@@ -439,6 +462,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   auto scope_state = UseState<SettingTarget>(SettingTarget::User);
   auto selected_cat = UseState<std::string>(std::string(cat_req.category)); // empty = All Settings
   auto selected_sub = UseState<std::optional<StringVariant>>(std::nullopt);
+  auto sidebar_width = UseState(216.0F);
   auto expanded_cats = UseState<std::set<std::string, std::less<>>>([&] {
     std::set<std::string, std::less<>> init;
     if (!cat_req.category.empty()) {
@@ -660,6 +684,7 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const float search_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
+  const auto close_icon = ResolveIdeIcon("close", 12.5F);
   TextField search_field =
       TextField(query)
           .Placeholder(UseIdeString(s::settings_search_placeholder,
@@ -668,9 +693,21 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
   if (search_icon) {
     search_field = std::move(search_field).LeadingIcon(*search_icon);
   }
+  if (!query->text.empty() && close_icon) {
+    search_field = std::move(search_field)
+                       .TrailingIcon(*close_icon, UseIdeString(s::common_clear, "Clear"))
+                       .OnTrailingIconClick([query] { query = TextEditingValue{}; });
+  }
 
   View search_bar_view = std::move(search_field)
                              .With(Frame{.height = 28.0F}, Grow(), CornerRadius(search_radius))
+                             .On<ViewEvents::KeyIntercept>([query](const KeyEvent& ev) {
+                               if (ev.type == KeyEventType::Down && ev.key == Key::Escape && !query->text.empty()) {
+                                 query = TextEditingValue{};
+                                 return true;
+                               }
+                               return false;
+                             })
                              .Key("settings-search-input");
 
   const bool show_cat_reset = (!cur_cat.empty() && current_cat_modified > 0 && reset_icon.has_value());
@@ -790,6 +827,25 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
           ? View(Text(ws_path_hint)
                      .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = pal.muted_text})
                      .LineLimit(1)
+                     .With(
+                         Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
+                         CornerRadius(4.0F),
+                         PointerCursor(PointerCursorKind::Hand),
+                         Tooltip(UseIdeString(s::settings_open_file, "Open Workspace Settings File"))
+                     )
+                     .OnClick([runtime, ws_path_hint] {
+                       const std::string ws_uri = runtime->Workspace()->Snapshot().active_folder_uri;
+                       if (!ws_uri.empty()) {
+                         std::string target = ws_uri;
+                         if (target.back() != '/') target.push_back('/');
+                         target += ws_path_hint;
+                         if (auto scope = detail::RuntimeInternal::AppTaskScope(*runtime)) {
+                           scope->Launch([runtime, target]() -> Task<void> {
+                             (void)co_await runtime->Documents()->OpenUriAsync(target);
+                           });
+                         }
+                       }
+                     })
                      .Key("settings-scope-path-hint"))
           : View{},
     }.With(
@@ -840,9 +896,11 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg}).Key("settings-view");
   }
 
+  const float nav_w = std::clamp(static_cast<float>(sidebar_width), 160.0F, 360.0F);
+
   return Column {
     std::move(header_bar),
-    Row {
+    SplitLayout {
       Column {
         TreeView<std::shared_ptr<SettingsNavNode>>(
             std::move(nav_roots),
@@ -899,13 +957,23 @@ View SettingsDocumentView(std::shared_ptr<IdeRuntime> runtime, std::string uri) 
             .ItemInset(8.0F)
             .Label(UseIdeString(s::settings_categories_label, "Settings Categories"))
             .With(Grow()),
-      }.With(Frame{.width = 216.0F},
+      }.With(Frame{.width = nav_w, .min_width = 160.0F, .max_width = 360.0F},
              Padding(EdgeInsets::Symmetric(0.0F, 6.0F)),
              CrossAlign(CrossAxisAlignment::Stretch),
-             Background{pal.sidebar_bg}),
-      Divider(Axis::Vertical),
-      std::move(content_scroll),
-    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+             Background{pal.sidebar_bg})
+          .Key("settings-nav-pane"),
+      std::move(content_scroll).Key("settings-content-pane"),
+    }
+        .Orientation(Axis::Horizontal)
+        .ShowSeparators(true)
+        .OnChanged([sidebar_width](const std::vector<SplitChange>& changes) {
+          for (const auto& ch : changes) {
+            if (ch.index == 0U && ch.frame.width.has_value()) {
+              sidebar_width = std::clamp(*ch.frame.width, 160.0F, 360.0F);
+            }
+          }
+        })
+        .With(Grow()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg}).Key("settings-view");
 }
 

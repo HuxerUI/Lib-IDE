@@ -83,33 +83,62 @@ View SeverityFilterChip(std::string key_id, std::string icon_id, std::uint32_t c
 }
 
 [[huxerui::composable]]
-View ProblemTreeRow(const std::shared_ptr<ProblemTreeNode>& node) {
+View ProblemTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<ProblemTreeNode>& node,
+    std::string all_problems_text) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
 
   if (node->is_file_group) {
     const auto file_icon = ResolveFileIcon(node->title, false, false, 13.5F);
     const Color icon_tint = ResolveFileIconTint(node->title, false, pal, theme.colors);
-    return Row {
-      file_icon ? View(Image(*file_icon).Tint(icon_tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
-      Text(node->title)
-          .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
-                           .foreground = theme.colors.on_surface})
-          .LineLimit(1),
-      !node->detail.empty()
-          ? View(Text(node->detail)
-                     .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
-                     .LineLimit(1)
-                     .Overflow(TextOverflow::Ellipsis)
-                     .With(Grow()))
-          : View(Spacer().With(Grow())),
-      Text(std::to_string(node->total_count))
-          .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
-                           .foreground = node->error_count > 0 ? pal.git_deleted
-                                                               : (node->warning_count > 0 ? pal.git_warning
-                                                                                          : pal.muted_text)})
-          .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
-    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+    const std::string display_path = DisplayPathForUri(node->uri);
+    const std::string rel_path = RelativePathForUri(runtime, node->uri);
+    return WithOptionalTooltip(
+        Row {
+          file_icon ? View(Image(*file_icon).Tint(icon_tint).With(Frame{.width = 13.5F, .height = 13.5F})) : View{},
+          Text(node->title)
+              .Style(TextStyle{.font = Font::System(12.0F).WithWeight(FontWeight::SemiBold),
+                               .foreground = theme.colors.on_surface})
+              .LineLimit(1),
+          !node->detail.empty()
+              ? View(Text(node->detail)
+                         .Style(TextStyle{.font = Font::System(11.0F), .foreground = pal.muted_text})
+                         .LineLimit(1)
+                         .Overflow(TextOverflow::Ellipsis)
+                         .With(Grow()))
+              : View(Spacer().With(Grow())),
+          Text(std::to_string(node->total_count))
+              .Style(TextStyle{.font = Font::Monospace(10.5F).WithWeight(FontWeight::SemiBold),
+                               .foreground = node->error_count > 0 ? pal.git_deleted
+                                                                   : (node->warning_count > 0 ? pal.git_warning
+                                                                                              : pal.muted_text)})
+              .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center))
+            .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, display_path, rel_path,
+                                                   all_problems_text](Point pt) {
+              namespace s = ::huxerui_ide::strings;
+              std::vector<MenuEntry> entries;
+              entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_copy_path, "Copy Path"),
+                                                [runtime, clipboard, display_path] {
+                                                  CopyTextWithFeedback(runtime, clipboard, display_path, "path");
+                                                }));
+              entries.push_back(MenuItem(GetIdeString(runtime.get(), s::explorer_ctx_copy_rel_path, "Copy Relative Path"),
+                                         [runtime, clipboard, rel_path] {
+                                           CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
+                                         }));
+              if (!all_problems_text.empty()) {
+                entries.push_back(MenuSection{});
+                entries.push_back(MakeIdeMenuItem(
+                    "copy", GetIdeString(runtime.get(), s::problems_copy_all, "Copy All Problems"),
+                    [runtime, clipboard, all_problems_text] {
+                      CopyTextWithFeedback(runtime, clipboard, all_problems_text, "problems");
+                    }));
+              }
+              menu.ShowAt(pt, std::move(entries));
+            }),
+        rel_path);
   }
 
   const char* icon_id = "info";
@@ -132,6 +161,8 @@ View ProblemTreeRow(const std::shared_ptr<ProblemTreeNode>& node) {
   const auto sev_icon = ResolveIdeIcon(icon_id, 13.0F);
   const std::string loc_label = std::to_string(node->diagnostic.range.start.line + 1U) + ":" +
                                 std::to_string(node->diagnostic.range.start.column + 1U);
+  const std::string full_tip = node->title + (node->detail.empty() ? "" : (" [" + node->detail + "]")) + " (" +
+                               RelativePathForUri(runtime, node->uri) + ":" + loc_label + ")";
 
   return Row {
     sev_icon ? View(Image(*sev_icon).Tint(tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
@@ -148,7 +179,27 @@ View ProblemTreeRow(const std::shared_ptr<ProblemTreeNode>& node) {
     Text(loc_label)
         .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
         .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
-  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Tooltip(full_tip))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, msg = node->title,
+                                             full_tip, all_problems_text](Point pt) {
+        namespace s = ::huxerui_ide::strings;
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::problems_copy_message, "Copy Message"),
+            [runtime, clipboard, msg] { CopyTextWithFeedback(runtime, clipboard, msg, "diagnostic message"); }));
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::log_copy_line, "Copy Line"),
+            [runtime, clipboard, full_tip] { CopyTextWithFeedback(runtime, clipboard, full_tip, "diagnostic"); }));
+        if (!all_problems_text.empty()) {
+          entries.push_back(MenuSection{});
+          entries.push_back(MakeIdeMenuItem(
+              "copy", GetIdeString(runtime.get(), s::problems_copy_all, "Copy All Problems"),
+              [runtime, clipboard, all_problems_text] {
+                CopyTextWithFeedback(runtime, clipboard, all_problems_text, "problems");
+              }));
+        }
+        menu.ShowAt(pt, std::move(entries));
+      });
 }
 
 } // namespace
@@ -187,7 +238,7 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   std::map<std::string, std::shared_ptr<ProblemTreeNode>, std::less<>> groups;
   std::size_t idx = 0;
   for (const auto& item : all_items) {
-    if (cur_only && !active_uri.empty() && item.uri != active_uri) {
+    if (cur_only && (active_uri.empty() || item.uri != active_uri)) {
       continue;
     }
     const auto sev = item.diagnostic.severity;
@@ -247,11 +298,23 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   std::vector<std::shared_ptr<ProblemTreeNode>> roots;
   roots.reserve(groups.size());
+  std::string all_problems_text;
   for (auto& [_, grp] : groups) {
+    const std::string rel = RelativePathForUri(runtime, grp->uri);
+    for (const auto& leaf : grp->children) {
+      if (!all_problems_text.empty()) {
+        all_problems_text.push_back('\n');
+      }
+      all_problems_text += rel + ":" + std::to_string(leaf->diagnostic.range.start.line + 1U) + ":" +
+                           std::to_string(leaf->diagnostic.range.start.column + 1U) + ": " + leaf->title;
+    }
     roots.push_back(std::move(grp));
   }
 
   (void)lang_snap;
+  const auto clipboard = TryUseClipboard();
+  const auto copy_icon = ResolveIdeIcon("copy", 13.0F);
+  const auto close_icon = ResolveIdeIcon("close", 12.0F);
 
   namespace s = ::huxerui_ide::strings;
   View body;
@@ -266,8 +329,8 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
   } else {
     body = TreeView(
                std::move(roots),
-               [](const std::shared_ptr<ProblemTreeNode>& node) -> View {
-                 return ProblemTreeRow(node).Key("problem-row-" + node->id);
+               [runtime, all_problems_text](const std::shared_ptr<ProblemTreeNode>& node) -> View {
+                 return ProblemTreeRow(runtime, node, all_problems_text).Key("problem-row-" + node->id);
                },
                [tree_state](const std::shared_ptr<ProblemTreeNode>& node) {
                  return TreeItemInfo{
@@ -342,10 +405,32 @@ View ProblemsPanelView(std::shared_ptr<IdeRuntime> runtime) {
           13.0F
       ).Key("problems-current-file-only"),
       Spacer().With(Grow()),
-      TextField(filter_val)
-          .Placeholder(UseIdeString(s::problems_filter_placeholder, "Filter problems..."))
-          .OnChanged([filter_val](const TextEditingValue& v) { filter_val = v; })
-          .With(Frame{.width = 180.0F, .height = 24.0F}),
+      copy_icon && !all_problems_text.empty()
+          ? View(IconButton(*copy_icon, UseIdeString(s::problems_copy_all, "Copy All Problems"))
+                     .With(Tooltip(UseIdeString(s::problems_copy_all, "Copy All Problems")))
+                     .OnClick([runtime, clipboard, all_problems_text] {
+                       CopyTextWithFeedback(runtime, clipboard, all_problems_text, "problems");
+                     }))
+          : View{},
+      [&]() -> View {
+        TextField tf = TextField(filter_val)
+                           .Placeholder(UseIdeString(s::problems_filter_placeholder, "Filter problems..."))
+                           .OnChanged([filter_val](const TextEditingValue& v) { filter_val = v; });
+        if (!filter_val->text.empty() && close_icon) {
+          tf = std::move(tf)
+                   .TrailingIcon(*close_icon, UseIdeString(s::common_clear, "Clear"))
+                   .OnTrailingIconClick([filter_val] { filter_val = TextEditingValue{}; });
+        }
+        return std::move(tf)
+            .With(Frame{.width = 180.0F, .height = 24.0F})
+            .On<ViewEvents::KeyIntercept>([filter_val](const KeyEvent& ev) {
+              if (ev.type == KeyEventType::Down && ev.key == Key::Escape && !filter_val->text.empty()) {
+                filter_val = TextEditingValue{};
+                return true;
+              }
+              return false;
+            });
+      }(),
     }.With(
         Frame{.height = 30.0F},
         Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),

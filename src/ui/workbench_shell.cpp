@@ -639,6 +639,13 @@ View StatusMessageLeaf(std::shared_ptr<WorkbenchController> wb, State<StringVari
     State<bool> is_error_state, State<StringVariant> action_label_state) {
   const StringVariant raw_msg = message_state;
   const std::string msg = ui::UseIdeText(raw_msg);
+  const auto menu = UseMenu();
+  const auto clipboard = ui::TryUseClipboard();
+  std::shared_ptr<IdeRuntime> runtime_service;
+  try {
+    runtime_service = UseService<IdeRuntime>();
+  } catch (...) {
+  }
   if (msg.empty()) {
     return Spacer().With(Grow());
   }
@@ -648,13 +655,26 @@ View StatusMessageLeaf(std::shared_ptr<WorkbenchController> wb, State<StringVari
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
 
+  auto open_status_menu = [runtime_service, wb, menu, clipboard, msg](Point pt) {
+    namespace s = ::huxerui_ide::strings;
+    std::vector<MenuEntry> entries;
+    entries.push_back(ui::MakeIdeMenuItem(
+        "copy", ui::GetIdeString(runtime_service.get(), s::status_copy_message, "Copy Message"),
+        [runtime_service, clipboard, msg] { ui::CopyTextWithFeedback(runtime_service, clipboard, msg, "message"); }));
+    entries.push_back(ui::MakeIdeMenuItem(
+        "output", ui::GetIdeString(runtime_service.get(), s::status_open_output, "Show in Output Panel"),
+        [wb] { wb->ShowPanel("ide.output", false); }));
+    menu.ShowAt(pt, std::move(entries));
+  };
+
   if (action_lbl.empty()) {
     return Text(msg)
         .Style(TextStyle{.font = Font::System(11.0F),
                          .foreground = is_err ? theme.colors.error : theme.colors.on_surface_variant})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
-        .With(Grow());
+        .With(Grow(), Tooltip(msg))
+        .On<ViewEvents::ContextMenuRequested>(std::move(open_status_menu));
   }
 
   return Row {
@@ -662,7 +682,9 @@ View StatusMessageLeaf(std::shared_ptr<WorkbenchController> wb, State<StringVari
         .Style(TextStyle{.font = Font::System(11.0F),
                          .foreground = is_err ? theme.colors.error : theme.colors.on_surface_variant})
         .LineLimit(1)
-        .Overflow(TextOverflow::Ellipsis),
+        .Overflow(TextOverflow::Ellipsis)
+        .With(Tooltip(msg))
+        .On<ViewEvents::ContextMenuRequested>(std::move(open_status_menu)),
     Text(action_lbl)
         .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
                          .foreground = theme.colors.primary})
@@ -4323,10 +4345,11 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                           .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.run"); })
                           .Key("titlebar-project-run"))
                : View{}),
-    debug_icon
-        ? View(IconButton(*debug_icon, dbg_active ? debug_stop_label : debug_label)
+    (dbg_active && stop_icon ? stop_icon : debug_icon)
+        ? View(IconButton(*(dbg_active && stop_icon ? stop_icon : debug_icon),
+                          dbg_active ? debug_stop_label : debug_label)
                    .With(Enabled(dbg_active || (can_spawn && active_supports_debug && !is_busy)),
-                         Foreground(dbg_active ? pal.git_warning
+                         Foreground(dbg_active ? pal.git_deleted
                                                : ((can_spawn && active_supports_debug && !is_busy) ? pal.git_added
                                                                                                    : pal.muted_text)),
                          Tooltip(dbg_active
@@ -4337,7 +4360,7 @@ View ProjectRunControlCluster(std::shared_ptr<IdeRuntime> runtime, bool show_tra
                                                                      : debug_unsupported_tip))))
                    .OnClick([runtime, dbg_active] {
                      if (dbg_active) {
-                       runtime->Workbench()->ShowPanel("ide.debug", false);
+                       (void)runtime->Commands()->Execute("ide.debug.stop");
                      } else {
                        (void)runtime->Commands()->Execute("ide.debug.start");
                      }

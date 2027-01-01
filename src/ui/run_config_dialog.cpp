@@ -32,11 +32,14 @@ struct EnvRowDraft final {
 };
 
 struct RunConfigDialogDraft final {
+  std::vector<RunConfiguration> initial_configs;
   std::vector<RunConfiguration> configs;
   std::string selected_id;
   std::uint64_t next_user_seq = 1;
   std::uint64_t next_env_row_id = 1;
   bool advanced_expanded = false;
+
+  bool IsDirty() const { return configs != initial_configs; }
 
   // Per-selection form buffers so typing preserves caret and selection smoothly.
   std::string loaded_for_id;
@@ -253,9 +256,10 @@ View ConfigSidebarRow(const RunConfiguration& cfg, bool selected, std::string ba
   const Color icon_tint = selected ? (is_m3 ? fg : theme.colors.primary) : pal.muted_text;
   const auto icon = ResolveIdeIcon(IconForRunConfig(cfg), 13.0F);
 
+  const std::string cfg_display = cfg.name.empty() ? cfg.id : cfg.name;
   return Row {
     icon ? View(Image(*icon).Tint(icon_tint).With(Frame{.width = 13.0F, .height = 13.0F})) : View{},
-    Text(cfg.name.empty() ? cfg.id : cfg.name)
+    Text(cfg_display)
         .Style(TextStyle{.font = Font::System(12.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
                          .foreground = fg})
         .LineLimit(1)
@@ -278,7 +282,8 @@ View ConfigSidebarRow(const RunConfiguration& cfg, bool selected, std::string ba
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
       CornerRadius(is_m3 ? 8.0F : (is_flat ? 4.0F : 6.0F)),
-      PointerCursor(PointerCursorKind::Hand)
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip(cfg_display)
   )
       .Key("run-cfg-list-" + cfg.id)
       .OnClick(std::move(on_select))
@@ -293,7 +298,7 @@ View ConfigSidebarRow(const RunConfiguration& cfg, bool selected, std::string ba
 
 [[huxerui::composable]]
 View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::string initial_config_id,
-    DialogContext ctx) {
+    DialogContext ctx, std::shared_ptr<std::function<void()>> dismiss_hook) {
   namespace s = ::huxerui_ide::strings;
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
@@ -310,8 +315,10 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
 
   auto draft_holder = UseState<std::shared_ptr<RunConfigDialogDraft>>(nullptr);
   auto rev = UseState<std::uint64_t>(0);
+  auto sidebar_width = UseState(232.0F);
   auto form_scroll = UseScrollController();
   const auto menu = UseMenu();
+  const auto confirm_dialog = UseDialog();
   const auto add_anchor = UseViewHandle();
   const auto compact_sel_anchor = UseViewHandle();
   const auto before_launch_anchor = UseViewHandle();
@@ -319,6 +326,7 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
 
   if (!draft_holder.Get()) {
     auto d = std::make_shared<RunConfigDialogDraft>();
+    d->initial_configs = snap.run_configs;
     d->configs = snap.run_configs;
     for (const auto& c : d->configs) {
       if (const std::uint64_t seq = detail::ParseUserRunConfigSeq(c.id); seq >= d->next_user_seq) {
@@ -1272,6 +1280,7 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
       for (auto& r : auto_rows) list_sections.push_back(std::move(r));
     }
 
+    const float list_w = std::clamp(static_cast<float>(sidebar_width), 170.0F, 340.0F);
     View left_pane = Column {
       Row {
         build_action_toolbar(),
@@ -1284,18 +1293,51 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
       Divider(),
       ScrollView(Column(std::move(list_sections))
                      .With(Padding(EdgeInsets::All(6.0F)), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-          .With(Grow()),
+          .With(Grow(), ScrollBar()),
     }.With(
-        Frame{.width = 232.0F},
+        Frame{.width = list_w, .min_width = 170.0F, .max_width = 340.0F},
         CrossAlign(CrossAxisAlignment::Stretch),
         Background{pal.sidebar_bg}
-    );
+    ).Key("run-cfg-left-pane");
 
-    body_view = Row {
+    body_view = SplitLayout {
       std::move(left_pane),
-      Column {}.With(Frame{.width = 1.0F}, Background{pal.hairline}),
-      std::move(detail_pane),
-    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      Column { std::move(detail_pane) }
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch))
+          .Key("run-cfg-detail-pane"),
+    }
+        .Orientation(Axis::Horizontal)
+        .ShowSeparators(true)
+        .OnChanged([sidebar_width](const std::vector<SplitChange>& changes) {
+          for (const auto& ch : changes) {
+            if (ch.index == 0U && ch.frame.width.has_value()) {
+              sidebar_width = std::clamp(*ch.frame.width, 170.0F, 340.0F);
+            }
+          }
+        })
+        .With(Grow());
+  }
+
+  const std::string discard_title = UseIdeString(s::run_cfg_discard_title, "Discard Unsaved Changes?");
+  const std::string discard_body =
+      UseIdeString(s::run_cfg_discard_body, "You have unsaved changes to run configurations. Discard them?");
+  const std::string discard_confirm = UseIdeString(s::run_cfg_discard_confirm, "Discard");
+  auto request_dismiss = [draft, ctx, confirm_dialog, discard_title, discard_body, discard_confirm, lbl_cancel] {
+    if (!draft->IsDirty()) {
+      (void)ctx.Dismiss();
+      return;
+    }
+    confirm_dialog.Show(
+        discard_title,
+        discard_body,
+        discard_confirm,
+        lbl_cancel,
+        [ctx] { (void)ctx.Dismiss(); },
+        [] {}
+    );
+  };
+  if (dismiss_hook) {
+    *dismiss_hook = request_dismiss;
   }
 
   const bool can_save = validation_error.empty();
@@ -1306,7 +1348,7 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
           .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface})
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, lbl_cancel).OnClick([ctx] { (void)ctx.Dismiss(); })) : View{},
+      close_icon ? View(IconButton(*close_icon, lbl_cancel).OnClick(request_dismiss)) : View{},
     }.With(
         Frame{.height = 44.0F},
         Padding(EdgeInsets::Symmetric(16.0F, 0.0F)),
@@ -1323,10 +1365,10 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
                            .foreground = can_save ? pal.muted_text : theme.colors.error})
           .LineLimit(1)
           .Overflow(TextOverflow::Ellipsis)
-          .With(Grow()),
+          .With(Grow(), Tooltip(can_save ? lbl_var_hint : validation_error)),
       Button(lbl_cancel)
           .With(Frame{.height = 30.0F}, CornerRadius(btn_radius))
-          .OnClick([ctx] { (void)ctx.Dismiss(); })
+          .OnClick(request_dismiss)
           .Key("run-cfg-cancel-btn"),
       Button(lbl_save)
           .With(
@@ -1370,15 +1412,22 @@ View RunConfigurationsDialogBody(std::shared_ptr<IdeRuntime> runtime, std::strin
 void ShowRunConfigurationsDialog(const DialogHandle& dialog, std::shared_ptr<IdeRuntime> runtime,
     std::string initial_config_id) {
   auto layer_id = std::make_shared<LayerId>();
+  auto dismiss_hook = std::make_shared<std::function<void()>>();
   *layer_id = dialog.Show(
-      DialogFactory([runtime = std::move(runtime), initial_config_id = std::move(initial_config_id)](
-                        DialogContext ctx) -> View {
-        return RunConfigurationsDialogBody(runtime, initial_config_id, std::move(ctx));
+      DialogFactory([runtime = std::move(runtime), initial_config_id = std::move(initial_config_id),
+                     dismiss_hook](DialogContext ctx) -> View {
+        return RunConfigurationsDialogBody(runtime, initial_config_id, std::move(ctx), dismiss_hook);
       }),
       DialogOptions{
           .dismiss_on_outside_press = true,
           .dismiss_on_cancel = true,
-          .on_dismiss_request = [dialog, layer_id] { (void)dialog.Dismiss(*layer_id); },
+          .on_dismiss_request = [dialog, layer_id, dismiss_hook] {
+            if (dismiss_hook && *dismiss_hook) {
+              (*dismiss_hook)();
+            } else {
+              (void)dialog.Dismiss(*layer_id);
+            }
+          },
       }
   );
 }

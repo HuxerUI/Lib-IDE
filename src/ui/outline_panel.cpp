@@ -2,6 +2,7 @@
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -135,11 +136,16 @@ std::vector<std::shared_ptr<OutlineNode>> FilterOutlineNodes(const std::vector<s
 }
 
 [[huxerui::composable]]
-View OutlineRow(const std::shared_ptr<OutlineNode>& node) {
+View OutlineRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<OutlineNode>& node) {
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
   const auto badge = BadgeForSymbolKind(node->kind, pal, theme);
   const std::string line_str = ":" + std::to_string(node->selection_start.line + 1U);
+  const std::string full_tip =
+      node->name + (node->detail.empty() ? "" : (" " + node->detail)) + " (line " +
+      std::to_string(node->selection_start.line + 1U) + ")";
 
   return Row {
     Row {
@@ -166,7 +172,15 @@ View OutlineRow(const std::shared_ptr<OutlineNode>& node) {
         : View(Spacer().With(Grow())),
     Text(line_str)
         .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text}),
-  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Tooltip(full_tip))
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, name = node->name, full_tip](Point pt) {
+        namespace s = ::huxerui_ide::strings;
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::outline_copy_symbol, "Copy Symbol Name"),
+            [runtime, clipboard, name] { CopyTextWithFeedback(runtime, clipboard, name, "symbol name"); }));
+        menu.ShowAt(pt, std::move(entries));
+      });
 }
 
 } // namespace
@@ -255,8 +269,8 @@ View OutlinePanelView(std::shared_ptr<IdeRuntime> runtime) {
   } else {
     body = TreeView(
                std::move(roots),
-               [](const std::shared_ptr<OutlineNode>& node) -> View {
-                 return OutlineRow(node).Key("outline-row-" + node->id);
+               [runtime](const std::shared_ptr<OutlineNode>& node) -> View {
+                 return OutlineRow(runtime, node).Key("outline-row-" + node->id);
                },
                [ui_state](const std::shared_ptr<OutlineNode>& node) {
                  return TreeItemInfo{

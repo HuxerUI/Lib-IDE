@@ -66,9 +66,62 @@ struct VariablesTreeController final {
 
 struct DebugConsoleHistory final {
   std::vector<std::string> entries;
+  std::string draft;
   int cursor = -1;
   std::size_t last_scrolled_count = 0;
+  float last_observed_offset = 0.0F;
+  bool paused_by_user_scroll = false;
+  bool was_follow_on = true;
 };
+
+[[huxerui::composable]]
+View DebugConsoleAutoScrollObserver(ScrollController scroll_ctrl, State<bool> auto_follow,
+    std::shared_ptr<DebugConsoleHistory> tracker, std::size_t entry_count) {
+  const ScrollMetrics m = scroll_ctrl.Metrics();
+  const bool follow_on = static_cast<bool>(auto_follow);
+
+  Lifecycle(
+      [scroll_ctrl, tracker, auto_follow, entry_count, follow_on, m] {
+        if (entry_count < tracker->last_scrolled_count) {
+          tracker->last_observed_offset = 0.0F;
+        }
+        const bool content_changed = (entry_count != tracker->last_scrolled_count);
+        const bool turned_on = follow_on && !tracker->was_follow_on;
+        tracker->last_scrolled_count = entry_count;
+        tracker->was_follow_on = follow_on;
+
+        if (entry_count == 0 || !scroll_ctrl.IsConnected()) {
+          return;
+        }
+        const bool near_bottom = (m.maximum_offset <= 0.0F) || (m.offset >= m.maximum_offset - 4.0F);
+        if (!follow_on) {
+          tracker->last_observed_offset = m.offset;
+          if (tracker->paused_by_user_scroll && m.maximum_offset > 0.0F && near_bottom) {
+            tracker->paused_by_user_scroll = false;
+            auto_follow = true;
+          }
+          return;
+        }
+        if (!turned_on && m.maximum_offset > 0.0F && m.offset + 8.0F < tracker->last_observed_offset &&
+            m.offset + 24.0F < m.maximum_offset) {
+          tracker->paused_by_user_scroll = true;
+          tracker->last_observed_offset = m.offset;
+          auto_follow = false;
+          return;
+        }
+        tracker->last_observed_offset = near_bottom ? m.offset : std::max(tracker->last_observed_offset, m.offset);
+        if (content_changed || turned_on) {
+          (void)scroll_ctrl.ScrollToItem(entry_count - 1, ScrollAlignment::End);
+        }
+      },
+      entry_count,
+      follow_on,
+      m.offset,
+      m.maximum_offset
+  );
+
+  return View{};
+}
 
 std::shared_ptr<VariableTreeNode> BuildVariableSubtree(const DebugVariable& var, const std::string& parent_path,
     const std::map<std::int64_t, std::vector<DebugVariable>>& cache, int depth) {
@@ -360,6 +413,7 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
     tabs_control = DebugSegmentedTrack(std::move(seg_items), wb_style, theme);
   }
 
+  const auto dialog = UseDialog();
   View trailing_action;
   if (!narrow_layout && active_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
     trailing_action = clear_icon
@@ -378,6 +432,12 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
         break;
       }
     }
+    const std::string confirm_rm_title =
+        UseIdeString(s::debug_remove_all_bp_title, "Remove All Breakpoints?");
+    const std::string confirm_rm_body = UseIdeFormat(
+        StringVariant::Format(s::debug_remove_all_bp_body_fmt, all_bps.size()),
+        "Remove all " + std::to_string(all_bps.size()) + " breakpoint(s) in this workspace?");
+    const std::string cancel_lbl = UseIdeString(s::common_cancel, "Cancel");
     trailing_action = Row {
       !all_bps.empty() && check_icon
           ? View(IconButton(*check_icon, any_enabled ? disable_all_bp_label : enable_all_bp_label)
@@ -387,7 +447,16 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
       !all_bps.empty() && trash_icon
           ? View(IconButton(*trash_icon, remove_all_bp_label)
                      .With(Tooltip(remove_all_bp_label))
-                     .OnClick([runtime] { runtime->Debug()->ClearAllBreakpoints(); }))
+                     .OnClick([runtime, dialog, confirm_rm_title, confirm_rm_body, remove_all_bp_label, cancel_lbl] {
+                       dialog.Show(
+                           confirm_rm_title,
+                           confirm_rm_body,
+                           remove_all_bp_label,
+                           cancel_lbl,
+                           [runtime] { runtime->Debug()->ClearAllBreakpoints(); },
+                           [] {}
+                       );
+                     }))
           : View{},
     }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
   } else if (!snap.threads.empty()) {
@@ -518,12 +587,15 @@ View DebugSessionToolbar(std::shared_ptr<IdeRuntime> runtime, const DebugService
 }
 
 [[huxerui::composable]]
-View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame, bool active) {
+View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame, bool active,
+    std::string full_callstack_text) {
   const auto hovered = UseState(false);
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
 
   const bool subtle = (frame.presentation_hint == "subtle") || frame.source_uri.empty();
   std::string display_name = frame.name;
@@ -541,12 +613,13 @@ View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame
   } else if (!frame.module_name.empty()) {
     loc = frame.module_name;
   }
+  const std::string frame_text = loc.empty() ? display_name : (display_name + " (" + loc + ")");
   const std::int64_t fid = frame.id;
   const Color bg = active ? pal.active_bg
                           : (static_cast<bool>(hovered) ? pal.hover_bg : Color::Transparent());
 
   return Row {
-    Text(std::move(display_name))
+    Text(display_name)
         .Style(TextStyle{
             .font = Font::Monospace(11.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
             .foreground = active ? theme.colors.primary
@@ -556,7 +629,7 @@ View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame
         .Overflow(TextOverflow::Ellipsis)
         .With(Frame{.min_width = 40.0F}, Grow()),
     !loc.empty()
-        ? View(Text(std::move(loc))
+        ? View(Text(loc)
                    .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
                    .LineLimit(1)
                    .Overflow(TextOverflow::Ellipsis)
@@ -569,13 +642,32 @@ View CallStackRowView(std::shared_ptr<IdeRuntime> runtime, DebugStackFrame frame
       CrossAlign(CrossAxisAlignment::Center),
       Background{bg},
       CornerRadius(4.0F),
-      PointerCursor(PointerCursorKind::Hand)
+      PointerCursor(PointerCursorKind::Hand),
+      Tooltip(frame_text)
   )
       .Key("debug-frame-" + std::to_string(fid))
       .OnClick([runtime, tasks, fid] {
         tasks.Launch([runtime, fid]() -> Task<void> {
           co_await runtime->Debug()->SelectFrameAsync(fid);
         });
+      })
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, frame_text,
+                                             full_callstack_text](Point pt) {
+        namespace s = ::huxerui_ide::strings;
+        std::vector<MenuEntry> entries;
+        entries.push_back(MakeIdeMenuItem(
+            "copy", GetIdeString(runtime.get(), s::debug_copy_frame, "Copy Frame"),
+            [runtime, clipboard, frame_text] {
+              CopyTextWithFeedback(runtime, clipboard, frame_text, "stack frame");
+            }));
+        if (!full_callstack_text.empty()) {
+          entries.push_back(MakeIdeMenuItem(
+              "copy", GetIdeString(runtime.get(), s::debug_copy_callstack, "Copy Call Stack"),
+              [runtime, clipboard, full_callstack_text] {
+                CopyTextWithFeedback(runtime, clipboard, full_callstack_text, "call stack");
+              }));
+        }
+        menu.ShowAt(pt, std::move(entries));
       })
       .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
         if (ev.type == HoverEventType::Enter) {
@@ -591,6 +683,18 @@ View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
+
+  std::string full_callstack;
+  for (std::size_t i = 0; i < snap.frames.size(); ++i) {
+    const auto& fr = snap.frames[i];
+    if (i > 0U) full_callstack.push_back('\n');
+    full_callstack += "#" + std::to_string(i) + " " + (fr.name.empty() ? "<frame>" : fr.name);
+    if (!fr.source_name.empty()) {
+      full_callstack += " (" + fr.source_name + ":" + std::to_string(fr.line + 1U) + ")";
+    } else if (!fr.module_name.empty()) {
+      full_callstack += " (" + fr.module_name + ")";
+    }
+  }
 
   std::vector<View> rows;
   if (snap.frames.empty()) {
@@ -616,7 +720,7 @@ View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
     rows.reserve(snap.frames.size());
     for (const auto& frame : snap.frames) {
       const bool active = (frame.id == snap.active_frame_id);
-      rows.push_back(CallStackRowView(runtime, frame, active));
+      rows.push_back(CallStackRowView(runtime, frame, active, full_callstack));
     }
   }
 
@@ -628,7 +732,7 @@ View CallStackPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
                    .With(Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
                          Spacing(1.0F),
                          CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Grow()),
+        .With(Grow(), ScrollBar()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -647,6 +751,7 @@ View VariableTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<
         .LineLimit(1);
   }
 
+  const std::string tip = node->name + " = " + node->value + (node->type.empty() ? "" : (" (" + node->type + ")"));
   return Row {
     Text(node->name)
         .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::Medium),
@@ -665,7 +770,7 @@ View VariableTreeRow(std::shared_ptr<IdeRuntime> runtime, const std::shared_ptr<
                    .LineLimit(1)
                    .Overflow(TextOverflow::Ellipsis))
         : View{},
-  }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center))
+  }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center), Tooltip(tip))
       .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, node](Point pt) {
         namespace s = ::huxerui_ide::strings;
         std::vector<MenuEntry> entries;
@@ -707,8 +812,22 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
 
   auto adding_watch = UseState(false);
   auto watch_input = UseState(TextEditingValue{});
+  auto watch_focus = UseViewHandle();
+  auto watches_collapsed = UseState(false);
+  auto watches_height = UseState(96.0F);
   const auto plus_icon = ResolveIdeIcon("plus", 12.0F);
   const auto close_icon = ResolveIdeIcon("close", 12.0F);
+  const auto chev_down_icon = ResolveIdeIcon("chevron_down", 11.0F);
+  const auto chev_right_icon = ResolveIdeIcon("chevron_right", 11.0F);
+
+  Lifecycle(
+      [watch_focus, open = static_cast<bool>(adding_watch)] {
+        if (open) {
+          watch_focus.RequestFocus();
+        }
+      },
+      static_cast<bool>(adding_watch)
+  );
 
   auto submit_watch = [runtime, watch_input, adding_watch] {
     const std::string expr = watch_input->text;
@@ -755,7 +874,7 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
             .Placeholder(UseIdeString(s::debug_watch_placeholder, "Watch expression (Enter to add)..."))
             .OnChanged([watch_input](const TextEditingValue& v) { watch_input = v; })
             .OnSubmitted(submit_watch)
-            .With(Grow()),
+            .With(watch_focus, Grow()),
         plus_icon
             ? View(IconButton(*plus_icon, add_watch_tip)
                        .With(Tooltip(add_watch_tip))
@@ -772,12 +891,21 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
       }.With(Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
              Spacing(4.0F),
              CrossAlign(CrossAxisAlignment::Center),
-             Background{pal.chrome_bg}),
+             Background{pal.chrome_bg})
+          .On<ViewEvents::KeyIntercept>([adding_watch, watch_input](const KeyEvent& ev) {
+            if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+              adding_watch = false;
+              watch_input = TextEditingValue{};
+              return true;
+            }
+            return false;
+          }),
       Divider(),
     }.With(CrossAlign(CrossAxisAlignment::Stretch));
   }
 
   View watches_block;
+  const bool watches_expanded = !snap.watches.empty() && !static_cast<bool>(watches_collapsed);
   if (!snap.watches.empty()) {
     std::vector<View> watch_rows;
     watch_rows.reserve(snap.watches.size());
@@ -786,6 +914,7 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
       const bool has_err = !w.error.empty();
       const std::string rhs =
           w.evaluating ? "..." : (has_err ? w.error : (w.value.empty() ? "<not available>" : w.value));
+      const std::string watch_tip = w.expression + " = " + rhs;
       watch_rows.push_back(
           Row {
             Text("watch")
@@ -819,30 +948,67 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
               Frame{.height = 24.0F},
               Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
               Spacing(6.0F),
-              CrossAlign(CrossAxisAlignment::Center)
+              CrossAlign(CrossAxisAlignment::Center),
+              Tooltip(watch_tip)
           )
               .Key("debug-watch-" + std::to_string(wid))
-              .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, wid, rhs](Point pt) {
+              .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, wid, expr = w.expression, rhs](Point pt) {
                 namespace s = ::huxerui_ide::strings;
                 std::vector<MenuEntry> entries;
                 entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_value, "Copy Value"),
                                                   [runtime, clipboard, rhs] {
                                                     CopyTextWithFeedback(runtime, clipboard, rhs, "watch value");
                                                   }));
+                entries.push_back(MakeIdeMenuItem("copy",
+                                                  GetIdeString(runtime.get(), s::debug_copy_expression, "Copy Expression"),
+                                                  [runtime, clipboard, expr] {
+                                                    CopyTextWithFeedback(runtime, clipboard, expr, "watch expression");
+                                                  }));
+                entries.push_back(MenuSection{});
                 entries.push_back(MakeIdeMenuItem("trash", GetIdeString(runtime.get(), s::debug_remove_watch, "Remove Watch"),
                                                   [runtime, wid] { (void)runtime->Debug()->RemoveWatch(wid); }));
                 menu.ShowAt(pt, std::move(entries));
               })
       );
     }
-    watches_block = Column {
-      ScrollView(Column(std::move(watch_rows))
-                     .With(Padding(EdgeInsets::Symmetric(0.0F, 3.0F)),
-                           Spacing(1.0F),
-                           CrossAlign(CrossAxisAlignment::Stretch)))
-          .With(Frame{.max_height = 84.0F}),
-      Divider(),
-    }.With(CrossAlign(CrossAxisAlignment::Stretch));
+    const auto& chev = watches_expanded ? chev_down_icon : chev_right_icon;
+    View watches_header = Row {
+      chev ? View(Image(*chev).Tint(pal.muted_text).With(Frame{.width = 11.0F, .height = 11.0F})) : View{},
+      Text(UseIdeString(s::debug_watches_section, "Watches"))
+          .Style(TextStyle{.font = Font::System(10.5F).WithWeight(FontWeight::SemiBold),
+                           .foreground = pal.muted_text}),
+      Text(std::to_string(snap.watches.size()))
+          .Style(TextStyle{.font = Font::Monospace(10.0F), .foreground = pal.muted_text})
+          .With(Padding(EdgeInsets::Symmetric(4.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
+      Spacer().With(Grow()),
+    }.With(
+        Frame{.height = 22.0F},
+        Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+        Spacing(5.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background{pal.chrome_bg},
+        PointerCursor(PointerCursorKind::Hand)
+    ).OnClick([watches_collapsed] { watches_collapsed = !static_cast<bool>(watches_collapsed); });
+
+    if (watches_expanded) {
+      const float wh = std::clamp(static_cast<float>(watches_height), 52.0F, 240.0F);
+      watches_block = Column {
+        std::move(watches_header),
+        ScrollView(Column(std::move(watch_rows))
+                       .With(Padding(EdgeInsets::Symmetric(0.0F, 3.0F)),
+                             Spacing(1.0F),
+                             CrossAlign(CrossAxisAlignment::Stretch)))
+            .With(Grow(), ScrollBar()),
+      }.With(
+          Frame{.height = wh, .min_height = 52.0F, .max_height = 240.0F},
+          CrossAlign(CrossAxisAlignment::Stretch)
+      ).Key("debug-watches-pane");
+    } else {
+      watches_block = Column {
+        std::move(watches_header),
+        Divider(),
+      }.With(CrossAlign(CrossAxisAlignment::Stretch)).Key("debug-watches-collapsed");
+    }
   }
 
   auto roots = BuildVariablesRoots(snap);
@@ -924,12 +1090,35 @@ View VariablesPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnapsh
                     .Key("debug-variables-tree");
   }
 
+  View body_region = watches_expanded
+                         ? View(SplitLayout {
+                                    std::move(watches_block),
+                                    Column {
+                                      std::move(vars_body),
+                                    }
+                                        .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch))
+                                        .Key("debug-vars-split-body"),
+                                }
+                                    .Orientation(Axis::Vertical)
+                                    .ShowSeparators(true)
+                                    .OnChanged([watches_height](const std::vector<SplitChange>& changes) {
+                                      for (const auto& ch : changes) {
+                                        if (ch.index == 0U && ch.frame.height.has_value()) {
+                                          watches_height = std::clamp(*ch.frame.height, 52.0F, 240.0F);
+                                        }
+                                      }
+                                    })
+                                    .With(Grow()))
+                         : View(Column {
+                                    std::move(watches_block),
+                                    std::move(vars_body),
+                                }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));
+
   return Column {
     DebugSubheaderBar(UseIdeString(s::debug_tab_variables, "Variables"), std::nullopt, std::move(header_actions)),
     Divider(),
     std::move(watch_composer),
-    std::move(watches_block),
-    std::move(vars_body),
+    std::move(body_region),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -1095,33 +1284,49 @@ View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnap
       ));
 
       if (edit_id == id) {
+        auto apply_bp = [runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
+          (void)runtime->Debug()->SetBreakpointCondition(id, cond_val->text, hit_val->text, log_val->text);
+          editing_bp_id = std::uint64_t{0};
+        };
         rows.push_back(
             Column {
               Row {
                 TextField(cond_val)
                     .Placeholder(UseIdeString(s::debug_bp_condition_placeholder, "Condition (e.g. count > 10)"))
                     .OnChanged([cond_val](const TextEditingValue& v) { cond_val = v; })
+                    .OnSubmitted(apply_bp)
                     .With(Grow()),
                 TextField(hit_val)
                     .Placeholder(UseIdeString(s::debug_bp_hit_placeholder, "Hit count (e.g. 5)"))
                     .OnChanged([hit_val](const TextEditingValue& v) { hit_val = v; })
-                    .With(Frame{.width = 140.0F}),
+                    .OnSubmitted(apply_bp)
+                    .With(Frame{.width = 128.0F}),
+              }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+              Row {
                 TextField(log_val)
                     .Placeholder(UseIdeString(s::debug_bp_logpoint_placeholder, "Logpoint message (optional)"))
                     .OnChanged([log_val](const TextEditingValue& v) { log_val = v; })
+                    .OnSubmitted(apply_bp)
                     .With(Grow()),
-                Button(UseIdeString(s::common_cancel, "Cancel")).OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
-                Button(UseIdeString(s::common_apply, "Apply")).OnClick([runtime, editing_bp_id, cond_val, hit_val, log_val, id] {
-                  (void)runtime->Debug()->SetBreakpointCondition(id, cond_val->text, hit_val->text, log_val->text);
-                  editing_bp_id = std::uint64_t{0};
-                }),
+                Button(UseIdeString(s::common_cancel, "Cancel"))
+                    .OnClick([editing_bp_id] { editing_bp_id = std::uint64_t{0}; }),
+                Button(UseIdeString(s::common_apply, "Apply")).OnClick(apply_bp),
               }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
             }.With(
-                Padding(EdgeInsets::Symmetric(12.0F, 8.0F)),
+                Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                Spacing(6.0F),
                 CrossAlign(CrossAxisAlignment::Stretch),
                 Background{pal.chrome_bg},
                 CornerRadius(6.0F)
-            ).Key("debug-bp-editor-" + std::to_string(id))
+            )
+                .On<ViewEvents::KeyIntercept>([editing_bp_id](const KeyEvent& ev) {
+                  if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+                    editing_bp_id = std::uint64_t{0};
+                    return true;
+                  }
+                  return false;
+                })
+                .Key("debug-bp-editor-" + std::to_string(id))
         );
       }
     }
@@ -1131,11 +1336,12 @@ View BreakpointsPane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSnap
                         .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
                               Spacing(2.0F),
                               CrossAlign(CrossAxisAlignment::Stretch)))
-      .With(Grow());
+      .With(Grow(), ScrollBar());
 }
 
 [[huxerui::composable]]
-View DebugConsoleRowView(std::shared_ptr<IdeRuntime> runtime, DebugConsoleEntry entry) {
+View DebugConsoleRowView(std::shared_ptr<IdeRuntime> runtime, DebugConsoleEntry entry, TextBlockId block_id,
+    std::string block_text, std::shared_ptr<const LineListSelectionSource> selection_source) {
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
@@ -1166,43 +1372,56 @@ View DebugConsoleRowView(std::shared_ptr<IdeRuntime> runtime, DebugConsoleEntry 
   }
 
   const bool has_loc = !entry.source_uri.empty();
-  View row = Row {
-    Text(entry.text)
-        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(wt), .foreground = fg})
-        .With(Grow()),
-    has_loc
-        ? View(Text(FileNameFromUri(entry.source_uri) + ":" + std::to_string(entry.line + 1U))
+  View loc_chip;
+  if (has_loc) {
+    const std::string uri = entry.source_uri;
+    const std::uint32_t line = entry.line;
+    loc_chip = Text(FileNameFromUri(uri) + ":" + std::to_string(line + 1U))
                    .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
                    .LineLimit(1)
-                   .With(Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
-                         Background{pal.hover_bg},
-                         CornerRadius(4.0F)))
-        : View{},
+                   .With(
+                       Padding(EdgeInsets::Symmetric(6.0F, 1.0F)),
+                       Background{pal.hover_bg},
+                       CornerRadius(4.0F),
+                       PointerCursor(PointerCursorKind::Hand)
+                   )
+                   .OnClick([runtime, tasks, uri, line] {
+                     tasks.Launch([runtime, uri, line]() -> Task<void> {
+                       (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{line, 0});
+                     });
+                   });
+  }
+
+  return Row {
+    Text(block_text)
+        .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(wt), .foreground = fg})
+        .SelectionBlock(block_id)
+        .With(Grow()),
+    std::move(loc_chip),
   }.With(
       Padding(EdgeInsets::Symmetric(10.0F, 2.5F)),
       Spacing(8.0F),
       CrossAlign(CrossAxisAlignment::Start)
   ).Key("dbg-con-" + std::to_string(entry.id))
-      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, text = entry.text](Point pt) {
+      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, block_text, selection_source](Point pt) {
         namespace s = ::huxerui_ide::strings;
         std::vector<MenuEntry> entries;
         entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::debug_copy_line, "Copy Line"),
-                                          [runtime, clipboard, text] {
-                                            CopyTextWithFeedback(runtime, clipboard, text, "console line");
+                                          [runtime, clipboard, block_text] {
+                                            CopyTextWithFeedback(runtime, clipboard, block_text, "console line");
                                           }));
+        if (selection_source && selection_source->Count() > 0U) {
+          entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_all, "Copy All Output"),
+                                            [runtime, clipboard, selection_source] {
+                                              CopyTextWithFeedback(runtime, clipboard, selection_source->JoinAllText(),
+                                                                   "debug console");
+                                            }));
+        }
+        entries.push_back(MenuSection{});
+        entries.push_back(MakeIdeMenuItem("eraser", GetIdeString(runtime.get(), s::debug_clear_console, "Clear Console"),
+                                          [runtime] { runtime->Debug()->ClearConsole(); }));
         menu.ShowAt(pt, std::move(entries));
       });
-
-  if (has_loc) {
-    row = std::move(row)
-              .With(PointerCursor(PointerCursorKind::Hand))
-              .OnClick([runtime, tasks, uri = entry.source_uri, line = entry.line] {
-                tasks.Launch([runtime, uri, line]() -> Task<void> {
-                  (void)co_await runtime->OpenFileAtPositionAsync(uri, TextPosition{line, 0});
-                });
-              });
-  }
-  return row;
 }
 
 [[huxerui::composable]]
@@ -1211,8 +1430,10 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
   const ThemeSpec& theme = UseTheme();
   const auto pal = ResolveIdePalette(wb_style, theme);
   const auto tasks = UseTaskScope();
+  const auto clipboard = TryUseClipboard();
 
   auto input_val = UseState(TextEditingValue{});
+  auto auto_follow = UseState(true);
   auto scroll_ctrl = UseScrollController();
   auto history = UseState<std::shared_ptr<DebugConsoleHistory>>(nullptr);
   if (!history.Get()) {
@@ -1221,16 +1442,6 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
   const auto hist = history.Get();
 
   const std::size_t entry_count = snap.console_entries.size();
-  Lifecycle(
-      [scroll_ctrl, hist, entry_count] {
-        if (entry_count > 0 && entry_count != hist->last_scrolled_count && scroll_ctrl.IsConnected()) {
-          hist->last_scrolled_count = entry_count;
-          (void)scroll_ctrl.ScrollToItem(entry_count - 1, ScrollAlignment::End);
-        }
-      },
-      entry_count
-  );
-
   const bool can_eval = (snap.status == DebugSessionStatus::Paused || snap.status == DebugSessionStatus::Running);
 
   auto submit_repl = [runtime, tasks, input_val, hist] {
@@ -1242,6 +1453,7 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
     if (hist->entries.size() > 100) {
       hist->entries.erase(hist->entries.begin());
     }
+    hist->draft.clear();
     hist->cursor = static_cast<int>(hist->entries.size());
     input_val = TextEditingValue{};
     tasks.Launch([runtime, expr]() -> Task<void> {
@@ -1250,6 +1462,7 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
   };
 
   namespace s = ::huxerui_ide::strings;
+  std::shared_ptr<LineListSelectionSource> sel_source;
   View log_view;
   if (snap.console_entries.empty()) {
     log_view = Column {
@@ -1260,21 +1473,40 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
       Spacer(),
     }.With(Grow(), Padding(16.0F), CrossAlign(CrossAxisAlignment::Center));
   } else {
-    auto entries_copy = snap.console_entries;
-    log_view = VirtualList(
-                   entries_copy.size(),
-                   [runtime, entries_copy](std::size_t idx) -> View {
-                     return DebugConsoleRowView(runtime, entries_copy[idx]);
-                   }
+    auto entries_copy = std::make_shared<std::vector<DebugConsoleEntry>>(snap.console_entries);
+    std::vector<LineListSelectionSource::Entry> sel_entries;
+    sel_entries.reserve(entries_copy->size());
+    for (std::size_t i = 0; i < entries_copy->size(); ++i) {
+      sel_entries.push_back(LineListSelectionSource::Entry{
+          .id = static_cast<TextBlockId>((*entries_copy)[i].id ? (*entries_copy)[i].id : (i + 1U)),
+          .text = (*entries_copy)[i].text,
+      });
+    }
+    sel_source = std::make_shared<LineListSelectionSource>(std::move(sel_entries));
+    log_view = SelectionArea(
+                   VirtualList(
+                       entries_copy->size(),
+                       [runtime, entries_copy, sel_source](std::size_t idx) -> View {
+                         return DebugConsoleRowView(runtime, (*entries_copy)[idx], sel_source->IdAt(idx),
+                                                    sel_source->TextAt(idx), sel_source);
+                       }
+                   )
+                       .Controller(scroll_ctrl)
+                       .EstimatedItemExtent(22.0F)
+                       .With(Grow(), ScrollBar(), Padding(EdgeInsets::Symmetric(0.0F, 4.0F)))
+                       .Key("debug-console-list")
                )
-                   .Controller(scroll_ctrl)
-                   .EstimatedItemExtent(22.0F)
-                   .With(Grow(), Padding(EdgeInsets::Symmetric(0.0F, 4.0F)))
-                   .Key("debug-console-list");
+                   .Source(sel_source)
+                   .With(Grow());
   }
+
+  const auto copy_icon = ResolveIdeIcon("copy", 12.5F);
+  const auto clear_icon = ResolveIdeIcon("eraser", 12.5F);
+  const bool follow_on = static_cast<bool>(auto_follow);
 
   return Column {
     std::move(log_view),
+    DebugConsoleAutoScrollObserver(scroll_ctrl, auto_follow, hist, entry_count),
     Divider(),
     Row {
       Text(">")
@@ -1286,33 +1518,70 @@ View DebugConsolePane(std::shared_ptr<IdeRuntime> runtime, const DebugServiceSna
           .OnSubmitted(submit_repl)
           .With(Grow())
           .On<ViewEvents::KeyIntercept>([input_val, hist](const KeyEvent& ev) {
-            if (ev.type != KeyEventType::Down || hist->entries.empty()) {
+            if (ev.type != KeyEventType::Down) {
+              return false;
+            }
+            if (ev.key == Key::Escape && !input_val->text.empty()) {
+              input_val = TextEditingValue{};
+              hist->cursor = static_cast<int>(hist->entries.size());
+              return true;
+            }
+            if (hist->entries.empty()) {
               return false;
             }
             if (ev.key == Key::ArrowUp) {
-              if (hist->cursor <= 0) {
-                hist->cursor = 0;
-              } else {
+              if (hist->cursor < 0 || hist->cursor >= static_cast<int>(hist->entries.size())) {
+                hist->draft = input_val->text;
+                hist->cursor = static_cast<int>(hist->entries.size()) - 1;
+              } else if (hist->cursor > 0) {
                 --hist->cursor;
               }
-              input_val = TextEditingValue{.text = hist->entries[static_cast<std::size_t>(hist->cursor)]};
+              input_val = TextEditingValueCaretAtEnd(hist->entries[static_cast<std::size_t>(hist->cursor)]);
               return true;
             }
             if (ev.key == Key::ArrowDown) {
-              if (hist->cursor + 1 < static_cast<int>(hist->entries.size())) {
+              if (hist->cursor >= 0 && hist->cursor + 1 < static_cast<int>(hist->entries.size())) {
                 ++hist->cursor;
-                input_val = TextEditingValue{.text = hist->entries[static_cast<std::size_t>(hist->cursor)]};
+                input_val = TextEditingValueCaretAtEnd(hist->entries[static_cast<std::size_t>(hist->cursor)]);
               } else {
                 hist->cursor = static_cast<int>(hist->entries.size());
-                input_val = TextEditingValue{};
+                input_val = TextEditingValueCaretAtEnd(hist->draft);
               }
               return true;
             }
             return false;
           }),
+      IdeIconToggle(
+          "arrow_down",
+          follow_on,
+          follow_on ? UseIdeString(s::output_auto_follow_on, "Auto-Scroll to End (On)")
+                    : UseIdeString(s::output_auto_follow_off, "Auto-Scroll to End (Paused — Click to Resume)"),
+          [auto_follow, hist, scroll_ctrl, entry_count] {
+            const bool next = !static_cast<bool>(auto_follow);
+            hist->paused_by_user_scroll = false;
+            hist->last_observed_offset = 0.0F;
+            auto_follow = next;
+            if (next && entry_count > 0 && scroll_ctrl.IsConnected()) {
+              (void)scroll_ctrl.ScrollToItem(entry_count - 1, ScrollAlignment::End);
+            }
+          },
+          12.5F
+      ),
+      copy_icon && sel_source && sel_source->Count() > 0U
+          ? View(IconButton(*copy_icon, UseIdeString(s::log_copy_all, "Copy All Output"))
+                     .With(Tooltip(UseIdeString(s::log_copy_all, "Copy All Output")))
+                     .OnClick([runtime, clipboard, sel_source] {
+                       CopyTextWithFeedback(runtime, clipboard, sel_source->JoinAllText(), "debug console");
+                     }))
+          : View{},
+      clear_icon && entry_count > 0U
+          ? View(IconButton(*clear_icon, UseIdeString(s::debug_clear_console, "Clear Console"))
+                     .With(Tooltip(UseIdeString(s::debug_clear_console_tooltip, "Clear Debug Console")))
+                     .OnClick([runtime] { runtime->Debug()->ClearConsole(); }))
+          : View{},
     }.With(
         Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
-        Spacing(8.0F),
+        Spacing(6.0F),
         CrossAlign(CrossAxisAlignment::Center),
         Background{pal.chrome_bg}
     ),
@@ -1335,6 +1604,7 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
   auto narrow_tab = UseState<std::size_t>(0);
   auto seen_console_count = UseState<std::size_t>(0);
   auto prev_status = UseState(DebugSessionStatus::Idle);
+  auto split_ratio = UseState(0.34F);
 
   const std::size_t bp_count = runtime->Debug()->AllBreakpoints().size();
   const std::size_t console_count = snap.console_entries.size();
@@ -1433,12 +1703,27 @@ View DebugPanelView(std::shared_ptr<IdeRuntime> runtime) {
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   } else {
     if (cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Debugger)) {
+      const float ratio = std::clamp(static_cast<float>(split_ratio), 0.18F, 0.72F);
       content = SplitLayout {
-        CallStackPane(runtime, snap).With(Grow(0.34F)),
-        VariablesPane(runtime, snap).With(Grow(0.66F)),
+        CallStackPane(runtime, snap).With(Grow(ratio)).Key("debug-split-stack"),
+        VariablesPane(runtime, snap).With(Grow(1.0F - ratio)).Key("debug-split-vars"),
       }
           .Orientation(Axis::Horizontal)
           .ShowSeparators(true)
+          .OnChanged([split_ratio](const std::vector<SplitChange>& changes) {
+            float w0 = -1.0F;
+            float w1 = -1.0F;
+            for (const auto& ch : changes) {
+              if (ch.index == 0U && ch.grow.factor > 0.0F) {
+                w0 = ch.grow.factor;
+              } else if (ch.index == 1U && ch.grow.factor > 0.0F) {
+                w1 = ch.grow.factor;
+              }
+            }
+            if (w0 > 0.0F && w1 > 0.0F) {
+              split_ratio = std::clamp(w0 / (w0 + w1), 0.18F, 0.72F);
+            }
+          })
           .With(Grow());
     } else if (cur_desktop_tab == static_cast<std::size_t>(DebugPanelTab::Console)) {
       content = DebugConsolePane(runtime, snap);

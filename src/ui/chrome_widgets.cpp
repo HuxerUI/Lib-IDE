@@ -3,10 +3,12 @@
 #include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 #include "ui/ide_theme.h"
+#include "ui/ide_ui_helpers.h"
 
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -361,31 +363,140 @@ View OutputAutoScrollObserver(ScrollController scroll_ctrl, State<bool> auto_fol
 
 [[huxerui::composable]]
 View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
+  namespace s = ::huxerui_ide::strings;
   const auto wb = runtime->Workbench();
   const auto logs = static_cast<std::vector<OutputLogEntry>>(detail::WorkbenchInternal::ObservableOutputLogs(*wb));
   const ThemeSpec& theme = UseTheme();
   const auto pal = UseIdePalette(theme);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
   auto only_errors = UseState(false);
   auto auto_follow = UseState(true);
+  auto soft_wrap = UseState(false);
   auto scroll_ctrl = UseScrollController();
   const auto tracker = UseState(std::make_shared<OutputFollowTracker>()).Get();
 
   const auto clear_icon = ResolveIdeIcon("eraser", 13.5F);
+  const auto copy_icon = ResolveIdeIcon("copy", 13.0F);
   auto visible = std::make_shared<std::vector<OutputLogEntry>>();
   visible->reserve(logs.size());
-  for (const auto& entry : logs) {
+  std::vector<LineListSelectionSource::Entry> sel_entries;
+  sel_entries.reserve(logs.size());
+  for (std::size_t i = 0; i < logs.size(); ++i) {
+    const auto& entry = logs[i];
     if (static_cast<bool>(only_errors) && !entry.is_error) {
       continue;
     }
     visible->push_back(entry);
+    std::string plain;
+    if (!entry.timestamp.empty()) {
+      plain += entry.timestamp + " ";
+    }
+    plain += "[" + entry.source + "] " + entry.message;
+    sel_entries.push_back(LineListSelectionSource::Entry{
+        .id = static_cast<TextBlockId>(entry.id ? entry.id : (i + 1U)),
+        .text = std::move(plain),
+    });
   }
+  auto sel_source = std::make_shared<LineListSelectionSource>(std::move(sel_entries));
 
   const std::size_t row_count = visible->size();
   const std::uint64_t last_entry_id = visible->empty() ? 0 : visible->back().id;
   const bool follow_on = static_cast<bool>(auto_follow);
+  const bool wrap_on = static_cast<bool>(soft_wrap);
   const Color primary = theme.colors.primary;
   const Color err_color = theme.colors.error;
   const Color on_surface = theme.colors.on_surface;
+
+  auto build_row = [runtime, visible, sel_source, menu, clipboard, muted = pal.muted_text, primary, err_color,
+                    on_surface, wrap_on](std::size_t index) -> View {
+    const auto& entry = (*visible)[index];
+    const TextBlockId bid = sel_source->IdAt(index);
+    const std::string& full_text = sel_source->TextAt(index);
+    const std::string ts_part = entry.timestamp.empty() ? std::string{} : (detail::SanitizeUtf8Lossy(entry.timestamp) + " ");
+    const std::string src_part = "[" + detail::SanitizeUtf8Lossy(entry.source) + "] ";
+    const std::string msg_part = detail::SanitizeUtf8Lossy(entry.message);
+
+    std::vector<TextSpan> spans;
+    spans.reserve(3U);
+    if (!ts_part.empty()) {
+      spans.push_back(TextSpan(ts_part).Style(TextSpanStyle{.font_size = 11.0F, .foreground = muted}));
+    }
+    spans.push_back(TextSpan(src_part).Style(TextSpanStyle{
+        .font_size = 11.0F,
+        .font_weight = FontWeight::Medium,
+        .foreground = entry.is_error ? err_color : primary,
+    }));
+    spans.push_back(TextSpan(msg_part).Style(TextSpanStyle{
+        .font_size = 11.5F,
+        .foreground = entry.is_error ? err_color : on_surface,
+    }));
+
+    Text line_text = Text(AttributedText(std::span<const TextSpan>(spans)))
+                         .Style(TextStyle{.font = Font::Monospace(11.5F), .foreground = on_surface})
+                         .SelectionBlock(bid);
+    if (!wrap_on) {
+      line_text = std::move(line_text).LineLimit(1).Overflow(TextOverflow::Ellipsis);
+    }
+
+    View row = Row {
+      std::move(line_text).With(Grow()),
+    }.With(
+        wrap_on ? Frame{.min_height = 20.0F} : Frame{.height = 20.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, wrap_on ? 1.5F : 0.0F)),
+        CrossAlign(wrap_on ? CrossAxisAlignment::Start : CrossAxisAlignment::Center)
+    ).On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, full_text, sel_source](Point pt) {
+      std::vector<MenuEntry> entries;
+      entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_line, "Copy Line"),
+                                        [runtime, clipboard, full_text] {
+                                          CopyTextWithFeedback(runtime, clipboard, full_text, "output line");
+                                        }));
+      if (sel_source && sel_source->Count() > 0U) {
+        entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_all, "Copy All Output"),
+                                          [runtime, clipboard, sel_source] {
+                                            CopyTextWithFeedback(runtime, clipboard, sel_source->JoinAllText(),
+                                                                 "output log");
+                                          }));
+      }
+      menu.ShowAt(pt, std::move(entries));
+    });
+    if (!wrap_on && !full_text.empty()) {
+      row = std::move(row).With(Tooltip(full_text));
+    }
+    return row;
+  };
+
+  View log_body;
+  if (visible->empty()) {
+    log_body = Column {
+      Spacer(),
+      Text(static_cast<bool>(only_errors)
+               ? UseIdeString(s::output_empty_errors, "No error events recorded.")
+               : UseIdeString(s::output_empty, "Workbench activity output will appear here."))
+          .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
+      Spacer(),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg});
+  } else if (wrap_on) {
+    log_body = SelectionArea(
+                   VirtualList(visible->size(), std::move(build_row))
+                       .Controller(scroll_ctrl)
+                       .EstimatedItemExtent(22.0F)
+                       .With(Grow(), ScrollBar(), Background{pal.editor_bg})
+                       .Key("output-log-list")
+               )
+                   .Source(sel_source)
+                   .With(Grow());
+  } else {
+    log_body = SelectionArea(
+                   VirtualList(visible->size(), std::move(build_row))
+                       .Controller(scroll_ctrl)
+                       .ItemExtent(20.0F)
+                       .With(Grow(), ScrollBar(), Background{pal.editor_bg})
+                       .Key("output-log-list")
+               )
+                   .Source(sel_source)
+                   .With(Grow());
+  }
 
   return Column {
     Row {
@@ -395,9 +506,8 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
       IdeIconToggle(
           "arrow_down",
           follow_on,
-          follow_on ? UseIdeString(::huxerui_ide::strings::output_auto_follow_on, "Auto-Scroll to End (On)")
-                    : UseIdeString(::huxerui_ide::strings::output_auto_follow_off,
-                                   "Auto-Scroll to End (Paused — Click to Resume)"),
+          follow_on ? UseIdeString(s::output_auto_follow_on, "Auto-Scroll to End (On)")
+                    : UseIdeString(s::output_auto_follow_off, "Auto-Scroll to End (Paused — Click to Resume)"),
           [auto_follow, tracker, scroll_ctrl, row_count] {
             const bool next = !static_cast<bool>(auto_follow);
             tracker->paused_by_user_scroll = false;
@@ -409,13 +519,28 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
           },
           13.0F
       ).Key("output-auto-follow"),
-      Chip(UseIdeString(::huxerui_ide::strings::output_only_errors, "Errors"), static_cast<bool>(only_errors))
+      IdeIconToggle(
+          "wrap",
+          wrap_on,
+          UseIdeString(s::log_wrap_lines, "Toggle Soft Wrap"),
+          [soft_wrap] { soft_wrap = !static_cast<bool>(soft_wrap); },
+          13.0F
+      ).Key("output-wrap-lines"),
+      Chip(UseIdeString(s::output_only_errors, "Errors"), static_cast<bool>(only_errors))
           .OnChanged([only_errors](bool v) { only_errors = v; })
-          .With(Tooltip(UseIdeString(::huxerui_ide::strings::output_only_errors, "Show Errors Only"))),
-      clear_icon ? View(IconButton(*clear_icon, UseIdeString(::huxerui_ide::strings::output_clear, "Clear Output"))
-                            .With(Tooltip(UseIdeString(::huxerui_ide::strings::output_clear, "Clear Output")))
+          .With(Tooltip(UseIdeString(s::output_only_errors, "Show Errors Only"))),
+      copy_icon && row_count > 0U
+          ? View(IconButton(*copy_icon, UseIdeString(s::log_copy_all, "Copy All Output"))
+                     .With(Tooltip(UseIdeString(s::log_copy_all, "Copy All Output")))
+                     .OnClick([runtime, clipboard, sel_source] {
+                       CopyTextWithFeedback(runtime, clipboard, sel_source->JoinAllText(), "output log");
+                     })
+                     .Key("output-copy-all"))
+          : View{},
+      clear_icon ? View(IconButton(*clear_icon, UseIdeString(s::output_clear, "Clear Output"))
+                            .With(Tooltip(UseIdeString(s::output_clear, "Clear Output")))
                             .OnClick([wb] { wb->ClearOutput(); }))
-                 : View(Button(UseIdeString(::huxerui_ide::strings::common_clear, "Clear"))
+                 : View(Button(UseIdeString(s::common_clear, "Clear"))
                             .OnClick([wb] { wb->ClearOutput(); })),
     }.With(
         Frame{.height = 28.0F},
@@ -425,44 +550,7 @@ View OutputPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Background{pal.chrome_bg}
     ),
     Divider(),
-    visible->empty()
-        ? View(Column {
-            Spacer(),
-            Text(static_cast<bool>(only_errors)
-                     ? UseIdeString(::huxerui_ide::strings::output_empty_errors, "No error events recorded.")
-                     : UseIdeString(::huxerui_ide::strings::output_empty,
-                                    "Workbench activity output will appear here."))
-                .Style(TextStyle{.font = Font::System(12.0F), .foreground = pal.muted_text}),
-            Spacer(),
-          }.With(Grow(), CrossAlign(CrossAxisAlignment::Center), Background{pal.editor_bg}))
-        : View(VirtualList(visible->size(),
-                           [visible, muted = pal.muted_text, primary, err_color, on_surface](std::size_t index) -> View {
-                             const auto& entry = (*visible)[index];
-                             return Row {
-                               Text(entry.timestamp)
-                                   .Style(TextStyle{.font = Font::Monospace(11.0F), .foreground = muted})
-                                   .LineLimit(1),
-                               Text("[" + entry.source + "]")
-                                   .Style(TextStyle{.font = Font::Monospace(11.0F).WithWeight(FontWeight::Medium),
-                                                    .foreground = entry.is_error ? err_color : primary})
-                                   .LineLimit(1),
-                               Text(entry.message)
-                                   .Style(TextStyle{.font = Font::Monospace(11.5F),
-                                                    .foreground = entry.is_error ? err_color : on_surface})
-                                   .LineLimit(1)
-                                   .Overflow(TextOverflow::Ellipsis)
-                                   .With(Grow()),
-                             }.With(
-                                 Frame{.height = 20.0F},
-                                 Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-                                 Spacing(8.0F),
-                                 CrossAlign(CrossAxisAlignment::Center)
-                             );
-                           })
-                   .Controller(scroll_ctrl)
-                   .ItemExtent(20.0F)
-                   .With(Grow(), ScrollBar(), Background{pal.editor_bg})
-                   .Key("output-log-list")),
+    std::move(log_body),
     OutputAutoScrollObserver(scroll_ctrl, auto_follow, tracker, row_count, last_entry_id),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Background{pal.editor_bg});
 }

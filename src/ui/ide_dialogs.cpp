@@ -271,19 +271,21 @@ View DirtyCloseDialogBody(std::shared_ptr<IdeRuntime> runtime, std::vector<std::
 
 [[huxerui::composable]]
 View SaveUntitledDialogBody(std::string initial_path, DialogContext ctx,
-    std::function<void(std::vector<std::string> segments)> on_commit, std::function<void()> on_cancel) {
+    std::function<Task<IoResult<void>>(std::vector<std::string> segments)> on_commit, std::function<void()> on_cancel) {
   namespace s = ::huxerui_ide::strings;
   const auto wb_style = UseIdeWorkbenchStyle();
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
+  const auto tasks = UseTaskScope();
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const float card_radius = is_m3 ? 16.0F : (is_flat ? 6.0F : 12.0F);
   const float btn_radius = is_m3 ? 14.0F : (is_flat ? 4.0F : 6.0F);
 
-  const auto input = UseState(TextEditingValue{.text = std::move(initial_path)});
+  const auto input = UseState(TextEditingValueSelectStem(std::move(initial_path), false));
   const auto error_msg = UseState(std::string{});
+  const auto saving = UseState(false);
   const auto focus = UseViewHandle();
   Lifecycle([focus] { focus.RequestFocus(); });
 
@@ -296,17 +298,34 @@ View SaveUntitledDialogBody(std::string initial_path, DialogContext ctx,
   const std::string cancel_lbl = UseIdeString(s::common_cancel, "Cancel");
   const std::string save_lbl = UseIdeString(s::common_save, "Save");
 
-  auto submit = [input, error_msg, invalid_msg, ctx, on_commit] {
+  auto submit = [input, error_msg, saving, invalid_msg, ctx, tasks, on_commit] {
+    if (static_cast<bool>(saving)) {
+      return;
+    }
     std::vector<std::string> segs;
     if (!ValidateWorkspaceRelativePath(input->text, segs)) {
       error_msg = invalid_msg;
       return;
     }
-    (void)ctx.Dismiss();
-    if (on_commit) on_commit(std::move(segs));
+    if (!on_commit) {
+      (void)ctx.Dismiss();
+      return;
+    }
+    saving = true;
+    error_msg = std::string{};
+    tasks.Launch([segs = std::move(segs), saving, error_msg, ctx, on_commit]() mutable -> Task<void> {
+      auto res = co_await on_commit(std::move(segs));
+      saving = false;
+      if (res.Succeeded()) {
+        (void)ctx.Dismiss();
+      } else {
+        error_msg = res.Error().message.empty() ? std::string("Save failed") : res.Error().message;
+      }
+    });
   };
 
   const std::string err = static_cast<std::string>(error_msg);
+  const bool is_saving = static_cast<bool>(saving);
   return Column {
     Text(title)
         .Style(TextStyle{.font = Font::System(14.0F).WithWeight(FontWeight::SemiBold),
@@ -319,14 +338,14 @@ View SaveUntitledDialogBody(std::string initial_path, DialogContext ctx,
           error_msg = std::string{};
         })
         .OnSubmitted(submit)
-        .With(focus),
+        .With(focus, Enabled(!is_saving)),
     err.empty()
         ? View{}
         : View(Text(err).Style(TextStyle{.font = Font::System(11.5F), .foreground = theme.colors.error})),
     Row {
       Spacer().With(Grow()),
       Button(cancel_lbl)
-          .With(Frame{.height = 30.0F}, CornerRadius(btn_radius))
+          .With(Frame{.height = 30.0F}, Enabled(!is_saving), CornerRadius(btn_radius))
           .OnClick([ctx, on_cancel] {
             (void)ctx.Dismiss();
             if (on_cancel) on_cancel();
@@ -334,6 +353,7 @@ View SaveUntitledDialogBody(std::string initial_path, DialogContext ctx,
       Button(save_lbl)
           .With(
               Frame{.height = 30.0F},
+              Enabled(!is_saving),
               Background{theme.colors.primary},
               Foreground(theme.colors.on_primary),
               Border(Color::Transparent(), 0.0F),
@@ -724,47 +744,43 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
       };
       auto layer_id = std::make_shared<LayerId>();
       *layer_id = dialog.Show(
-          DialogFactory([runtime, tasks, uri, suggested, finish](DialogContext ctx) -> View {
+          DialogFactory([runtime, uri, suggested, finish](DialogContext ctx) -> View {
             return SaveUntitledDialogBody(
                 suggested, ctx,
-                [runtime, tasks, uri, finish](std::vector<std::string> segments) {
-                  tasks.Launch([runtime, uri, segments = std::move(segments), finish]() -> Task<void> {
-                    auto target = co_await EnsureWorkspaceTargetFileAsync(runtime, segments);
-                    if (!target.Succeeded() || !target.Value()) {
-                      if (target.Error().code == IoErrorCode::AlreadyExists) {
-                        runtime->Workbench()->SetStatusMessage(s::save_untitled_already_exists, true);
-                      } else {
-                        runtime->Workbench()->SetStatusMessage(
-                            StringVariant::Format(s::msg_save_failed_fmt, target.Error().message), true);
-                      }
-                      finish(false);
-                      co_return;
-                    }
-                    auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*runtime, uri);
-                    auto saved = co_await runtime->Documents()->SaveAsAsync(uri, target.Value(), std::move(live_text));
-                    if (!saved.Succeeded()) {
-                      runtime->Workbench()->SetStatusMessage(
-                          StringVariant::Format(s::msg_save_failed_fmt, saved.Error().message), true);
-                      finish(false);
-                      co_return;
-                    }
-                    const std::string final_uri = saved.Value()->uri;
-                    const std::string ws_uri = runtime->Workspace()->Snapshot().active_folder_uri;
-                    if (!ws_uri.empty() && final_uri.starts_with(ws_uri)) {
-                      std::string_view rel = std::string_view(final_uri).substr(ws_uri.size());
-                      while (!rel.empty() && rel.front() == '/') rel.remove_prefix(1);
-                      runtime->Paths()->Upsert(IndexedFileEntry{
-                          .uri = final_uri,
-                          .relative_path = std::string(rel),
-                          .file_name = saved.Value()->display_name,
+                [runtime, uri, finish](std::vector<std::string> segments) -> Task<IoResult<void>> {
+                  auto target = co_await EnsureWorkspaceTargetFileAsync(runtime, segments);
+                  if (!target.Succeeded() || !target.Value()) {
+                    if (target.Error().code == IoErrorCode::AlreadyExists) {
+                      co_return IoResult<void>::Failure({
+                          IoErrorCode::AlreadyExists,
+                          GetIdeString(runtime.get(), s::save_untitled_already_exists,
+                                       "A file with that name already exists"),
                       });
                     }
-                    runtime->Workbench()->SetStatusMessage(s::msg_saved, false);
-                    if (IdeGitService::IsSupported()) {
-                      (void)co_await runtime->Git()->RefreshStatusAsync();
-                    }
-                    finish(true);
-                  });
+                    co_return IoResult<void>::Failure(target.Error());
+                  }
+                  auto live_text = detail::RuntimeInternal::ReadLiveEditorText(*runtime, uri);
+                  auto saved = co_await runtime->Documents()->SaveAsAsync(uri, target.Value(), std::move(live_text));
+                  if (!saved.Succeeded()) {
+                    co_return IoResult<void>::Failure(saved.Error());
+                  }
+                  const std::string final_uri = saved.Value()->uri;
+                  const std::string ws_uri = runtime->Workspace()->Snapshot().active_folder_uri;
+                  if (!ws_uri.empty() && final_uri.starts_with(ws_uri)) {
+                    std::string_view rel = std::string_view(final_uri).substr(ws_uri.size());
+                    while (!rel.empty() && rel.front() == '/') rel.remove_prefix(1);
+                    runtime->Paths()->Upsert(IndexedFileEntry{
+                        .uri = final_uri,
+                        .relative_path = std::string(rel),
+                        .file_name = saved.Value()->display_name,
+                    });
+                  }
+                  runtime->Workbench()->SetStatusMessage(s::msg_saved, false);
+                  if (IdeGitService::IsSupported()) {
+                    (void)co_await runtime->Git()->RefreshStatusAsync();
+                  }
+                  finish(true);
+                  co_return IoResult<void>::Success();
                 },
                 [finish] { finish(false); }
             );

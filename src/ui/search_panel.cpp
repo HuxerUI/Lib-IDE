@@ -340,7 +340,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   View replace_row;
   if (static_cast<bool>(show_replace)) {
-    auto prompt_replace_all = [runtime, tasks, dialog, query, replace_val, case_sensitive, whole_word, use_regex,
+    auto prompt_replace_all = [runtime, tasks, dialog, state, query, replace_val, case_sensitive, whole_word, use_regex,
                                include_val, exclude_val, rerun_current, visible_files, match_count] {
       const std::string pattern = query->text;
       if (pattern.empty() || match_count == 0) {
@@ -348,6 +348,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
       }
       namespace s = ::huxerui_ide::strings;
       const std::string repl = replace_val->text;
+      const auto dismissed_copy = state->dismissed_uris;
       dialog.Show(
           GetIdeString(runtime.get(), s::search_replace_all_title, "Replace All Across Files?"),
           GetIdeFormat(
@@ -359,11 +360,20 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
           GetIdeString(runtime.get(), s::common_replace_all, "Replace All"),
           GetIdeString(runtime.get(), s::common_cancel, "Cancel"),
           [runtime, tasks, pattern, repl, cs = static_cast<bool>(case_sensitive), ww = static_cast<bool>(whole_word),
-           rx = static_cast<bool>(use_regex), inc = include_val->text, exc = exclude_val->text, rerun_current] {
-            tasks.Launch([runtime, pattern, repl, cs, ww, rx, inc, exc, rerun_current]() -> Task<void> {
+           rx = static_cast<bool>(use_regex), inc = include_val->text, exc = exclude_val->text, dismissed_copy,
+           rerun_current] {
+            tasks.Launch([runtime, pattern, repl, cs, ww, rx, inc, exc, dismissed_copy, rerun_current]() -> Task<void> {
               namespace s = ::huxerui_ide::strings;
+              std::vector<IndexedFileEntry> target_files;
+              const auto all_files = runtime->Paths()->AllFiles();
+              target_files.reserve(all_files.size());
+              for (const auto& entry : all_files) {
+                if (dismissed_copy.count(entry.uri) == 0U) {
+                  target_files.push_back(entry);
+                }
+              }
               auto res = co_await runtime->Search()->ReplaceInFilesAsync(
-                  runtime->Paths()->AllFiles(),
+                  std::move(target_files),
                   TextSearchQuery{
                       .pattern = pattern,
                       .case_sensitive = cs,
@@ -507,7 +517,7 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
         Spacer().With(Grow()),
         IdeIconToggle(
             "funnel",
-            static_cast<bool>(show_filters),
+            static_cast<bool>(show_filters) || !include_val->text.empty() || !exclude_val->text.empty(),
             UseIdeString(s::search_filters_tooltip, "Include / Exclude Files"),
             [show_filters] { show_filters = !static_cast<bool>(show_filters); },
             13.5F
@@ -531,8 +541,10 @@ View SearchPanelView(std::shared_ptr<IdeRuntime> runtime) {
                       : View{},
         clear_icon ? View(IconButton(*clear_icon, clear_search_label)
                               .With(Tooltip(clear_search_tip))
-                              .OnClick([query, results, error_text, state] {
+                              .OnClick([query, results, error_text, searching, state] {
+                                state->generation.fetch_add(1, std::memory_order_relaxed);
                                 state->active_job.Cancel();
+                                searching = false;
                                 query = TextEditingValue{};
                                 results = {};
                                 error_text = std::string{};

@@ -254,6 +254,34 @@ int main() {
   });
   EXPECT(WaitForCondition(ui, [&] { return vfs_and_git_done.load(); }, 300));
 
+  // Explorer New File modal dialog: inline validation retains dialog, nested relative path creates parent dirs.
+  runtime->Workbench()->ShowPanel("ide.explorer", false);
+  EXPECT(WaitForCondition(ui, [&] { return ui.Find(testing::UiSelector::Key("explorer-new-file-btn")).Exists(); }));
+  ui.Find(testing::UiSelector::Key("explorer-new-file-btn")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    return ui.Find(testing::UiSelector::Key("explorer-action-dialog")).Exists() &&
+           ui.Find(testing::UiSelector::Key("explorer-action-input")).Exists() &&
+           ui.Find(testing::UiSelector::Key("explorer-action-confirm")).Exists();
+  }));
+  {
+    auto input = ui.Find(testing::UiSelector::Key("explorer-action-input"));
+    input.Tap();
+    input.ReplaceText("../invalid.txt");
+  }
+  ui.Find(testing::UiSelector::Key("explorer-action-confirm")).Tap();
+  ui.Pump(std::chrono::milliseconds(40));
+  EXPECT(ui.Find(testing::UiSelector::Key("explorer-action-dialog")).Exists());
+  {
+    auto input = ui.Find(testing::UiSelector::Key("explorer-action-input"));
+    input.Tap();
+    input.ReplaceText("nested_modal/created.h");
+  }
+  ui.Find(testing::UiSelector::Key("explorer-action-confirm")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    return !ui.Find(testing::UiSelector::Key("explorer-action-dialog")).Exists() &&
+           std::filesystem::exists(ws_dir / "nested_modal" / "created.h");
+  }));
+
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
   // Integrated Terminal: Open in Directory -> mounts panel, spawns session, search bar, clear, restart, send text.
   ide::detail::RuntimeInternal::RequestOpenTerminalInDirectory(*runtime, (ws_dir / "src").string());

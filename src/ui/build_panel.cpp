@@ -118,12 +118,16 @@ std::string FormatElapsed(std::int64_t started_ms, std::int64_t finished_ms) {
 }
 
 [[huxerui::composable]]
-View BuildLogRowView(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line) {
+View BuildLogRowView(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line, TextBlockId block_id,
+    std::string block_text, std::shared_ptr<const LineListSelectionSource> selection_source, bool soft_wrap) {
+  namespace s = ::huxerui_ide::strings;
   const auto hovered = UseState(false);
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = UseIdePalette(theme);
   const auto tasks = UseTaskScope();
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
 
   Color fg = line.is_stderr ? theme.colors.on_surface_variant : theme.colors.on_surface;
   Color bg = Color::Transparent();
@@ -151,47 +155,86 @@ View BuildLogRowView(std::shared_ptr<IdeRuntime> runtime, BuildLogLine line) {
     bg = pal.hover_bg;
   }
 
-  View row = Row {
-    Text(line.text)
-        .Style(TextStyle{
-            .font = Font::Monospace(11.5F).WithWeight(weight),
-            .foreground = fg,
-            .decoration = (clickable && static_cast<bool>(hovered)) ? TextDecoration::Underline : TextDecoration::None,
-        })
-        .LineLimit(1)
-        .Overflow(TextOverflow::Ellipsis)
-        .With(Grow()),
-    clickable
-        ? View(Text(line.link->display_location)
-                   .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
-                   .LineLimit(1)
-                   .With(Padding(EdgeInsets::Symmetric(6.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)))
-        : View{},
-  }.With(
-      Frame{.height = 20.0F},
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-      Spacing(8.0F),
-      CrossAlign(CrossAxisAlignment::Center),
-      Background{bg}
-  );
+  Text line_text = Text(block_text)
+                       .Style(TextStyle{
+                           .font = Font::Monospace(11.5F).WithWeight(weight),
+                           .foreground = fg,
+                           .decoration = (clickable && static_cast<bool>(hovered)) ? TextDecoration::Underline
+                                                                                   : TextDecoration::None,
+                       })
+                       .SelectionBlock(block_id);
+  if (!soft_wrap) {
+    line_text = std::move(line_text).LineLimit(1).Overflow(TextOverflow::Ellipsis);
+  }
 
+  View location_chip;
   if (clickable) {
     const BuildDiagnosticLink target = *line.link;
-    row = std::move(row)
-              .With(PointerCursor(PointerCursorKind::Hand), Tooltip("Open " + target.display_location))
-              .OnClick([runtime, tasks, target] {
-                tasks.Launch([runtime, target]() -> Task<void> {
-                  (void)co_await runtime->OpenFileAtPositionAsync(
-                      target.uri, TextPosition{target.line, target.column});
-                });
-              })
-              .On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
-                if (ev.type == HoverEventType::Enter) {
-                  hovered = true;
-                } else if (ev.type == HoverEventType::Leave) {
-                  hovered = false;
-                }
-              });
+    location_chip = Text(target.display_location)
+                        .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                        .LineLimit(1)
+                        .With(
+                            Padding(EdgeInsets::Symmetric(6.0F, 0.5F)),
+                            Background{pal.hover_bg},
+                            CornerRadius(4.0F),
+                            PointerCursor(PointerCursorKind::Hand),
+                            Tooltip("Open " + target.display_location)
+                        )
+                        .OnClick([runtime, tasks, target] {
+                          tasks.Launch([runtime, target]() -> Task<void> {
+                            (void)co_await runtime->OpenFileAtPositionAsync(
+                                target.uri, TextPosition{target.line, target.column});
+                          });
+                        });
+  }
+
+  View row = Row {
+    std::move(line_text).With(Grow()),
+    std::move(location_chip),
+  }.With(
+      soft_wrap ? Frame{.min_height = 20.0F} : Frame{.height = 20.0F},
+      Padding(EdgeInsets::Symmetric(10.0F, soft_wrap ? 1.5F : 0.0F)),
+      Spacing(8.0F),
+      CrossAlign(soft_wrap ? CrossAxisAlignment::Start : CrossAxisAlignment::Center),
+      Background{bg}
+  ).On<ViewEvents::ContextMenuRequested>([runtime, tasks, menu, clipboard, block_text, selection_source,
+                                          link = line.link](Point pt) {
+    std::vector<MenuEntry> entries;
+    if (link.has_value()) {
+      const BuildDiagnosticLink target = *link;
+      entries.push_back(MakeIdeMenuItem("external_link", "Open " + target.display_location, [runtime, tasks, target] {
+        tasks.Launch([runtime, target]() -> Task<void> {
+          (void)co_await runtime->OpenFileAtPositionAsync(target.uri, TextPosition{target.line, target.column});
+        });
+      }));
+      entries.push_back(MenuSection{});
+    }
+    entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_line, "Copy Line"),
+                                      [runtime, clipboard, block_text] {
+                                        CopyTextWithFeedback(runtime, clipboard, block_text, "build log line");
+                                      }));
+    if (selection_source && selection_source->Count() > 0U) {
+      entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::log_copy_all, "Copy All Output"),
+                                        [runtime, clipboard, selection_source] {
+                                          CopyTextWithFeedback(runtime, clipboard, selection_source->JoinAllText(),
+                                                               "build log");
+                                        }));
+    }
+    menu.ShowAt(pt, std::move(entries));
+  });
+
+  if (!soft_wrap && !block_text.empty()) {
+    row = std::move(row).With(Tooltip(block_text));
+  }
+
+  if (clickable) {
+    row = std::move(row).On<ViewEvents::Hover>([hovered](const HoverEvent& ev) {
+      if (ev.type == HoverEventType::Enter) {
+        hovered = true;
+      } else if (ev.type == HoverEventType::Leave) {
+        hovered = false;
+      }
+    });
   }
   return row;
 }
@@ -208,6 +251,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto tasks_menu = UseMenu();
   const auto tasks_anchor = UseViewHandle();
   const auto tasks_hovered = UseState(false);
+  const auto clipboard = TryUseClipboard();
 
   const ProjectServiceSnapshot snap = runtime->Projects()->ObservableSnapshot();
   const std::uint64_t log_rev = runtime->Projects()->ObservableLogRevision();
@@ -215,6 +259,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
 
   auto problems_only = UseState(false);
   auto auto_follow = UseState(true);
+  auto soft_wrap = UseState(false);
   auto scroll_ctrl = UseScrollController();
   const auto tracker = UseState(std::make_shared<BuildFollowTracker>()).Get();
 
@@ -247,6 +292,7 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
   const auto wrench_icon = ResolveIdeIcon("wrench", 12.0F);
   const auto chevron_down_icon = ResolveIdeIcon("chevron_down", 11.0F);
   const auto refresh_icon = ResolveIdeIcon("refresh", 13.0F);
+  const auto copy_icon = ResolveIdeIcon("copy", 13.0F);
   const auto clear_icon = ResolveIdeIcon("eraser", 13.0F);
   const auto ok_icon = ResolveIdeIcon("circle_check", 13.0F);
   const auto err_icon = ResolveIdeIcon("circle_x", 13.0F);
@@ -300,9 +346,19 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
     visible_lines = std::move(all_lines);
   }
   auto shared_lines = std::make_shared<std::vector<BuildLogLine>>(std::move(visible_lines));
+  std::vector<LineListSelectionSource::Entry> sel_entries;
+  sel_entries.reserve(shared_lines->size());
+  for (std::size_t i = 0; i < shared_lines->size(); ++i) {
+    sel_entries.push_back(LineListSelectionSource::Entry{
+        .id = static_cast<TextBlockId>(i + 1U),
+        .text = (*shared_lines)[i].text,
+    });
+  }
+  auto sel_source = std::make_shared<LineListSelectionSource>(std::move(sel_entries));
   const std::size_t line_count = shared_lines->size();
   const std::uint64_t exec_id = snap.execution.id;
   const bool follow_on = static_cast<bool>(auto_follow);
+  const bool wrap_on = static_cast<bool>(soft_wrap);
 
   View progress_slot;
   if (is_busy) {
@@ -341,14 +397,34 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
           : View{},
       Spacer(),
     }.With(Grow(), Padding(16.0F), Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center));
+  } else if (wrap_on) {
+    body = SelectionArea(
+               VirtualList(shared_lines->size(),
+                           [runtime, shared_lines, sel_source](std::size_t index) -> View {
+                             return BuildLogRowView(runtime, (*shared_lines)[index], sel_source->IdAt(index),
+                                                    sel_source->TextAt(index), sel_source, true);
+                           })
+                   .Controller(scroll_ctrl)
+                   .EstimatedItemExtent(22.0F)
+                   .With(Grow(), ScrollBar())
+                   .Key("build-log-list")
+           )
+               .Source(sel_source)
+               .With(Grow());
   } else {
-    body = VirtualList(shared_lines->size(), [runtime, shared_lines](std::size_t index) -> View {
-             return BuildLogRowView(runtime, (*shared_lines)[index]);
-           })
-               .Controller(scroll_ctrl)
-               .ItemExtent(20.0F)
-               .With(Grow(), ScrollBar())
-               .Key("build-log-list");
+    body = SelectionArea(
+               VirtualList(shared_lines->size(),
+                           [runtime, shared_lines, sel_source](std::size_t index) -> View {
+                             return BuildLogRowView(runtime, (*shared_lines)[index], sel_source->IdAt(index),
+                                                    sel_source->TextAt(index), sel_source, false);
+                           })
+                   .Controller(scroll_ctrl)
+                   .ItemExtent(20.0F)
+                   .With(Grow(), ScrollBar())
+                   .Key("build-log-list")
+           )
+               .Source(sel_source)
+               .With(Grow());
   }
 
   return Column {
@@ -400,6 +476,13 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
           },
           13.0F
       ).Key("build-auto-follow"),
+      IdeIconToggle(
+          "wrap",
+          wrap_on,
+          UseIdeString(s::log_wrap_lines, "Toggle Soft Wrap"),
+          [soft_wrap] { soft_wrap = !static_cast<bool>(soft_wrap); },
+          13.0F
+      ).Key("build-wrap-lines"),
       IdeIconToggle(
           "filter",
           static_cast<bool>(problems_only),
@@ -528,6 +611,14 @@ View BuildPanelView(std::shared_ptr<IdeRuntime> runtime) {
           ? View(IconButton(*refresh_icon, UseIdeString(s::cmd_sync_projects, "Sync Projects"))
                      .With(Tooltip(UseIdeString(s::cmd_sync_projects, "Sync Projects")))
                      .OnClick([runtime] { (void)runtime->Commands()->Execute("ide.project.sync"); }))
+          : View{},
+      copy_icon && line_count > 0U
+          ? View(IconButton(*copy_icon, UseIdeString(s::log_copy_all, "Copy All Output"))
+                     .With(Tooltip(UseIdeString(s::log_copy_all, "Copy All Output")))
+                     .OnClick([runtime, clipboard, sel_source] {
+                       CopyTextWithFeedback(runtime, clipboard, sel_source->JoinAllText(), "build log");
+                     })
+                     .Key("build-copy-all"))
           : View{},
       clear_icon
           ? View(IconButton(*clear_icon, UseIdeString(s::output_clear, "Clear Output"))
