@@ -207,9 +207,12 @@ int main() {
   static_assert(NibPts::TestProviders.id == "nib.test-providers");
   static_assert(NibPts::DocumentViewProviders.id == "nib.document-view-providers");
   static_assert(NibPts::ToolPanelProviders.id == "nib.tool-panel-providers");
+  static_assert(NibPts::ProjectTemplateProviders.id == "nib.project-template-providers");
   static_assert(TrailingDotPts::ProjectSystems.id == "acme.studio.project-systems");
+  static_assert(TrailingDotPts::ProjectTemplateProviders.id == "acme.studio.project-template-providers");
   static_assert(sdk::ProjectSystems.id == "huxerui.ide.project-systems");
   static_assert(sdk::ToolPanelProviders.id == "huxerui.ide.tool-panel-providers");
+  static_assert(sdk::ProjectTemplateProviders.id == "huxerui.ide.project-template-providers");
   EXPECT(NibPts::ProjectSystems.id.data()[NibPts::ProjectSystems.id.size()] == '\0');
 
   // Opening the Extensions panel must render cleanly in both PluginKit=ON and OFF builds.

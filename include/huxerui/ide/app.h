@@ -30,6 +30,7 @@
 #include <huxerui/ide/language.h>
 #include <huxerui/ide/plugin.h>
 #include <huxerui/ide/project.h>
+#include <huxerui/ide/project_templates.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>
 #include <huxerui/ide/testing.h>
@@ -324,6 +325,10 @@ public:
   /// @brief Returns the test explorer and runner manager coordinating `sdk::TestProvider` discovery and execution.
   /// @return Non-null shared pointer to `TestManager`.
   std::shared_ptr<TestManager> Testing() const noexcept;
+
+  /// @brief Returns the project template manager coordinating `sdk::ProjectTemplateProvider` scaffolding.
+  /// @return Non-null shared pointer to `ProjectTemplateManager`.
+  std::shared_ptr<ProjectTemplateManager> ProjectTemplates() const noexcept;
 
   /// @brief Returns the external `Lib-PluginKit` plugin host manager.
   /// @return Non-null shared pointer to `IdePluginManager`.

@@ -1059,6 +1059,7 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
   auto run_config_editor_presenter = [runtime, dialog](std::string initial_config_id) {
     ShowRunConfigurationsDialog(dialog, runtime, std::move(initial_config_id));
   };
+  auto new_project_wizard_presenter = [runtime, dialog]() { ShowNewProjectDialog(dialog, runtime); };
 
   auto git_auth_challenger = [dialog](detail::GitAuthPrompt prompt,
                                       std::function<void(std::optional<detail::GitAuthCredentials>)> answer) {
@@ -1087,9 +1088,11 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime) {
 
   Lifecycle(
       [runtime, dirty_close_presenter, save_untitled_presenter, workspace_edit_preview_presenter,
-       workspace_edit_undo_conflict_presenter, run_config_editor_presenter, git_auth_challenger] {
+       workspace_edit_undo_conflict_presenter, run_config_editor_presenter, new_project_wizard_presenter,
+       git_auth_challenger] {
         detail::RuntimeInternal::SetInteractivePresenters(*runtime, dirty_close_presenter, save_untitled_presenter,
-            workspace_edit_preview_presenter, workspace_edit_undo_conflict_presenter, run_config_editor_presenter);
+            workspace_edit_preview_presenter, workspace_edit_undo_conflict_presenter, run_config_editor_presenter,
+            new_project_wizard_presenter);
         if (runtime->Git()) {
           detail::GitInternal::SetAuthChallenger(*runtime->Git(), git_auth_challenger);
         }

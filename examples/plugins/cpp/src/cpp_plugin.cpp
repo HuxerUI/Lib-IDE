@@ -1656,6 +1656,247 @@ private:
   std::map<std::string, std::map<std::string, CachedTestInfo>> cache_by_workspace_;
 };
 
+// CMake C++ ProjectTemplateProvider (offline direct file scaffolding, zero external generator dependency)
+
+class CMakeProjectTemplateProvider final : public sdk::ProjectTemplateProvider {
+public:
+  explicit CMakeProjectTemplateProvider(const pk::PluginContext&) {}
+
+  huxerui::Task<std::vector<sdk::ProjectTemplateDescriptor>> ListTemplatesAsync(std::string locale_tag) override {
+    const bool zh = IsZhLocale(locale_tag);
+
+    sdk::ProjectTemplateOption std_opt{
+        .id = "cpp_standard",
+        .label = zh ? "C++ 标准" : "C++ Standard",
+        .kind = sdk::ProjectTemplateOptionKind::Choice,
+        .default_value = "20",
+        .choices = {
+            {.value = "17", .label = "C++17"},
+            {.value = "20", .label = "C++20"},
+            {.value = "23", .label = "C++23"},
+        },
+    };
+    sdk::ProjectTemplateOption ctest_opt{
+        .id = "include_ctest",
+        .label = zh ? "包含 CTest 示例" : "Include CTest Example",
+        .description = zh ? "生成 tests/ 测试目标并启用 enable_testing()"
+                          : "Scaffold a tests/ target wired with enable_testing()",
+        .kind = sdk::ProjectTemplateOptionKind::Bool,
+        .default_value = "true",
+    };
+
+    co_return std::vector<sdk::ProjectTemplateDescriptor>{
+        sdk::ProjectTemplateDescriptor{
+            .id = "cmake.app",
+            .name = zh ? "CMake C++ 可执行程序" : "CMake C++ Application",
+            .category = "C++",
+            .description = zh ? "标准 CMake C++ 可执行程序骨架，开箱支持配置、构建、调试与 CTest"
+                              : "Standard CMake C++ executable scaffold ready for configure, build, debug, and CTest.",
+            .icon_id = "build",
+            .tags = {"CMake", "C++"},
+            .priority = 82,
+            .default_project_name = "cpp_app",
+            .options = {std_opt, ctest_opt},
+        },
+        sdk::ProjectTemplateDescriptor{
+            .id = "cmake.lib",
+            .name = zh ? "CMake C++ 静态库" : "CMake C++ Library",
+            .category = "C++",
+            .description = zh ? "包含公共头文件目录与可选 CTest 测试目标的标准 CMake 库工程"
+                              : "Standard CMake static library layout with public include/ headers and optional CTest.",
+            .icon_id = "build",
+            .tags = {"CMake", "Library"},
+            .priority = 78,
+            .default_project_name = "cpp_lib",
+            .options = {std_opt, ctest_opt},
+        },
+    };
+  }
+
+  huxerui::Task<sdk::CreateProjectResult> CreateProjectAsync(sdk::CreateProjectRequest request,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    const auto parent_opt = huxerui::ide::UriToLocalPath(request.parent_directory_uri);
+    if (!parent_opt || request.project_name.empty()) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "Invalid parent directory or project name",
+      };
+    }
+
+    const std::filesystem::path target_dir =
+        (std::filesystem::path(*parent_opt) / request.project_name).lexically_normal();
+    const std::string ident = SanitizeIdentifier(request.project_name);
+
+    std::string cpp_std = "20";
+    if (const auto it = request.option_values.find("cpp_standard"); it != request.option_values.end()) {
+      if (it->second == "17" || it->second == "20" || it->second == "23") {
+        cpp_std = it->second;
+      }
+    }
+    bool include_ctest = true;
+    if (const auto it = request.option_values.find("include_ctest"); it != request.option_values.end()) {
+      include_ctest = (it->second != "false" && it->second != "0");
+    }
+
+    const bool is_lib = (request.template_id == "cmake.lib");
+
+    auto write_file = [&](const std::filesystem::path& rel, const std::string& content) -> bool {
+      const std::filesystem::path full = target_dir / rel;
+      std::error_code ec;
+      std::filesystem::create_directories(full.parent_path(), ec);
+      if (ec) {
+        return false;
+      }
+      std::ofstream out(full, std::ios::binary | std::ios::trunc);
+      if (!out) {
+        return false;
+      }
+      out << content;
+      return out.good();
+    };
+
+    auto emit = [&](std::string msg) -> huxerui::Task<void> {
+      if (output) {
+        co_await output->OnOutputAsync(std::move(msg), false);
+      }
+    };
+
+    co_await emit("Scaffolding CMake project '" + request.project_name + "' (C++" + cpp_std + ")...\n");
+
+    std::vector<std::pair<std::string, std::string>> files;
+    files.emplace_back(".gitignore",
+        "build/\n"
+        "cmake-build-*/\n"
+        "out/\n"
+        ".nib/\n"
+        ".cache/\n");
+
+    std::string first_open_rel;
+    if (is_lib) {
+      std::string cm;
+      cm += "cmake_minimum_required(VERSION 3.24)\n";
+      cm += "project(" + ident + " VERSION 0.1.0 LANGUAGES CXX)\n\n";
+      cm += "set(CMAKE_CXX_STANDARD " + cpp_std + ")\n";
+      cm += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
+      cm += "set(CMAKE_CXX_EXTENSIONS OFF)\n";
+      cm += "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n\n";
+      cm += "add_library(" + ident + " STATIC\n";
+      cm += "    src/" + ident + ".cpp\n";
+      cm += ")\n";
+      cm += "target_include_directories(" + ident + " PUBLIC\n";
+      cm += "    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>\n";
+      cm += ")\n";
+      if (include_ctest) {
+        cm += "\nenable_testing()\n";
+        cm += "add_executable(" + ident + "_test tests/test_" + ident + ".cpp)\n";
+        cm += "target_link_libraries(" + ident + "_test PRIVATE " + ident + ")\n";
+        cm += "add_test(NAME " + ident + "_smoke COMMAND " + ident + "_test)\n";
+      }
+      files.emplace_back("CMakeLists.txt", std::move(cm));
+
+      const std::string hdr_rel = "include/" + ident + "/" + ident + ".h";
+      first_open_rel = hdr_rel;
+      files.emplace_back(hdr_rel,
+          "#pragma once\n\n"
+          "namespace " + ident + " {\n\n"
+          "int Add(int a, int b);\n\n"
+          "} // namespace " + ident + "\n");
+      files.emplace_back("src/" + ident + ".cpp",
+          "#include \"" + ident + "/" + ident + ".h\"\n\n"
+          "namespace " + ident + " {\n\n"
+          "int Add(int a, int b) { return a + b; }\n\n"
+          "} // namespace " + ident + "\n");
+      if (include_ctest) {
+        files.emplace_back("tests/test_" + ident + ".cpp",
+            "#include \"" + ident + "/" + ident + ".h\"\n\n"
+            "#include <iostream>\n\n"
+            "int main() {\n"
+            "  if (" + ident + "::Add(2, 3) != 5) {\n"
+            "    std::cerr << \"Add(2, 3) failed\\n\";\n"
+            "    return 1;\n"
+            "  }\n"
+            "  std::cout << \"" + ident + "_smoke PASSED\\n\";\n"
+            "  return 0;\n"
+            "}\n");
+      }
+    } else {
+      std::string cm;
+      cm += "cmake_minimum_required(VERSION 3.24)\n";
+      cm += "project(" + ident + " VERSION 0.1.0 LANGUAGES CXX)\n\n";
+      cm += "set(CMAKE_CXX_STANDARD " + cpp_std + ")\n";
+      cm += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
+      cm += "set(CMAKE_CXX_EXTENSIONS OFF)\n";
+      cm += "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n\n";
+      cm += "add_executable(" + ident + "\n";
+      cm += "    src/main.cpp\n";
+      cm += ")\n";
+      if (include_ctest) {
+        cm += "\nenable_testing()\n";
+        cm += "add_executable(" + ident + "_test tests/test_main.cpp)\n";
+        cm += "add_test(NAME " + ident + "_smoke COMMAND " + ident + "_test)\n";
+      }
+      files.emplace_back("CMakeLists.txt", std::move(cm));
+
+      first_open_rel = "src/main.cpp";
+      files.emplace_back("src/main.cpp",
+          "#include <iostream>\n\n"
+          "int main() {\n"
+          "  std::cout << \"Hello from " + request.project_name + "!\\n\";\n"
+          "  return 0;\n"
+          "}\n");
+      if (include_ctest) {
+        files.emplace_back("tests/test_main.cpp",
+            "#include <iostream>\n\n"
+            "int main() {\n"
+            "  if ((2 + 3) != 5) {\n"
+            "    return 1;\n"
+            "  }\n"
+            "  std::cout << \"" + ident + "_smoke PASSED\\n\";\n"
+            "  return 0;\n"
+            "}\n");
+      }
+    }
+
+    for (const auto& [rel, body] : files) {
+      if (!write_file(rel, body)) {
+        co_return sdk::CreateProjectResult{
+            .succeeded = false,
+            .error_message = "Failed to write " + rel,
+        };
+      }
+      co_await emit("  create " + rel + "\n");
+    }
+
+    co_await emit("Done.\n");
+    co_return sdk::CreateProjectResult{
+        .succeeded = true,
+        .created_directory_uri = huxerui::ide::LocalPathToUri(target_dir.string()),
+        .open_file_uris = {huxerui::ide::LocalPathToUri((target_dir / first_open_rel).string())},
+    };
+  }
+
+private:
+  static bool IsZhLocale(std::string_view tag) {
+    return tag.size() >= 2U && (tag[0] == 'z' || tag[0] == 'Z') && (tag[1] == 'h' || tag[1] == 'H');
+  }
+
+  static std::string SanitizeIdentifier(std::string_view name) {
+    std::string out;
+    out.reserve(name.size());
+    for (const char ch : name) {
+      if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '_') {
+        out.push_back(ch);
+      } else {
+        out.push_back('_');
+      }
+    }
+    if (out.empty() || std::isdigit(static_cast<unsigned char>(out.front())) != 0) {
+      out.insert(out.begin(), '_');
+    }
+    return out;
+  }
+};
+
 } // namespace nib_cpp
 
 HPK_EXPORT_PLUGIN(
@@ -1672,5 +1913,8 @@ HPK_EXPORT_PLUGIN(
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::DebugProvider, nib_cpp::LldbDapDebugProvider>(
         nib::sdk::DebugProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::TestProvider, nib_cpp::CTestTestProvider>(
-        nib::sdk::TestProviders)
+        nib::sdk::TestProviders),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectTemplateProvider,
+                                      nib_cpp::CMakeProjectTemplateProvider>(
+        nib::sdk::ProjectTemplateProviders)
 )

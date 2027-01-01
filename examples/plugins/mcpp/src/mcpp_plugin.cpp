@@ -2057,6 +2057,115 @@ private:
   std::map<std::string, WorkspaceCache> cache_by_workspace_;
 };
 
+// mcpp ProjectTemplateProvider (`mcpp new <name> --template bin|lib`)
+
+class McppProjectTemplateProvider final : public sdk::ProjectTemplateProvider {
+public:
+  explicit McppProjectTemplateProvider(const pk::PluginContext& context)
+      : cli_(McppCliConfig::FromContext(context)) {}
+
+  huxerui::Task<std::vector<sdk::ProjectTemplateDescriptor>> ListTemplatesAsync(std::string locale_tag) override {
+    const bool zh = IsZhLocale(locale_tag);
+    sdk::ProjectTemplateOption vcs_opt{
+        .id = "init_git",
+        .label = zh ? "初始化 Git 仓库" : "Initialize Git Repository",
+        .description = zh ? "创建时初始化本地 Git 仓库（mcpp new --vcs git）"
+                          : "Initialize a local Git repository (mcpp new --vcs git)",
+        .kind = sdk::ProjectTemplateOptionKind::Bool,
+        .default_value = "true",
+        .advanced = true,
+    };
+
+    co_return std::vector<sdk::ProjectTemplateDescriptor>{
+        sdk::ProjectTemplateDescriptor{
+            .id = "mcpp.bin",
+            .name = zh ? "mcpp 可执行程序" : "mcpp Application",
+            .category = "mcpp",
+            .description = zh ? "基于 C++23 模块的 mcpp 可执行程序工程，内置入口源文件与测试骨架"
+                              : "C++23 modules executable project managed by mcpp with entry source and test scaffold.",
+            .icon_id = "blocks",
+            .tags = {"C++23", "Modules"},
+            .priority = 90,
+            .default_project_name = "hello_mcpp",
+            .options = {vcs_opt},
+        },
+        sdk::ProjectTemplateDescriptor{
+            .id = "mcpp.lib",
+            .name = zh ? "mcpp 模块库" : "mcpp Library",
+            .category = "mcpp",
+            .description = zh ? "基于 C++23 模块的 mcpp 共享/静态库工程，便于发布与依赖复用"
+                              : "Reusable C++23 modules library package managed by mcpp.",
+            .icon_id = "blocks",
+            .tags = {"C++23", "Library"},
+            .priority = 86,
+            .default_project_name = "mathlib",
+            .options = {vcs_opt},
+        },
+    };
+  }
+
+  huxerui::Task<sdk::CreateProjectResult> CreateProjectAsync(sdk::CreateProjectRequest request,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    const auto parent_opt = huxerui::ide::UriToLocalPath(request.parent_directory_uri);
+    if (!parent_opt || request.project_name.empty()) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "Invalid parent directory or project name",
+      };
+    }
+
+    const std::filesystem::path parent_dir(*parent_opt);
+    std::error_code ec;
+    std::filesystem::create_directories(parent_dir, ec);
+    if (ec) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "Failed to prepare parent directory: " + ec.message(),
+      };
+    }
+
+    const std::string tmpl_flag = (request.template_id == "mcpp.lib") ? "lib" : "bin";
+    bool init_git = true;
+    if (const auto it = request.option_values.find("init_git"); it != request.option_values.end()) {
+      init_git = (it->second != "false" && it->second != "0");
+    }
+
+    auto opts = cli_.BaseProcessOptions(parent_dir);
+    opts.arguments = {"new", request.project_name, "--template", tmpl_flag, "--vcs", init_git ? "git" : "none"};
+
+    const std::int32_t rc = co_await EmitCommandAndRunAsync(std::move(opts), output);
+    const std::filesystem::path created_dir = (parent_dir / request.project_name).lexically_normal();
+    if (rc != 0 || !std::filesystem::is_directory(created_dir, ec)) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "mcpp new exited with code " + std::to_string(rc),
+      };
+    }
+
+    std::vector<std::string> open_uris;
+    for (const char* rel : {"src/main.cpp", "src/lib.cppm", "mcpp.toml"}) {
+      const std::filesystem::path cand = created_dir / rel;
+      if (std::filesystem::is_regular_file(cand, ec)) {
+        open_uris.push_back(huxerui::ide::LocalPathToUri(cand.string()));
+        break;
+      }
+    }
+
+    co_return sdk::CreateProjectResult{
+        .succeeded = true,
+        .created_directory_uri = huxerui::ide::LocalPathToUri(created_dir.string()),
+        .open_file_uris = std::move(open_uris),
+    };
+  }
+
+private:
+  static bool IsZhLocale(std::string_view tag) {
+    return tag.size() >= 2U && (tag[0] == 'z' || tag[0] == 'Z') && (tag[1] == 'h' || tag[1] == 'H');
+  }
+
+  McppCliConfig cli_;
+};
+
 class McpplsLspServerProvider final : public sdk::LspServerProvider {
 public:
   explicit McpplsLspServerProvider(const pk::PluginContext& context)
@@ -2108,6 +2217,9 @@ HPK_EXPORT_PLUGIN(
         nib::sdk::LspServerProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::TestProvider, nib_mcpp::McppTestProvider>(
         nib::sdk::TestProviders),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectTemplateProvider,
+                                      nib_mcpp::McppProjectTemplateProvider>(
+        nib::sdk::ProjectTemplateProviders),
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ToolPanelProvider, nib_mcpp::McppToolPanelProvider>(
         nib::sdk::ToolPanelProviders)
 )

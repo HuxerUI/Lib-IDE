@@ -176,6 +176,7 @@ struct IdeRuntime::Impl final {
   std::shared_ptr<LanguageManager> languages;
   std::shared_ptr<DebugManager> debug;
   std::shared_ptr<TestManager> testing;
+  std::shared_ptr<ProjectTemplateManager> project_templates;
   std::shared_ptr<IdePluginManager> plugins;
   std::shared_ptr<IdeStateStore> state_store;
   std::optional<TaskScope> app_task_scope;
@@ -217,6 +218,7 @@ struct IdeRuntime::Impl final {
   detail::RuntimeInternal::WorkspaceEditPreviewPresenter workspace_edit_preview_presenter;
   detail::RuntimeInternal::WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict_presenter;
   detail::RuntimeInternal::RunConfigEditorPresenter run_config_editor_presenter;
+  detail::RuntimeInternal::NewProjectWizardPresenter new_project_wizard_presenter;
 #if defined(HUXERUI_IDE_HAS_CODEEDITOR)
   std::map<std::string, std::shared_ptr<detail::CachedEditorDocument>, std::less<>> editor_cache;
 #endif
@@ -423,13 +425,15 @@ std::vector<sdk::TextEdit> RuntimeInternal::ComputeSaveCleanupEdits(std::string_
 void RuntimeInternal::SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
     SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
     WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict,
-    RunConfigEditorPresenter run_config_editor) {
+    RunConfigEditorPresenter run_config_editor,
+    NewProjectWizardPresenter new_project_wizard) {
   std::lock_guard lock(runtime.impl_->runtime_mutex);
   runtime.impl_->dirty_close_presenter = std::move(dirty_close);
   runtime.impl_->save_untitled_presenter = std::move(save_untitled);
   runtime.impl_->workspace_edit_preview_presenter = std::move(workspace_edit_preview);
   runtime.impl_->workspace_edit_undo_conflict_presenter = std::move(workspace_edit_undo_conflict);
   runtime.impl_->run_config_editor_presenter = std::move(run_config_editor);
+  runtime.impl_->new_project_wizard_presenter = std::move(new_project_wizard);
 }
 
 void RuntimeInternal::ClearInteractivePresenters(IdeRuntime& runtime) {
@@ -439,6 +443,7 @@ void RuntimeInternal::ClearInteractivePresenters(IdeRuntime& runtime) {
   runtime.impl_->workspace_edit_preview_presenter = nullptr;
   runtime.impl_->workspace_edit_undo_conflict_presenter = nullptr;
   runtime.impl_->run_config_editor_presenter = nullptr;
+  runtime.impl_->new_project_wizard_presenter = nullptr;
 }
 
 void RuntimeInternal::RequestOpenRunConfigEditor(IdeRuntime& runtime, std::string initial_config_id) {
@@ -449,6 +454,17 @@ void RuntimeInternal::RequestOpenRunConfigEditor(IdeRuntime& runtime, std::strin
   }
   if (presenter) {
     presenter(std::move(initial_config_id));
+  }
+}
+
+void RuntimeInternal::RequestOpenNewProjectWizard(IdeRuntime& runtime) {
+  NewProjectWizardPresenter presenter;
+  {
+    std::lock_guard lock(runtime.impl_->runtime_mutex);
+    presenter = runtime.impl_->new_project_wizard_presenter;
+  }
+  if (presenter) {
+    presenter();
   }
 }
 
@@ -1159,6 +1175,7 @@ std::shared_ptr<ProjectManager> IdeRuntime::Projects() const noexcept { return i
 std::shared_ptr<LanguageManager> IdeRuntime::Languages() const noexcept { return impl_->languages; }
 std::shared_ptr<DebugManager> IdeRuntime::Debug() const noexcept { return impl_->debug; }
 std::shared_ptr<TestManager> IdeRuntime::Testing() const noexcept { return impl_->testing; }
+std::shared_ptr<ProjectTemplateManager> IdeRuntime::ProjectTemplates() const noexcept { return impl_->project_templates; }
 std::shared_ptr<IdePluginManager> IdeRuntime::Plugins() const noexcept { return impl_->plugins; }
 
 void IdeRuntime::RegisterIcon(std::string icon_id, IdeIconFactory factory) {
@@ -1244,14 +1261,24 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
   impl_->debug =
       std::make_shared<DebugManager>(impl_->workspace, impl_->documents, impl_->projects, impl_->state_store, task_scope);
   impl_->testing = std::make_shared<TestManager>(impl_->workspace, impl_->debug);
+  impl_->project_templates = std::make_shared<ProjectTemplateManager>();
 
   std::weak_ptr<IdeRuntime> weak_rt = weak_from_this();
+  detail::ProjectTemplateInternal::SetProvidersChangedCallback(
+      *impl_->project_templates,
+      [weak_cmds = std::weak_ptr<CommandRegistry>(impl_->commands)](bool has_providers) {
+        if (auto cmds = weak_cmds.lock()) {
+          cmds->SetContext("hasProjectTemplates", has_providers);
+        }
+      });
+
   impl_->plugins = std::make_shared<IdePluginManager>(PluginHostServices{
       .workspace = impl_->workspace,
       .projects = impl_->projects,
       .languages = impl_->languages,
       .debug = impl_->debug,
       .testing = impl_->testing,
+      .project_templates = impl_->project_templates,
       .panels = impl_->panels,
       .document_views = impl_->document_views,
       .settings = impl_->settings,
@@ -1304,6 +1331,7 @@ void IdeRuntime::Initialize(IdeOptions options, std::optional<File> app_data_dir
   impl_->commands->SetContext("hasLocalGit", impl_->capabilities.local_git);
   impl_->commands->SetContext("hasWorkspace", false);
   impl_->commands->SetContext("hasProjects", false);
+  impl_->commands->SetContext("hasProjectTemplates", false);
   impl_->commands->SetContext("hasRunConfigs", false);
   impl_->commands->SetContext("hasActiveDocument", !impl_->documents->ActiveUri().empty());
 
@@ -2719,6 +2747,20 @@ Task<void> IdeRuntime::ShutdownAsync() {
 void IdeRuntime::RegisterCoreCommands() {
   namespace s = ::huxerui_ide::strings;
   std::weak_ptr<IdeRuntime> weak_self = weak_from_this();
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.file.newProject",
+          .title = s::cmd_new_project,
+          .category = s::cat_file,
+          .when = "hasProjectTemplates",
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          detail::RuntimeInternal::RequestOpenNewProjectWizard(*self);
+        }
+      }
+  );
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
@@ -4398,6 +4440,7 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterMenu(MenuDescriptor{.id = "build", .title = s::menu_build, .order = 35});
   impl_->menus->RegisterMenu(MenuDescriptor{.id = "run", .title = s::menu_run, .order = 40});
 
+  impl_->menus->RegisterItem("file", {.label = s::cmd_new_project_ellipsis, .command_id = "ide.file.newProject", .group = "1_file", .order = 5, .when = "hasProjectTemplates"});
   impl_->menus->RegisterItem("file", {.label = s::cmd_new_draft, .command_id = "ide.file.newDraft", .group = "1_file", .order = 10});
   impl_->menus->RegisterItem("file", {.label = s::cmd_save, .command_id = "ide.file.save", .group = "1_file", .order = 20});
   impl_->menus->RegisterItem("file", {.label = s::cmd_save_all, .command_id = "ide.file.saveAll", .group = "1_file", .order = 30});

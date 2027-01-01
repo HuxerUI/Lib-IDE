@@ -37,6 +37,7 @@ std::string PointDisplayLabel(std::string_view point_id) {
   if (suffix == "lsp-server-providers") return "Language Server";
   if (suffix == "debug-providers") return "Debugger";
   if (suffix == "test-providers") return "Testing";
+  if (suffix == "project-template-providers") return "Project Templates";
   if (suffix == "tool-panel-providers") return "Tool Panel";
   if (suffix == "document-view-providers") return "Document View";
   return std::string(point_id);

@@ -1167,11 +1167,216 @@ private:
   std::map<std::string, std::string, std::less<>> device_platform_map_;
 };
 
+// HuxerUI ProjectTemplateProvider (`huxerui create app|library ... --yes`)
+
+class HuxerUIProjectTemplateProvider final : public sdk::ProjectTemplateProvider {
+public:
+  explicit HuxerUIProjectTemplateProvider(const pk::PluginContext& context)
+      : custom_cli_path_(ReadSettingString(context.Settings(), "cli_path")),
+        custom_sdk_home_(ReadSettingString(context.Settings(), "sdk_home")) {}
+
+  huxerui::Task<std::vector<sdk::ProjectTemplateDescriptor>> ListTemplatesAsync(std::string locale_tag) override {
+    const bool zh = IsZhLocale(locale_tag);
+
+    const std::vector<sdk::ProjectTemplateOptionChoice> platform_choices = {
+        {.value = "windows", .label = "Windows"},
+        {.value = "macos", .label = "macOS"},
+        {.value = "linux", .label = "Linux"},
+        {.value = "android", .label = "Android"},
+        {.value = "ios", .label = "iOS"},
+        {.value = "web", .label = "Web"},
+    };
+    const std::string default_platforms = "windows,macos,linux,android,ios,web";
+
+    sdk::ProjectTemplateOption platforms_opt{
+        .id = "platforms",
+        .label = zh ? "目标平台" : "Target Platforms",
+        .description = zh ? "选择要生成的平台目录（默认全平台）" : "Select target platforms to scaffold",
+        .kind = sdk::ProjectTemplateOptionKind::MultiChoice,
+        .default_value = default_platforms,
+        .choices = platform_choices,
+        .required = true,
+    };
+
+    sdk::ProjectTemplateOption id_opt{
+        .id = "project_id",
+        .label = zh ? "工程标识符 (Project ID)" : "Project ID",
+        .description = "com.example.myapp",
+        .kind = sdk::ProjectTemplateOptionKind::Text,
+        .default_value = {},
+        .advanced = true,
+    };
+
+    sdk::ProjectTemplateDescriptor app_tmpl{
+        .id = "huxerui.app",
+        .name = zh ? "HuxerUI 跨平台应用" : "HuxerUI Application",
+        .category = "HuxerUI",
+        .description = zh ? "使用 HuxerUI CLI 创建原生六端应用工程，支持 CMake 头文件或 mcpp 模块构建"
+                          : "Create a native cross-platform HuxerUI app using CMake headers or mcpp C++ modules.",
+        .icon_id = "layers",
+        .tags = {"HuxerUI", "UI"},
+        .priority = 95,
+        .default_project_name = "my_huxerui_app",
+        .options = {
+            sdk::ProjectTemplateOption{
+                .id = "build_system",
+                .label = zh ? "构建系统" : "Build System",
+                .description = zh ? "mcpp 单独使用将创建 C++23 模块工程（import huxerui;）"
+                                  : "mcpp creates a C++23 modules app (import huxerui;)",
+                .kind = sdk::ProjectTemplateOptionKind::Choice,
+                .default_value = "cmake",
+                .choices = {
+                    {.value = "cmake", .label = "CMake"},
+                    {.value = "mcpp", .label = "mcpp"},
+                },
+            },
+            platforms_opt,
+            id_opt,
+        },
+    };
+
+    sdk::ProjectTemplateDescriptor lib_tmpl{
+        .id = "huxerui.library",
+        .name = zh ? "HuxerUI 组件库" : "HuxerUI Library",
+        .category = "HuxerUI",
+        .description = zh ? "创建可同时被 CMake 与 mcpp 复用的跨平台 HuxerUI 库工程及预览示例"
+                          : "Create a reusable HuxerUI library with optional CMake + mcpp module support and Preview app.",
+        .icon_id = "layers",
+        .tags = {"HuxerUI", "Library"},
+        .priority = 92,
+        .default_project_name = "my_huxerui_lib",
+        .options = {
+            sdk::ProjectTemplateOption{
+                .id = "build_system",
+                .label = zh ? "构建系统" : "Build System",
+                .description = zh ? "推荐 cmake,mcpp 同时兼容头文件与 C++ 模块"
+                                  : "cmake,mcpp supports both headers and generated C++ modules",
+                .kind = sdk::ProjectTemplateOptionKind::Choice,
+                .default_value = "cmake,mcpp",
+                .choices = {
+                    {.value = "cmake,mcpp", .label = "CMake + mcpp"},
+                    {.value = "cmake", .label = "CMake"},
+                    {.value = "mcpp", .label = "mcpp"},
+                },
+            },
+            platforms_opt,
+            sdk::ProjectTemplateOption{
+                .id = "cpp_namespace",
+                .label = zh ? "C++ 命名空间" : "C++ Namespace",
+                .description = "my_org::my_lib",
+                .kind = sdk::ProjectTemplateOptionKind::Text,
+                .default_value = {},
+                .advanced = true,
+            },
+            id_opt,
+        },
+    };
+
+    co_return std::vector<sdk::ProjectTemplateDescriptor>{std::move(app_tmpl), std::move(lib_tmpl)};
+  }
+
+  huxerui::Task<sdk::CreateProjectResult> CreateProjectAsync(sdk::CreateProjectRequest request,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    const auto parent_opt = huxerui::ide::UriToLocalPath(request.parent_directory_uri);
+    if (!parent_opt || request.project_name.empty()) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "Invalid parent directory or project name",
+      };
+    }
+
+    const std::filesystem::path parent_dir(*parent_opt);
+    std::error_code ec;
+    std::filesystem::create_directories(parent_dir, ec);
+    if (ec) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "Failed to prepare parent directory: " + ec.message(),
+      };
+    }
+
+    const bool is_library = (request.template_id == "huxerui.library");
+    auto get_opt = [&](const char* key, const char* fallback) -> std::string {
+      if (const auto it = request.option_values.find(key); it != request.option_values.end() && !it->second.empty()) {
+        return it->second;
+      }
+      return fallback;
+    };
+
+    huxerui::process::ProcessOptions spec;
+    spec.executable = custom_cli_path_.empty() ? std::string("huxerui") : custom_cli_path_;
+    spec.working_directory = parent_dir.string();
+    if (!custom_sdk_home_.empty()) {
+      spec.environment["HUXERUI_HOME"] = custom_sdk_home_;
+    }
+
+    spec.arguments = {"create", is_library ? "library" : "app", request.project_name};
+    const std::string bs = get_opt("build_system", is_library ? "cmake,mcpp" : "cmake");
+    if (!bs.empty()) {
+      spec.arguments.push_back("--build-system");
+      spec.arguments.push_back(bs);
+    }
+    const std::string plats = get_opt("platforms", "");
+    if (!plats.empty()) {
+      spec.arguments.push_back("--platform");
+      spec.arguments.push_back(plats);
+    }
+    const std::string proj_id = get_opt("project_id", "");
+    if (!proj_id.empty()) {
+      spec.arguments.push_back("--id");
+      spec.arguments.push_back(proj_id);
+    }
+    if (is_library) {
+      const std::string ns = get_opt("cpp_namespace", "");
+      if (!ns.empty()) {
+        spec.arguments.push_back("--namespace");
+        spec.arguments.push_back(ns);
+      }
+    }
+    spec.arguments.push_back("--yes");
+
+    const std::int32_t rc = co_await EmitCommandAndRunAsync(std::move(spec), output);
+    const std::filesystem::path created_dir = (parent_dir / request.project_name).lexically_normal();
+    if (rc != 0 || !std::filesystem::is_directory(created_dir, ec)) {
+      co_return sdk::CreateProjectResult{
+          .succeeded = false,
+          .error_message = "huxerui create exited with code " + std::to_string(rc),
+      };
+    }
+
+    std::vector<std::string> open_uris;
+    for (const char* rel : {"src/app.cpp", "src/main.cpp", "CMakeLists.txt", "mcpp.toml"}) {
+      const std::filesystem::path cand = created_dir / rel;
+      if (std::filesystem::is_regular_file(cand, ec)) {
+        open_uris.push_back(huxerui::ide::LocalPathToUri(cand.string()));
+        break;
+      }
+    }
+
+    co_return sdk::CreateProjectResult{
+        .succeeded = true,
+        .created_directory_uri = huxerui::ide::LocalPathToUri(created_dir.string()),
+        .open_file_uris = std::move(open_uris),
+    };
+  }
+
+private:
+  static bool IsZhLocale(std::string_view tag) {
+    return tag.size() >= 2U && (tag[0] == 'z' || tag[0] == 'Z') && (tag[1] == 'h' || tag[1] == 'H');
+  }
+
+  std::string custom_cli_path_;
+  std::string custom_sdk_home_;
+};
+
 } // namespace nib_huxerui
 
 HPK_EXPORT_PLUGIN(
     nullptr,
     nullptr,
     huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectSystem, nib_huxerui::HuxerUIProjectSystem>(
-        nib::sdk::ProjectSystems)
+        nib::sdk::ProjectSystems),
+    huxerui::pluginkit::BindExtension<huxerui::ide::sdk::ProjectTemplateProvider,
+                                      nib_huxerui::HuxerUIProjectTemplateProvider>(
+        nib::sdk::ProjectTemplateProviders)
 )

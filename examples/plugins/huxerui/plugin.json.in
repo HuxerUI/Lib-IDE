@@ -18,6 +18,14 @@
         "priority": 95,
         "manifest_patterns": ["HuxerUIProject.cmake", "build.mcpp", "mcpp.toml"]
       }
+    },
+    {
+      "point": "nib.project-template-providers",
+      "metadata": {
+        "provider_id": "nib.huxerui.templates",
+        "display_name": "HuxerUI",
+        "priority": 95
+      }
     }
   ],
   "settings": [

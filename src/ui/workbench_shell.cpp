@@ -1305,18 +1305,37 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   namespace s = ::huxerui_ide::strings;
   const std::uint64_t welcome_cmd_rev = runtime->Commands()->ObservableRevision();
   (void)welcome_cmd_rev;
+  const auto tmpl_snap = runtime->ProjectTemplates()->ObservableSnapshot().Get();
+  const bool has_templates = tmpl_snap.has_providers;
   const std::string new_file_sc = runtime->Commands()->ShortcutLabel("ide.file.newDraft");
   const std::string quick_open_sc = runtime->Commands()->ShortcutLabel("ide.quickOpen");
   const std::string cmd_palette_sc = runtime->Commands()->ShortcutLabel("ide.commandPalette");
   View quick_cards;
   if (compact) {
     quick_cards = Column {
-      WelcomeSecondaryLink(ui::UseIdeString(s::common_open_folder_ellipsis, "Open Folder..."), "folder_plus", {}, open_folder),
+      has_templates
+          ? WelcomeSecondaryLink(ui::UseIdeString(s::cmd_new_project_ellipsis, "New Project..."), "folder_plus", {},
+                                 [runtime] { (void)runtime->Commands()->Execute("ide.file.newProject"); })
+          : View{},
+      WelcomeSecondaryLink(ui::UseIdeString(s::common_open_folder_ellipsis, "Open Folder..."), "folder_open", {}, open_folder),
       WelcomeSecondaryLink(ui::UseIdeString(s::common_new_file, "New File"), "file_plus", new_file_sc,
                            [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); }),
       WelcomeSecondaryLink(ui::UseIdeString(s::cmd_quick_open, "Quick Open..."), "search", quick_open_sc,
                            [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  } else if (has_templates) {
+    quick_cards = Row {
+      WelcomeQuickCard(ui::UseIdeString(s::cmd_new_project, "New Project"),
+                       ui::UseIdeString(s::welcome_new_project_desc, "Create from template"), "folder_plus", {},
+                       [runtime] { (void)runtime->Commands()->Execute("ide.file.newProject"); })
+          .Key("welcome-new-project-card"),
+      WelcomeQuickCard(ui::UseIdeString(s::common_open_folder, "Open Folder"),
+                       ui::UseIdeString(s::welcome_open_folder_desc, "Browse workspace"), "folder_open", {}, open_folder),
+      WelcomeQuickCard(ui::UseIdeString(s::cmd_quick_open, "Quick Open"),
+                       ui::UseIdeString(s::welcome_quick_open_desc, "Jump to any file"), "search",
+                       quick_open_sc,
+                       [runtime] { (void)runtime->Commands()->Execute("ide.quickOpen"); }),
+    }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
   } else {
     quick_cards = Row {
       WelcomeQuickCard(ui::UseIdeString(s::common_open_folder, "Open Folder"),
@@ -1333,6 +1352,10 @@ View WelcomeSurface(std::shared_ptr<IdeRuntime> runtime) {
   }
 
   View secondary_row = Row {
+    has_templates
+        ? WelcomeSecondaryLink(ui::UseIdeString(s::common_new_file, "New File"), "file_plus", new_file_sc,
+                               [runtime] { (void)runtime->Commands()->Execute("ide.file.newDraft"); })
+        : View{},
     WelcomeSecondaryLink(ui::UseIdeString(s::common_open_file_ellipsis, "Open File..."), "folder_open", {}, open_file),
     WelcomeSecondaryLink(ui::UseIdeString(s::cmd_command_palette, "Command Palette..."), "command",
                          cmd_palette_sc,

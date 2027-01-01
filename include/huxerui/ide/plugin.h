@@ -41,6 +41,7 @@ class DocumentViewRegistry;
 class LanguageManager;
 class PanelRegistry;
 class ProjectManager;
+class ProjectTemplateManager;
 class SettingsRegistry;
 class TestManager;
 class WorkbenchController;
@@ -190,6 +191,7 @@ struct PluginHostServices {
   std::weak_ptr<LanguageManager> languages;
   std::weak_ptr<DebugManager> debug;
   std::weak_ptr<TestManager> testing;
+  std::weak_ptr<ProjectTemplateManager> project_templates;
   std::weak_ptr<PanelRegistry> panels;
   std::weak_ptr<DocumentViewRegistry> document_views;
   std::weak_ptr<SettingsRegistry> settings;

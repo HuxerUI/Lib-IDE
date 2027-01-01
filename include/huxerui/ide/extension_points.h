@@ -30,6 +30,7 @@ class LspServerProvider;
 class ProjectSystem;
 class DebugProvider;
 class TestProvider;
+class ProjectTemplateProvider;
 class DocumentViewProvider;
 class ToolPanelProvider;
 
@@ -96,6 +97,8 @@ struct ExtensionPointsFor {
       detail::JoinedExtensionPointId<Prefix, "debug-providers">::kView};
   static constexpr ExtensionPoint<TestProvider> TestProviders{
       detail::JoinedExtensionPointId<Prefix, "test-providers">::kView};
+  static constexpr ExtensionPoint<ProjectTemplateProvider> ProjectTemplateProviders{
+      detail::JoinedExtensionPointId<Prefix, "project-template-providers">::kView};
   static constexpr ExtensionPoint<DocumentViewProvider> DocumentViewProviders{
       detail::JoinedExtensionPointId<Prefix, "document-view-providers">::kView};
   static constexpr ExtensionPoint<ToolPanelProvider> ToolPanelProviders{
@@ -121,6 +124,10 @@ inline constexpr ExtensionPoint<DebugProvider> DebugProviders =
 /// @brief Default extension point identifier for registering `TestProvider` contributions.
 inline constexpr ExtensionPoint<TestProvider> TestProviders =
     ExtensionPointsFor<"huxerui.ide">::TestProviders;
+
+/// @brief Default extension point identifier for registering `ProjectTemplateProvider` contributions.
+inline constexpr ExtensionPoint<ProjectTemplateProvider> ProjectTemplateProviders =
+    ExtensionPointsFor<"huxerui.ide">::ProjectTemplateProviders;
 
 /// @brief Default extension point identifier for registering `DocumentViewProvider` contributions.
 inline constexpr ExtensionPoint<DocumentViewProvider> DocumentViewProviders =

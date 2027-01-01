@@ -329,6 +329,28 @@ public:
       std::string test_id) = 0;
 };
 
+/// @brief Supplies project scaffolding templates and creates new projects from user-configured parameters.
+///
+/// Implemented by toolchain plugins (such as `nib.mcpp`, `nib.huxerui`, `nib.cpp`, or third-party SDKs)
+/// while `Lib-IDE` remains completely domain-agnostic and renders the New Project Wizard generically.
+class IDE_REMOTE_CONTRACT("huxerui.ide.project-template-provider", 1) ProjectTemplateProvider {
+public:
+  virtual ~ProjectTemplateProvider() = default;
+
+  /// @brief Returns project templates offered by this provider localized for `locale_tag`.
+  /// @param locale_tag BCP-47 locale tag of the active UI (for example `"zh-CN"` or `"en"`).
+  /// @return Ordered list of `ProjectTemplateDescriptor` items.
+  IDE_CONCURRENT virtual Task<std::vector<ProjectTemplateDescriptor>> ListTemplatesAsync(
+      std::string locale_tag) = 0;
+
+  /// @brief Generates a new project according to `request`, streaming CLI or generator output to `output`.
+  /// @param request Selected template ID, project name, parent directory URI, and option values.
+  /// @param output Receiver capturing live stdout/stderr progress lines.
+  /// @return `CreateProjectResult` reporting created root URI, initial files to open, or error details.
+  virtual Task<CreateProjectResult> CreateProjectAsync(CreateProjectRequest request,
+      std::shared_ptr<OutputSink> output) = 0;
+};
+
 } // namespace huxerui::ide::sdk
 
 #endif // HUXERUI_IDE_CONTRACTS_H

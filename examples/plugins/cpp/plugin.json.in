@@ -83,6 +83,14 @@
         "display_name": "CTest (CMake)",
         "priority": 85
       }
+    },
+    {
+      "point": "nib.project-template-providers",
+      "metadata": {
+        "provider_id": "nib.cpp.templates",
+        "display_name": "CMake C++",
+        "priority": 82
+      }
     }
   ],
   "settings": [

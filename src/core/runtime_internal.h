@@ -355,6 +355,12 @@ struct TestInternal final {
   static void ResetForWorkspaceChange(TestManager& manager);
 };
 
+/// Friend bridge exposing cancellation and provider-availability hooks on `ProjectTemplateManager`.
+struct ProjectTemplateInternal final {
+  static std::shared_ptr<IdeProcessCancelToken> ActiveCancelToken(const ProjectTemplateManager& manager);
+  static void SetProvidersChangedCallback(ProjectTemplateManager& manager, std::function<void(bool has_providers)> cb);
+};
+
 /// Friend bridge exposing internal project-model publication on `WorkspaceService`.
 struct WorkspaceInternal final {
   static void SetProjects(WorkspaceService& workspace, std::vector<ProjectSnapshot> projects);
@@ -662,14 +668,17 @@ struct RuntimeInternal final {
   using WorkspaceEditUndoConflictPresenter =
       std::function<void(std::string conflict_summary, std::function<void()> on_force_undo)>;
   using RunConfigEditorPresenter = std::function<void(std::string initial_config_id)>;
+  using NewProjectWizardPresenter = std::function<void()>;
 
   static void SetInteractivePresenters(IdeRuntime& runtime, DirtyClosePresenter dirty_close,
       SaveUntitledPresenter save_untitled, WorkspaceEditPreviewPresenter workspace_edit_preview,
       WorkspaceEditUndoConflictPresenter workspace_edit_undo_conflict,
-      RunConfigEditorPresenter run_config_editor = {});
+      RunConfigEditorPresenter run_config_editor = {},
+      NewProjectWizardPresenter new_project_wizard = {});
   static void ClearInteractivePresenters(IdeRuntime& runtime);
 
   static void RequestOpenRunConfigEditor(IdeRuntime& runtime, std::string initial_config_id = {});
+  static void RequestOpenNewProjectWizard(IdeRuntime& runtime);
 
   static void RequestCloseGuard(IdeRuntime& runtime, std::vector<std::string> closing_uris,
       std::function<void()> on_proceed);

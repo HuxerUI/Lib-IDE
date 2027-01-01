@@ -38,6 +38,7 @@
 #include <huxerui/ide/plugin.h>
 #include <huxerui/ide/process.h>
 #include <huxerui/ide/project.h>
+#include <huxerui/ide/project_templates.h>
 #include <huxerui/ide/receivers.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/storage.h>

@@ -80,6 +80,9 @@ View WorkbenchLifecycleHost(std::shared_ptr<IdeRuntime> runtime);
 void ShowRunConfigurationsDialog(const DialogHandle& dialog, std::shared_ptr<IdeRuntime> runtime,
     std::string initial_config_id = {});
 
+/// Shows the plugin-extensible New Project Wizard modal dialog.
+void ShowNewProjectDialog(const DialogHandle& dialog, std::shared_ptr<IdeRuntime> runtime);
+
 /// Renders the Compact mobile keyboard symbol accessory bar (`AvoidKeyboard` + `PreventFocusChange`).
 View MobileSymbolAccessoryBar(std::shared_ptr<IdeRuntime> runtime);
 

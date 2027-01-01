@@ -46,6 +46,14 @@
       }
     },
     {
+      "point": "nib.project-template-providers",
+      "metadata": {
+        "provider_id": "nib.mcpp.templates",
+        "display_name": "mcpp",
+        "priority": 90
+      }
+    },
+    {
       "point": "nib.tool-panel-providers",
       "metadata": {
         "id": "nib.mcpp.panel",

@@ -887,6 +887,104 @@ struct TestRunUpdate {
   bool operator==(const TestRunUpdate&) const = default;
 };
 
+// Project Template & New Project Wizard DTOs
+
+/// @brief Input control kind rendered by the host New Project Wizard for a template option.
+enum class ProjectTemplateOptionKind : std::uint8_t {
+  /// Single-line text input (for example project ID, C++ namespace, or custom package spec).
+  Text = 0,
+  /// Boolean toggle switch (default/value represented as `"true"` or `"false"`).
+  Bool = 1,
+  /// Single-choice selector (segmented control when <= 3 choices, dropdown select otherwise).
+  Choice = 2,
+  /// Multi-choice chip selector (default/value represented as comma-separated choice values).
+  MultiChoice = 3,
+};
+
+/// @brief Single selectable choice for `ProjectTemplateOptionKind::Choice` or `MultiChoice`.
+struct ProjectTemplateOptionChoice {
+  /// Machine-readable value sent in `CreateProjectRequest::option_values`.
+  std::string value;
+  /// Localized human-readable label displayed in the wizard.
+  std::string label;
+
+  bool operator==(const ProjectTemplateOptionChoice&) const = default;
+};
+
+/// @brief Dynamic parameter declared by a `ProjectTemplateDescriptor` and rendered generically by the host wizard.
+struct ProjectTemplateOption {
+  /// Stable option key (for example `"build_system"`, `"platforms"`, `"vcs"`, `"cpp_standard"`).
+  std::string id;
+  /// Localized field label shown beside or above the control.
+  std::string label;
+  /// Optional helper caption or placeholder hint.
+  std::string description;
+  /// Control type determining how the host renders and encodes this option.
+  ProjectTemplateOptionKind kind = ProjectTemplateOptionKind::Text;
+  /// Default encoded value (`"true"`/`"false"` for `Bool`, comma-separated values for `MultiChoice`).
+  std::string default_value;
+  /// Ordered choice list for `Choice` and `MultiChoice` options.
+  std::vector<ProjectTemplateOptionChoice> choices;
+  /// When `true`, an empty value prevents project creation.
+  bool required = false;
+  /// When `true`, folded under the collapsible "Advanced Options" section by default.
+  bool advanced = false;
+
+  bool operator==(const ProjectTemplateOption&) const = default;
+};
+
+/// @brief Metadata and configurable option schema describing one project template.
+struct ProjectTemplateDescriptor {
+  /// Stable unique template identifier within its owning `ProjectTemplateProvider` (for example `"mcpp.bin"`).
+  std::string id;
+  /// Localized display name (for example `"mcpp Application"`).
+  std::string name;
+  /// Grouping category label (for example `"C++"`, `"HuxerUI"`).
+  std::string category;
+  /// Concise one- or two-sentence summary shown above the wizard form.
+  std::string description;
+  /// Logical IDE icon identifier used when no packaged plugin icon overrides it.
+  std::string icon_id;
+  /// Compact visual badges (for example `{"C++23", "Modules"}` or `{"CMake"}`).
+  std::vector<std::string> tags;
+  /// Ordering priority (higher appears earlier in the template list).
+  std::int32_t priority = 50;
+  /// Suggested initial project/directory name (for example `"hello_mcpp"`).
+  std::string default_project_name;
+  /// Dynamic template-specific configuration fields rendered by the wizard.
+  std::vector<ProjectTemplateOption> options;
+
+  bool operator==(const ProjectTemplateDescriptor&) const = default;
+};
+
+/// @brief Parameters passed to `ProjectTemplateProvider::CreateProjectAsync()`.
+struct CreateProjectRequest {
+  /// Target `ProjectTemplateDescriptor::id` selected by the user.
+  std::string template_id;
+  /// Validated project and target subdirectory name (for example `"my_app"`).
+  std::string project_name;
+  /// Canonical `file://` URI of the parent directory inside which `<project_name>` will be created.
+  std::string parent_directory_uri;
+  /// Encoded option values keyed by `ProjectTemplateOption::id`.
+  std::map<std::string, std::string> option_values;
+
+  bool operator==(const CreateProjectRequest&) const = default;
+};
+
+/// @brief Outcome returned by `ProjectTemplateProvider::CreateProjectAsync()`.
+struct CreateProjectResult {
+  /// `true` when the project directory was generated successfully.
+  bool succeeded = false;
+  /// Canonical `file://` URI of the newly created project root directory.
+  std::string created_directory_uri;
+  /// Optional canonical `file://` URIs of entry files to open immediately in the editor.
+  std::vector<std::string> open_file_uris;
+  /// Concise human-readable error message when `succeeded == false`.
+  std::string error_message;
+
+  bool operator==(const CreateProjectResult&) const = default;
+};
+
 } // namespace huxerui::ide::sdk
 
 namespace huxerui::ide {

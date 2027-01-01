@@ -4,6 +4,7 @@
 #include <huxerui/ide/debug.h>
 #include <huxerui/ide/language.h>
 #include <huxerui/ide/project.h>
+#include <huxerui/ide/project_templates.h>
 #include <huxerui/ide/settings.h>
 #include <huxerui/ide/testing.h>
 #include <huxerui/ide/workbench.h>
@@ -61,6 +62,7 @@ struct ResolvedExtensionPoints final {
   std::string lsp_server_providers;
   std::string debug_providers;
   std::string test_providers;
+  std::string project_template_providers;
   std::string tool_panel_providers;
   std::string document_view_providers;
 
@@ -71,6 +73,7 @@ struct ResolvedExtensionPoints final {
         lsp_server_providers(ns + ".lsp-server-providers"),
         debug_providers(ns + ".debug-providers"),
         test_providers(ns + ".test-providers"),
+        project_template_providers(ns + ".project-template-providers"),
         tool_panel_providers(ns + ".tool-panel-providers"),
         document_view_providers(ns + ".document-view-providers") {}
 
@@ -79,6 +82,9 @@ struct ResolvedExtensionPoints final {
   pk::ExtensionPoint<sdk::LspServerProvider> LspServerProviders() const noexcept { return {lsp_server_providers}; }
   pk::ExtensionPoint<sdk::DebugProvider> DebugProviders() const noexcept { return {debug_providers}; }
   pk::ExtensionPoint<sdk::TestProvider> TestProviders() const noexcept { return {test_providers}; }
+  pk::ExtensionPoint<sdk::ProjectTemplateProvider> ProjectTemplateProviders() const noexcept {
+    return {project_template_providers};
+  }
   pk::ExtensionPoint<sdk::ToolPanelProvider> ToolPanelProviders() const noexcept { return {tool_panel_providers}; }
   pk::ExtensionPoint<sdk::DocumentViewProvider> DocumentViewProviders() const noexcept {
     return {document_view_providers};
@@ -94,6 +100,7 @@ constexpr auto kProjectSystemTimeout = std::chrono::minutes(60);
 constexpr auto kLanguageProviderTimeout = std::chrono::seconds(60);
 constexpr auto kDebugProviderTimeout = std::chrono::seconds(30);
 constexpr auto kTestProviderTimeout = std::chrono::minutes(30);
+constexpr auto kProjectTemplateTimeout = std::chrono::minutes(10);
 constexpr auto kUiProviderTimeout = std::chrono::seconds(15);
 
 PluginExecutionMode ToIdeMode(pk::ExecutionMode mode) noexcept {
@@ -243,6 +250,10 @@ PluginDisplayMeta ExtractPluginDisplayMeta(const pk::PackageInfo& pkg) {
       }
       if (suffix == "test-providers") {
         out.icon_id = "testing";
+        break;
+      }
+      if (suffix == "project-template-providers") {
+        out.icon_id = "folder_plus";
         break;
       }
     }
@@ -665,6 +676,33 @@ private:
   std::optional<TaskScope> scope_;
 };
 
+/// Bridges an external `Lib-PluginKit` `sdk::ProjectTemplateProvider` handle into `ProjectTemplateManager`.
+class PluginProjectTemplateProviderAdapter final : public sdk::ProjectTemplateProvider {
+public:
+  PluginProjectTemplateProviderAdapter(std::shared_ptr<HandleBox<sdk::ProjectTemplateProvider>> box,
+      std::weak_ptr<ProjectTemplateManager> templates, std::optional<TaskScope> scope)
+      : box_(std::move(box)), templates_(std::move(templates)), scope_(std::move(scope)) {}
+
+  Task<std::vector<sdk::ProjectTemplateDescriptor>> ListTemplatesAsync(std::string locale_tag) override {
+    co_return co_await box_->Acquire().ListTemplatesAsync(std::move(locale_tag));
+  }
+
+  Task<sdk::CreateProjectResult> CreateProjectAsync(sdk::CreateProjectRequest request,
+      std::shared_ptr<sdk::OutputSink> output) override {
+    std::shared_ptr<IdeProcessCancelToken> cancel;
+    if (auto ptm = templates_.lock()) {
+      cancel = detail::ProjectTemplateInternal::ActiveCancelToken(*ptm);
+    }
+    auto task = box_->Acquire().CreateProjectAsync(std::move(request), std::move(output));
+    co_return co_await RunCancellablePluginTask(scope_, std::move(cancel), std::move(task));
+  }
+
+private:
+  std::shared_ptr<HandleBox<sdk::ProjectTemplateProvider>> box_;
+  std::weak_ptr<ProjectTemplateManager> templates_;
+  std::optional<TaskScope> scope_;
+};
+
 /// Host-implemented `sdk::WorkbenchBridge` passed to mounted plugin UI views.
 class IdeWorkbenchBridge final : public sdk::WorkbenchBridge {
 public:
@@ -1027,6 +1065,9 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
     }
     if (auto tm = services.testing.lock()) {
       (void)tm->UnregisterPlugin(plugin_id);
+    }
+    if (auto ptm = services.project_templates.lock()) {
+      (void)ptm->UnregisterPlugin(plugin_id);
     }
     if (auto panels = services.panels.lock()) {
       for (const auto& p : res.panels) {
@@ -1428,6 +1469,32 @@ struct IdePluginManager::Impl final : public std::enable_shared_from_this<Impl> 
         }
       }
 
+      // 3c. ProjectTemplateProviders
+      if (auto ptm = services.project_templates.lock()) {
+        std::size_t idx = 0;
+        for (const auto& candidate : mgr->ListExtensions(points.ProjectTemplateProviders())) {
+          if (candidate.PluginId() != plugin_id) {
+            continue;
+          }
+          const Json meta = ParseMetadataObject(candidate.metadata_json);
+          const std::string fallback_id = idx == 0 ? plugin_id : (plugin_id + "#" + std::to_string(idx));
+          ++idx;
+
+          ProjectTemplateProviderDescriptor desc;
+          desc.provider_id = JsonString(meta, "provider_id", fallback_id);
+          desc.display_name = JsonString(meta, "display_name", display_name);
+          desc.priority = meta.value("priority", 60);
+          desc.plugin_id = plugin_id;
+          desc.plugin_icon = package_icon;
+
+          auto box = std::make_shared<HandleBox<sdk::ProjectTemplateProvider>>(
+              mgr, points.ProjectTemplateProviders(), candidate, kProjectTemplateTimeout);
+          res.handle_closers.push_back([box] { box->Reset(); });
+          auto adapter = std::make_shared<PluginProjectTemplateProviderAdapter>(box, services.project_templates, scope);
+          ptm->RegisterProvider(std::move(desc), std::move(adapter));
+        }
+      }
+
       // 4. ToolPanelProviders
       if (auto panels = services.panels.lock()) {
         std::size_t idx = 0;
@@ -1688,6 +1755,7 @@ Task<IoResult<void>> IdePluginManager::StartAsync() {
     mgr->RegisterExtensionPoint(impl_->points.LspServerProviders());
     mgr->RegisterExtensionPoint(impl_->points.DebugProviders());
     mgr->RegisterExtensionPoint(impl_->points.TestProviders());
+    mgr->RegisterExtensionPoint(impl_->points.ProjectTemplateProviders());
     mgr->RegisterExtensionPoint(impl_->points.ToolPanelProviders());
     mgr->RegisterExtensionPoint(impl_->points.DocumentViewProviders());
 

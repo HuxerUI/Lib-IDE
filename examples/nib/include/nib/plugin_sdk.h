@@ -18,6 +18,7 @@ inline constexpr auto LanguageProviders = Points::LanguageProviders;
 inline constexpr auto LspServerProviders = Points::LspServerProviders;
 inline constexpr auto DebugProviders = Points::DebugProviders;
 inline constexpr auto TestProviders = Points::TestProviders;
+inline constexpr auto ProjectTemplateProviders = Points::ProjectTemplateProviders;
 inline constexpr auto DocumentViewProviders = Points::DocumentViewProviders;
 inline constexpr auto ToolPanelProviders = Points::ToolPanelProviders;
 
