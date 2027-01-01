@@ -137,6 +137,10 @@ struct ActiveEditorHooks final {
   std::function<bool()> revert_git_hunk;
   /// Toggles live CodeEditor inline unified Git diff presentation for the active editor.
   std::function<bool()> toggle_inline_git_diff;
+  /// Jumps to the next search match in the active editor (or opens Find if no search is active).
+  std::function<void()> find_next;
+  /// Jumps to the previous search match in the active editor (or opens Find if no search is active).
+  std::function<void()> find_previous;
   /// Dismisses any visible editor language overlays (hover, signature help, references, code actions, rename).
   std::function<bool()> dismiss_overlays;
 };
@@ -472,11 +476,13 @@ struct WorkbenchInternal final {
   static State<std::uint64_t> ObservableViewModeRevision(const WorkbenchController& controller);
   static State<bool> ObservableFindBarVisible(const WorkbenchController& controller);
   static State<bool> ObservableFindBarReplaceMode(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableFindBarFocusRevision(const WorkbenchController& controller);
   static State<bool> ObservableGotoLineVisible(const WorkbenchController& controller);
   static State<SymbolPickerMode> ObservableSymbolPickerMode(const WorkbenchController& controller);
   static State<bool> ObservableRecentPickerVisible(const WorkbenchController& controller);
   static State<std::uint64_t> ObservableNavigationRevision(const WorkbenchController& controller);
   static State<std::string> ObservableRevealExplorerUri(const WorkbenchController& controller);
+  static State<std::uint64_t> ObservableRevealExplorerRevision(const WorkbenchController& controller);
   static State<std::vector<OutputLogEntry>> ObservableOutputLogs(const WorkbenchController& controller);
 };
 

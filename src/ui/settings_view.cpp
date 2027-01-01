@@ -22,22 +22,24 @@
 namespace huxerui::ide::ui {
 namespace {
 
-std::string FormatNumericValue(const SettingDescriptor& desc, const SettingValue& val) {
-  std::ostringstream oss;
-  if (const auto* iv = std::get_if<std::int64_t>(&val)) {
-    oss << *iv;
-  } else if (const auto* dv = std::get_if<double>(&val)) {
-    const double rounded = std::round(*dv);
-    if (std::abs(*dv - rounded) < 1e-4) {
-      oss << static_cast<std::int64_t>(rounded);
+std::string FormatRangeTooltip(const SettingDescriptor& desc) {
+  if (!std::isfinite(desc.min_value) || !std::isfinite(desc.max_value) || desc.max_value <= desc.min_value) {
+    return {};
+  }
+  auto fmt_num = [&](double v) {
+    std::ostringstream oss;
+    if (desc.kind == SettingKind::Int || std::abs(v - std::round(v)) < 1e-4) {
+      oss << static_cast<std::int64_t>(std::llround(v));
     } else {
-      oss << std::fixed << std::setprecision(desc.step < 0.1 ? 2 : 1) << *dv;
+      oss << std::fixed << std::setprecision(desc.step < 0.1 ? 2 : 1) << v;
     }
-  }
+    return oss.str();
+  };
+  std::string tip = fmt_num(desc.min_value) + " – " + fmt_num(desc.max_value);
   if (!desc.unit.empty()) {
-    oss << ' ' << desc.unit;
+    tip += " " + desc.unit;
   }
-  return oss.str();
+  return tip;
 }
 
 [[huxerui::composable]]
@@ -209,39 +211,47 @@ View SettingRowCardImpl(std::shared_ptr<SettingsRegistry> registry, SettingDescr
     }
     case SettingKind::Int:
     case SettingKind::Float: {
-      const auto minus_icon = ResolveIdeIcon("minus", 12.5F);
-      const auto plus_icon = ResolveIdeIcon("plus", 12.5F);
-      const double step = desc.step > 0.0 ? desc.step : 1.0;
       const bool is_int = (desc.kind == SettingKind::Int);
-      auto bump = [registry, id, target, current, step, is_int](double dir) {
-        if (is_int) {
-          const std::int64_t cur = std::holds_alternative<std::int64_t>(current) ? std::get<std::int64_t>(current) : 0;
-          const std::int64_t delta = static_cast<std::int64_t>(std::llround(step * dir));
-          (void)registry->Set(id, SettingValue{cur + delta}, target);
-        } else {
-          const double cur = std::holds_alternative<double>(current) ? std::get<double>(current) : 0.0;
-          const double next = std::round((cur + step * dir) * 100.0) / 100.0;
-          (void)registry->Set(id, SettingValue{next}, target);
-        }
-      };
-      control = Row {
-        minus_icon ? View(IconButton(*minus_icon, "Decrease").OnClick([bump] { bump(-1.0); }))
-                   : View(Button("-").OnClick([bump] { bump(-1.0); })),
-        Text(FormatNumericValue(desc, current))
-            .Style(TextStyle{.font = Font::Monospace(11.5F).WithWeight(FontWeight::Medium),
-                             .foreground = theme.colors.on_surface})
-            .Align(TextAlign::Center)
-            .With(Frame{.min_width = 56.0F}),
-        plus_icon ? View(IconButton(*plus_icon, "Increase").OnClick([bump] { bump(1.0); }))
-                  : View(Button("+").OnClick([bump] { bump(1.0); })),
-      }.With(
-          Padding(EdgeInsets::Symmetric(3.0F, 1.0F)),
-          Spacing(2.0F),
-          CrossAlign(CrossAxisAlignment::Center),
-          Background{pal.input_bg},
-          Border(is_m3 ? pal.strong_border : pal.hairline, 1.0F),
-          CornerRadius(is_m3 ? 13.0F : (is_flat ? 4.0F : 6.0F))
-      );
+      double val = 0.0;
+      if (is_int) {
+        val = std::holds_alternative<std::int64_t>(current) ? static_cast<double>(std::get<std::int64_t>(current))
+                                                            : 0.0;
+      } else {
+        val = std::holds_alternative<double>(current) ? std::get<double>(current) : 0.0;
+      }
+      if (!std::isfinite(val)) {
+        val = 0.0;
+      }
+      const double step = (std::isfinite(desc.step) && desc.step > 0.0) ? desc.step : 1.0;
+      unsigned int decimals = 0U;
+      if (!is_int) {
+        const double frac = std::abs(step - std::round(step));
+        decimals = (frac < 1e-6) ? 1U : ((std::abs(step * 10.0 - std::round(step * 10.0)) < 1e-6) ? 1U : 2U);
+      }
+      SpinBox spin = SpinBox(val)
+                         .Step(step)
+                         .Decimals(decimals)
+                         .Align(TextAlign::Trailing)
+                         .ButtonPlacement(SpinBoxButtonPlacement::Compact)
+                         .OnChanged([registry, id, target, is_int](double next) {
+                           if (!std::isfinite(next)) {
+                             return;
+                           }
+                           if (is_int) {
+                             (void)registry->Set(id, SettingValue{static_cast<std::int64_t>(std::llround(next))},
+                                                 target);
+                           } else {
+                             const double rounded = std::round(next * 1000.0) / 1000.0;
+                             (void)registry->Set(id, SettingValue{rounded}, target);
+                           }
+                         });
+      if (std::isfinite(desc.min_value) && std::isfinite(desc.max_value) && desc.max_value > desc.min_value) {
+        spin = std::move(spin).Range(desc.min_value, desc.max_value);
+      }
+      if (!desc.unit.empty()) {
+        spin = std::move(spin).Suffix(" " + desc.unit);
+      }
+      control = WithOptionalTooltip(std::move(spin).With(Frame{.width = 136.0F}), FormatRangeTooltip(desc));
       break;
     }
     case SettingKind::Enum: {

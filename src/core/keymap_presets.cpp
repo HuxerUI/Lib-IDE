@@ -63,6 +63,8 @@ KeymapPreset BuildJetBrainsPreset() {
     b["ide.file.reopenClosed"] = {Chord(Key::T, Primary(true))};
     b["ide.edit.find"] = {Chord(Key::F, Primary())};
     b["ide.edit.replace"] = {Chord(Key::R, Primary())};
+    b["ide.edit.findNext"] = {Chord(Key::G, Primary()), Chord(Key::F3)};
+    b["ide.edit.findPrevious"] = {Chord(Key::G, Primary(true)), Chord(Key::F3, KeyModifiers{.shift = true})};
     b["ide.search.findInFiles"] = {Chord(Key::F, Primary(true))};
 
     // Language Intelligence
@@ -141,6 +143,8 @@ KeymapPreset BuildJetBrainsPreset() {
     b["ide.file.reopenClosed"] = {Chord(Key::T, KeyModifiers{.shift = true, .control = true})};
     b["ide.edit.find"] = {Chord(Key::F, KeyModifiers{.control = true})};
     b["ide.edit.replace"] = {Chord(Key::R, KeyModifiers{.control = true})};
+    b["ide.edit.findNext"] = {Chord(Key::F3)};
+    b["ide.edit.findPrevious"] = {Chord(Key::F3, KeyModifiers{.shift = true})};
     b["ide.search.findInFiles"] = {Chord(Key::F, KeyModifiers{.shift = true, .control = true})};
 
     // Language Intelligence
@@ -232,6 +236,8 @@ KeymapPreset BuildVsCodePreset() {
   b["ide.edit.find"] = {Chord(Key::F, Primary())};
   b["ide.edit.replace"] = {IsMacOsDesktop() ? Chord(Key::F, Primary(false, true))
                                             : Chord(Key::H, KeyModifiers{.control = true})};
+  b["ide.edit.findNext"] = {Chord(Key::F3)};
+  b["ide.edit.findPrevious"] = {Chord(Key::F3, KeyModifiers{.shift = true})};
   b["ide.search.findInFiles"] = {Chord(Key::F, Primary(true))};
 
   b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
@@ -300,7 +306,7 @@ KeymapPreset BuildXcodePreset() {
   b["ide.quickOpen"] = {Chord(Key::O, Primary(true))};
   b["ide.commandPalette"] = {Chord(Key::A, Primary(true))};
   b["ide.file.openRecent"] = {IsMacOsDesktop() ? Chord(Key::E, KeyModifiers{.control = true, .meta = true})
-                                               : Chord(Key::R, KeyModifiers{.control = true, .alt = true})};
+                                               : Chord(Key::E, KeyModifiers{.shift = true, .control = true})};
   b["ide.nav.gotoSymbol"] = {IsMacOsDesktop() ? Chord(Key::Digit6, KeyModifiers{.control = true})
                                               : Chord(Key::O, KeyModifiers{.control = true, .alt = true})};
   b["ide.nav.workspaceSymbols"] = {Chord(Key::D, Primary(true))};
@@ -317,6 +323,8 @@ KeymapPreset BuildXcodePreset() {
   b["ide.file.reopenClosed"] = {Chord(Key::T, Primary(true))};
   b["ide.edit.find"] = {Chord(Key::F, Primary())};
   b["ide.edit.replace"] = {Chord(Key::F, Primary(false, true))};
+  b["ide.edit.findNext"] = {Chord(Key::G, Primary()), Chord(Key::F3)};
+  b["ide.edit.findPrevious"] = {Chord(Key::G, Primary(true)), Chord(Key::F3, KeyModifiers{.shift = true})};
   b["ide.search.findInFiles"] = {Chord(Key::F, Primary(true))};
 
   b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};
@@ -368,7 +376,7 @@ KeymapPreset BuildXcodePreset() {
   b["ide.view.zoomIn"] = {Chord(Key::Equal, Primary())};
   b["ide.view.zoomOut"] = {Chord(Key::Minus, Primary())};
   b["ide.view.zoomReset"] = {IsMacOsDesktop() ? Chord(Key::Digit0, KeyModifiers{.control = true, .meta = true})
-                                              : Chord(Key::Digit0, KeyModifiers{.control = true, .alt = true})};
+                                              : Chord(Key::Digit0, KeyModifiers{.shift = true, .control = true, .alt = true})};
 
   b["ide.editor.splitRight"] = {Chord(Key::Backslash, Primary(false, true))};
   b["ide.editor.splitDown"] = {Chord(Key::Backslash, Primary(true))};
@@ -411,6 +419,8 @@ KeymapPreset BuildSublimePreset() {
   b["ide.edit.find"] = {Chord(Key::F, Primary())};
   b["ide.edit.replace"] = {IsMacOsDesktop() ? Chord(Key::F, Primary(false, true))
                                             : Chord(Key::H, KeyModifiers{.control = true})};
+  b["ide.edit.findNext"] = {Chord(Key::F3)};
+  b["ide.edit.findPrevious"] = {Chord(Key::F3, KeyModifiers{.shift = true})};
   b["ide.search.findInFiles"] = {Chord(Key::F, Primary(true))};
 
   b["ide.language.complete"] = {Chord(Key::Space, KeyModifiers{.control = true})};

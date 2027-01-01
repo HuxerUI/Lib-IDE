@@ -36,15 +36,17 @@ struct ExplorerNode final {
 struct ExplorerController final {
   std::shared_ptr<VirtualFile> root_file;
   std::string root_uri;
+  bool root_loaded = false;
   std::vector<std::shared_ptr<ExplorerNode>> roots;
   std::map<std::string, std::shared_ptr<ExplorerNode>, std::less<>> nodes_by_uri;
   std::set<std::string, std::less<>> expanded_uris;
   std::string selected_uri;
-  std::string last_revealed_uri;
+  std::uint64_t last_revealed_revision = 0;
   std::string clipboard_uri;
   bool clipboard_cut = false;
   IdeSubscription watch_subscription;
   TaskHandle pending_refresh;
+  TaskHandle pending_reveal;
 };
 
 std::string LowerAscii(std::string_view input) {
@@ -57,11 +59,23 @@ std::string LowerAscii(std::string_view input) {
 }
 
 std::string ExtractRelativePath(std::string_view root_uri, std::string_view child_uri) {
-  if (!child_uri.starts_with(root_uri) || child_uri.size() <= root_uri.size()) {
+  if (root_uri.empty() || child_uri.size() <= root_uri.size()) {
+    return {};
+  }
+  bool prefix_match = child_uri.starts_with(root_uri);
+#if defined(_WIN32)
+  if (!prefix_match && root_uri.starts_with("file://")) {
+    prefix_match = (LowerAscii(child_uri.substr(0, root_uri.size())) == LowerAscii(root_uri));
+  }
+#endif
+  if (!prefix_match) {
     return {};
   }
   std::size_t offset = root_uri.size();
-  if (child_uri[offset] == '/') {
+  if (root_uri.back() != '/') {
+    if (child_uri[offset] != '/') {
+      return {};
+    }
     ++offset;
   }
   return std::string(child_uri.substr(offset));
@@ -237,6 +251,7 @@ Task<void> ReloadRootAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<
   if (folder_uri.empty()) {
     ctrl->root_file.reset();
     ctrl->root_uri.clear();
+    ctrl->root_loaded = false;
     ctrl->roots.clear();
     ctrl->nodes_by_uri.clear();
     revision = static_cast<std::uint64_t>(revision) + 1;
@@ -251,49 +266,77 @@ Task<void> ReloadRootAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<
   auto listed = co_await ctrl->root_file->ListChildrenAsync();
   if (listed.Succeeded()) {
     ctrl->roots = BuildChildNodes(listed.Value(), *ctrl);
-    std::vector<std::shared_ptr<ExplorerNode>> to_refresh;
-    for (const auto& exp_uri : ctrl->expanded_uris) {
+    ctrl->root_loaded = true;
+    std::vector<std::string> ordered_expanded(ctrl->expanded_uris.begin(), ctrl->expanded_uris.end());
+    std::sort(ordered_expanded.begin(), ordered_expanded.end(),
+              [](const std::string& a, const std::string& b) { return a.size() < b.size(); });
+    for (const auto& exp_uri : ordered_expanded) {
       if (const auto it = ctrl->nodes_by_uri.find(exp_uri); it != ctrl->nodes_by_uri.end()) {
-        to_refresh.push_back(it->second);
+        co_await ReloadNodeChildrenAsync(ctrl, it->second, revision);
       }
-    }
-    for (const auto& dir_node : to_refresh) {
-      co_await ReloadNodeChildrenAsync(ctrl, dir_node, revision);
     }
     revision = static_cast<std::uint64_t>(revision) + 1;
   }
 }
 
+std::shared_ptr<ExplorerNode> FindChildBySegment(const std::vector<std::shared_ptr<ExplorerNode>>& nodes,
+    std::string_view seg) {
+  for (const auto& node : nodes) {
+    if (node && node->name == seg) {
+      return node;
+    }
+  }
+#if defined(_WIN32)
+  const std::string lower_seg = LowerAscii(seg);
+  for (const auto& node : nodes) {
+    if (node && LowerAscii(node->name) == lower_seg) {
+      return node;
+    }
+  }
+#endif
+  return nullptr;
+}
+
 Task<void> RevealUriInTreeAsync(std::shared_ptr<ExplorerController> ctrl, std::string target_uri,
-    State<std::uint64_t> revision) {
+    State<std::uint64_t> revision, State<std::string> pending_scroll_uri, State<std::uint64_t> pending_scroll_rev) {
   const std::string norm = NormalizeUri(target_uri);
   const std::string rel = ExtractRelativePath(ctrl->root_uri, norm);
   if (rel.empty()) {
     co_return;
   }
-  // Walk each ancestor directory segment, loading and expanding along the way.
-  std::string accum_uri = ctrl->root_uri;
+  // Walk each segment top-down, loading unloaded ancestor directories before descending to deeper segments.
+  std::shared_ptr<ExplorerNode> current;
   std::size_t pos = 0;
   while (pos < rel.size()) {
     const std::size_t slash = rel.find('/', pos);
-    if (slash == std::string::npos) {
+    const bool is_dir_seg = (slash != std::string::npos);
+    const std::string_view seg =
+        is_dir_seg ? std::string_view(rel).substr(pos, slash - pos) : std::string_view(rel).substr(pos);
+    const auto& search_list = current ? current->children : ctrl->roots;
+    auto matched = FindChildBySegment(search_list, seg);
+    if (!matched && current && !current->loaded) {
+      co_await ReloadNodeChildrenAsync(ctrl, current, revision);
+      matched = FindChildBySegment(current->children, seg);
+    }
+    if (!matched) {
       break;
     }
-    if (!accum_uri.empty() && accum_uri.back() != '/') {
-      accum_uri.push_back('/');
-    }
-    accum_uri.append(rel, pos, slash - pos);
-    const std::string dir_uri = NormalizeUri(accum_uri);
-    ctrl->expanded_uris.insert(dir_uri);
-    if (const auto it = ctrl->nodes_by_uri.find(dir_uri); it != ctrl->nodes_by_uri.end()) {
-      if (!it->second->loaded) {
-        co_await ReloadNodeChildrenAsync(ctrl, it->second, revision);
+    current = std::move(matched);
+    if (is_dir_seg) {
+      ctrl->expanded_uris.insert(current->uri);
+      if (current->is_directory && !current->loaded) {
+        co_await ReloadNodeChildrenAsync(ctrl, current, revision);
       }
+      pos = slash + 1;
+    } else {
+      break;
     }
-    pos = slash + 1;
   }
-  ctrl->selected_uri = norm;
-  revision = static_cast<std::uint64_t>(revision) + 1;
+  const std::string canonical_target = current ? current->uri : norm;
+  ctrl->selected_uri = canonical_target;
+  revision = static_cast<std::uint64_t>(revision) + 1U;
+  pending_scroll_uri = canonical_target;
+  pending_scroll_rev = static_cast<std::uint64_t>(pending_scroll_rev) + 1U;
 }
 
 Task<void> ApplyFileChangesToPathIndexAsync(std::shared_ptr<IdeRuntime> runtime, std::shared_ptr<VirtualFile> root_file,
@@ -369,6 +412,32 @@ std::vector<std::shared_ptr<ExplorerNode>> FilterNodes(const std::vector<std::sh
     }
   }
   return out;
+}
+
+std::optional<std::size_t> FindVisibleRowIndex(const std::vector<std::shared_ptr<ExplorerNode>>& roots,
+    const std::set<std::string, std::less<>>& expanded_uris, std::string_view lower_filter,
+    std::string_view target_uri) {
+  std::size_t index = 0;
+  std::function<std::optional<std::size_t>(const std::vector<std::shared_ptr<ExplorerNode>>&)> walk =
+      [&](const std::vector<std::shared_ptr<ExplorerNode>>& nodes) -> std::optional<std::size_t> {
+    for (const auto& node : nodes) {
+      if (!node) {
+        continue;
+      }
+      const std::size_t cur_idx = index++;
+      if (node->uri == target_uri) {
+        return cur_idx;
+      }
+      if (node->is_directory && expanded_uris.count(node->uri) > 0U) {
+        const auto children = FilterNodes(node->children, lower_filter);
+        if (auto found = walk(children)) {
+          return found;
+        }
+      }
+    }
+    return std::nullopt;
+  };
+  return walk(roots);
 }
 
 [[huxerui::composable]]
@@ -818,11 +887,15 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   const auto menu = UseMenu();
   const auto dialog = UseDialog();
   const auto clipboard = TryUseClipboard();
+  const auto application = TryUseApplication();
 
   auto revision = UseState<std::uint64_t>(0);
   auto filter_open = UseState(false);
   auto filter_query = UseState(TextEditingValue{});
   auto filter_focus = UseViewHandle();
+  auto tree_scroll = UseScrollController();
+  auto pending_scroll_uri = UseState(std::string{});
+  auto pending_scroll_rev = UseState<std::uint64_t>(0);
   (void)static_cast<std::uint64_t>(runtime->Settings()->ObservableRevision());
   const bool dim_ignored_enabled = runtime->Settings()->GetBool("explorer.dimIgnoredFiles", true);
 
@@ -861,29 +934,40 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
 
     return [ctrl] {
       ctrl->pending_refresh.Cancel();
+      ctrl->pending_reveal.Cancel();
       ctrl->watch_subscription.Reset();
     };
   });
 
-  // React to RevealInExplorer requests cleanly via side-effect state tracking (not launching in composition directly
-  // except deferred via reveal_target check).
+  // React to RevealInExplorer requests via Lifecycle so unexpanded ancestor folders load asynchronously,
+  // re-revealing the same file works reliably, and the tree scrolls the revealed item into view.
   const std::string reveal_uri = detail::WorkbenchInternal::ObservableRevealExplorerUri(*runtime->Workbench());
-  if (!reveal_uri.empty() && reveal_uri != ctrl->last_revealed_uri && !ctrl->root_uri.empty()) {
-    ctrl->last_revealed_uri = reveal_uri;
-    ctrl->selected_uri = reveal_uri;
-    // Expand known loaded ancestors synchronously; full async reload happens on expand click or next refresh.
-    const std::string rel = ExtractRelativePath(ctrl->root_uri, reveal_uri);
-    std::string accum_uri = ctrl->root_uri;
-    std::size_t pos = 0;
-    while (pos < rel.size()) {
-      const std::size_t slash = rel.find('/', pos);
-      if (slash == std::string::npos) break;
-      if (!accum_uri.empty() && accum_uri.back() != '/') accum_uri.push_back('/');
-      accum_uri.append(rel, pos, slash - pos);
-      ctrl->expanded_uris.insert(NormalizeUri(accum_uri));
-      pos = slash + 1;
-    }
-  }
+  const std::uint64_t reveal_rev = detail::WorkbenchInternal::ObservableRevealExplorerRevision(*runtime->Workbench());
+  const bool root_loaded = ctrl->root_loaded;
+  Lifecycle(
+      [ctrl, tasks, revision, reveal_uri, reveal_rev, root_loaded, filter_open, filter_query, pending_scroll_uri,
+       pending_scroll_rev] {
+        if (reveal_rev == 0U || reveal_rev == ctrl->last_revealed_revision || reveal_uri.empty() || !root_loaded) {
+          return;
+        }
+        ctrl->last_revealed_revision = reveal_rev;
+        if (!filter_query->text.empty()) {
+          const std::string base_lower = LowerAscii(BasenameOfUri(reveal_uri));
+          if (base_lower.find(LowerAscii(filter_query->text)) == std::string::npos) {
+            filter_query = TextEditingValue{};
+            filter_open = false;
+          }
+        }
+        ctrl->pending_reveal.Cancel();
+        ctrl->pending_reveal = tasks.Launch([ctrl, reveal_uri, revision, pending_scroll_uri,
+                                             pending_scroll_rev]() -> Task<void> {
+          co_await RevealUriInTreeAsync(ctrl, reveal_uri, revision, pending_scroll_uri, pending_scroll_rev);
+        });
+      },
+      reveal_rev,
+      reveal_uri,
+      root_loaded
+  );
 
   // Build Git status decoration lookup map from reactive Git status.
   const GitRepositorySummary git_summary = runtime->Git()->ObservableStatus();
@@ -1224,7 +1308,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
     );
   };
 
-  auto open_node_context_menu = [runtime, ctrl, tasks, menu, clipboard, folder_uri, revision, git_summary,
+  auto open_node_context_menu = [runtime, ctrl, tasks, menu, clipboard, application, folder_uri, revision, git_summary,
                                  begin_create, begin_rename, begin_move, paste_into_dir, duplicate_node,
                                  confirm_delete](const std::shared_ptr<ExplorerNode>& node, Point pt) {
     if (!node || !node->file) {
@@ -1317,6 +1401,14 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
       entries.push_back(MenuSection{});
     }
 
+    bool added_external_section = false;
+    if (CanRevealInFileManager(application) && node->file->TryLocalFile().has_value()) {
+      entries.push_back(MakeIdeMenuItem("external_link", RevealInFileManagerLabel(runtime.get()),
+                                        [runtime, application, u = node->uri] {
+                                          RevealUriInFileManagerWithFeedback(runtime, application, u);
+                                        }));
+      added_external_section = true;
+    }
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
     if (const auto local_f = node->file->TryLocalFile()) {
       const std::filesystem::path p(local_f->Path());
@@ -1327,9 +1419,12 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
                                         [runtime, term_dir] {
                                           detail::RuntimeInternal::RequestOpenTerminalInDirectory(*runtime, term_dir);
                                         }));
-      entries.push_back(MenuSection{});
+      added_external_section = true;
     }
 #endif
+    if (added_external_section) {
+      entries.push_back(MenuSection{});
+    }
 
     entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::explorer_ctx_copy_path, "Copy Path"), [runtime, clipboard, u = node->uri] {
       CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(u), "path");
@@ -1405,6 +1500,28 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
   const std::string lower_filter = LowerAscii(filter_query->text);
   const auto visible_roots = FilterNodes(ctrl->roots, lower_filter);
 
+  const std::string scroll_target = pending_scroll_uri;
+  const std::uint64_t scroll_rev = pending_scroll_rev;
+  const std::optional<std::size_t> reveal_row_idx =
+      scroll_target.empty() ? std::nullopt
+                            : FindVisibleRowIndex(visible_roots, ctrl->expanded_uris, lower_filter, scroll_target);
+  Lifecycle(
+      [tasks, tree_scroll, pending_scroll_uri, reveal_row_idx] {
+        if (reveal_row_idx.has_value()) {
+          const std::size_t target_idx = *reveal_row_idx;
+          if (!tree_scroll.ScrollToItem(target_idx, ScrollAlignment::Center)) {
+            tasks.Post([tree_scroll, target_idx] {
+              (void)tree_scroll.ScrollToItem(target_idx, ScrollAlignment::Center);
+            });
+          }
+          pending_scroll_uri = std::string{};
+        }
+      },
+      scroll_rev,
+      reveal_row_idx.has_value(),
+      reveal_row_idx.value_or(0U)
+  );
+
   return Column {
     Row {
       Text(workspace_title)
@@ -1444,7 +1561,8 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
                      .OnClick([ctrl, revision] {
                        ctrl->expanded_uris.clear();
                        revision = static_cast<std::uint64_t>(revision) + 1;
-                     }))
+                     })
+                     .Key("explorer-collapse-all-btn"))
           : View{},
       refresh_icon
           ? View(IconButton(*refresh_icon, UseIdeString(s::explorer_refresh_tooltip, "Refresh Explorer"))
@@ -1540,6 +1658,7 @@ View ExplorerTreeBody(std::shared_ptr<IdeRuntime> runtime, std::string folder_ur
         .ShowFocusIndicator(false)
         .ShowIndentGuides(true)
         .ExpandOnSingleClick(true)
+        .Controller(tree_scroll)
         .Label("Workspace Explorer")
         .With(Grow())
         .On<ViewEvents::KeyIntercept>([ctrl, tasks, revision, begin_rename, confirm_delete,

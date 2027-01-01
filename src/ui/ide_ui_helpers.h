@@ -4,6 +4,7 @@
 /// @brief Shared UI helpers for clipboard copy, workspace-relative paths, and icon-decorated MenuItems.
 
 #include "core/runtime_internal.h"
+#include "ui/ide_i18n.h"
 #include "ui/ide_icons.h"
 
 #include <huxerui/huxerui.h>
@@ -114,6 +115,85 @@ inline std::shared_ptr<Clipboard> TryUseClipboard() {
   } catch (...) {
     return nullptr;
   }
+}
+
+/// Safely acquires the live ApplicationHandle (returns nullopt in headless contexts without an active runtime).
+inline std::optional<ApplicationHandle> TryUseApplication() {
+  try {
+    return UseApplication();
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+/// Reports whether the active host supports revealing local files/folders in the OS file manager.
+inline bool CanRevealInFileManager(const std::optional<ApplicationHandle>& app) {
+  if (!app.has_value()) {
+    return false;
+  }
+  try {
+    return app->ExternalOpenSupport().can_reveal_in_file_manager;
+  } catch (...) {
+    return false;
+  }
+}
+
+/// Reports whether `uri` can be resolved to a local file/folder for OS file manager reveal.
+inline bool CanRevealUriInFileManager(const std::optional<ApplicationHandle>& app, std::string_view uri) {
+  if (!CanRevealInFileManager(app) || uri.empty()) {
+    return false;
+  }
+  if (const auto local = UriToLocalPath(uri); local && !local->empty()) {
+    return true;
+  }
+  return ExtractScheme(uri) == "ref";
+}
+
+/// Returns the platform-idiomatic localized menu label for revealing a file in the OS file manager.
+inline std::string RevealInFileManagerLabel(const IdeRuntime* runtime) {
+  namespace s = ::huxerui_ide::strings;
+#if defined(_WIN32)
+  return GetIdeString(runtime, s::explorer_ctx_reveal_os_win, "Reveal in File Explorer");
+#elif defined(__APPLE__)
+  return GetIdeString(runtime, s::explorer_ctx_reveal_os_mac, "Reveal in Finder");
+#else
+  return GetIdeString(runtime, s::explorer_ctx_reveal_os, "Reveal in File Manager");
+#endif
+}
+
+/// Opens the system file manager highlighting the local file or folder at `uri` and reports failure in status bar.
+inline void RevealUriInFileManagerWithFeedback(const std::shared_ptr<IdeRuntime>& runtime,
+    std::optional<ApplicationHandle> app, std::string uri) {
+  if (!runtime || !CanRevealInFileManager(app) || uri.empty()) {
+    return;
+  }
+  const auto scope = detail::RuntimeInternal::AppTaskScope(*runtime);
+  if (!scope) {
+    return;
+  }
+  scope->Launch([runtime, app = std::move(*app), uri = std::move(uri)]() -> Task<void> {
+    bool ok = false;
+    try {
+      std::optional<File> target_file;
+      if (const auto local = UriToLocalPath(uri); local && !local->empty()) {
+        target_file = File(*local);
+      } else if (auto resolved = co_await runtime->Vfs()->ResolveAsync(uri); resolved.Succeeded()) {
+        target_file = resolved.Value()->TryLocalFile();
+      }
+      if (target_file.has_value()) {
+        ok = co_await app.RevealInFileManagerAsync(std::move(*target_file));
+      }
+    } catch (...) {
+      ok = false;
+    }
+    if (!ok) {
+      namespace s = ::huxerui_ide::strings;
+      runtime->Workbench()->SetStatusMessage(
+          GetIdeString(runtime.get(), s::explorer_reveal_os_failed, "Unable to reveal item in file manager"),
+          true
+      );
+    }
+  });
 }
 
 /// Creates a `MenuItem` optionally decorated with a crisp 14dp Lucide icon when available.

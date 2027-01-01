@@ -2906,6 +2906,44 @@ void IdeRuntime::RegisterCoreCommands() {
 
   impl_->commands->RegisterCommand(
       CommandDescriptor{
+          .id = "ide.edit.findNext",
+          .title = s::cmd_find_next,
+          .category = s::cat_edit,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F3, {}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (const auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->find_next) {
+            hooks->find_next();
+          } else {
+            self->Workbench()->SetFindBarVisible(true, false);
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
+          .id = "ide.edit.findPrevious",
+          .title = s::cmd_find_previous,
+          .category = s::cat_edit,
+          .when = "hasActiveDocument",
+          .default_shortcut = KeyChord{Key::F3, KeyModifiers{.shift = true}},
+      },
+      [weak_self](std::string_view) {
+        if (auto self = weak_self.lock()) {
+          if (const auto hooks = detail::RuntimeInternal::GetActiveEditorHooks(*self); hooks && hooks->find_previous) {
+            hooks->find_previous();
+          } else {
+            self->Workbench()->SetFindBarVisible(true, false);
+          }
+        }
+      }
+  );
+
+  impl_->commands->RegisterCommand(
+      CommandDescriptor{
           .id = "ide.edit.gotoLine",
           .title = s::cmd_goto_line,
           .category = s::cat_navigation,
@@ -4382,6 +4420,8 @@ void IdeRuntime::RegisterCoreCommands() {
   impl_->menus->RegisterItem("edit", {.label = s::cmd_undo_workspace_edit, .command_id = "ide.language.undoWorkspaceEdit", .group = "1_history", .order = 30, .when = "canUndoWorkspaceEdit"});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_find_in_file_ellipsis, .command_id = "ide.edit.find", .group = "2_find", .order = 10});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_replace_in_file_ellipsis, .command_id = "ide.edit.replace", .group = "2_find", .order = 20});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_find_next, .command_id = "ide.edit.findNext", .group = "2_find", .order = 22});
+  impl_->menus->RegisterItem("edit", {.label = s::cmd_find_previous, .command_id = "ide.edit.findPrevious", .group = "2_find", .order = 24});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_nav_back, .command_id = "ide.nav.back", .group = "3_nav", .order = 5});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_nav_forward, .command_id = "ide.nav.forward", .group = "3_nav", .order = 7});
   impl_->menus->RegisterItem("edit", {.label = s::cmd_goto_line_ellipsis, .command_id = "ide.edit.gotoLine", .group = "3_nav", .order = 10});

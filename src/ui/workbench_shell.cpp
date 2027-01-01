@@ -1424,6 +1424,7 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const auto menu = UseMenu();
   const auto clipboard = ui::TryUseClipboard();
+  const auto application = ui::TryUseApplication();
   auto tasks = UseTaskScope();
   const bool is_hover = static_cast<bool>(hovered);
   const bool is_focused_tab = is_selected_in_group && is_active_group;
@@ -1655,7 +1656,8 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
           }
         }
       })
-      .On<ViewEvents::ContextMenuRequested>([runtime, menu, clipboard, tasks, tab, tab_id, has_multiple_groups](Point pt) {
+      .On<ViewEvents::ContextMenuRequested>(
+          [runtime, menu, clipboard, application, tasks, tab, tab_id, has_multiple_groups](Point pt) {
         namespace s = ::huxerui_ide::strings;
         const std::string u = tab.uri;
         const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
@@ -1774,10 +1776,20 @@ View EditorTabItem(std::shared_ptr<IdeRuntime> runtime, DocumentTabSummary tab, 
                                                               "relative path");
                                    })
                               .Enabled(!tab.is_synthetic));
-        entries.push_back(ui::MakeIdeMenuItem("folder_tree",
-                                              ui::GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer"),
-                                              [runtime, u] { runtime->Workbench()->RevealInExplorer(u); },
-                                              has_ws && !tab.is_synthetic));
+        entries.push_back(ui::MakeIdeMenuItem(
+            "folder_tree",
+            ui::GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer View"),
+            [runtime, u] { runtime->Workbench()->RevealInExplorer(u); },
+            has_ws && !tab.is_synthetic
+        ));
+        if (ui::CanRevealInFileManager(application)) {
+          entries.push_back(ui::MakeIdeMenuItem(
+              "external_link",
+              ui::RevealInFileManagerLabel(runtime.get()),
+              [runtime, application, u] { ui::RevealUriInFileManagerWithFeedback(runtime, application, u); },
+              !tab.is_synthetic && ui::CanRevealUriInFileManager(application, u)
+          ));
+        }
 
         const std::string ext = ExtractExtension(u);
         if (const auto custom = runtime->DocumentViews()->MatchDocument(u, ext);
@@ -2099,6 +2111,7 @@ View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime, std::string ac
   const auto menu = UseMenu();
   const auto anchor = UseViewHandle();
   const auto clipboard = ui::TryUseClipboard();
+  const auto application = ui::TryUseApplication();
   auto tasks = UseTaskScope();
 
   const bool clickable = seg.label != "…";
@@ -2128,19 +2141,35 @@ View BreadcrumbSegmentButton(std::shared_ptr<IdeRuntime> runtime, std::string ac
   }
 
   return std::move(item)
-      .OnClick([runtime, active_uri, seg, menu, anchor, clipboard, tasks] {
+      .OnClick([runtime, active_uri, seg, menu, anchor, clipboard, application, tasks] {
         if (seg.is_file) {
+          namespace s = ::huxerui_ide::strings;
           const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
           std::vector<MenuEntry> entries;
-          entries.push_back(ui::MakeIdeMenuItem("copy", "Copy Path", [runtime, clipboard, active_uri] {
-            ui::CopyTextWithFeedback(runtime, clipboard, ui::DisplayPathForUri(active_uri), "file path");
-          }));
-          entries.push_back(MenuItem("Copy Relative Path", [runtime, clipboard, active_uri] {
-            ui::CopyTextWithFeedback(runtime, clipboard, ui::RelativePathForUri(runtime, active_uri), "relative path");
-          }));
-          entries.push_back(ui::MakeIdeMenuItem("folder_tree", "Reveal in Explorer",
-                                                [runtime, active_uri] { runtime->Workbench()->RevealInExplorer(active_uri); },
-                                                has_ws));
+          entries.push_back(ui::MakeIdeMenuItem(
+              "copy", ui::GetIdeString(runtime.get(), s::tab_copy_path, "Copy Path"),
+              [runtime, clipboard, active_uri] {
+                ui::CopyTextWithFeedback(runtime, clipboard, ui::DisplayPathForUri(active_uri), "file path");
+              }));
+          entries.push_back(MenuItem(ui::GetIdeString(runtime.get(), s::explorer_ctx_copy_rel_path, "Copy Relative Path"),
+                                     [runtime, clipboard, active_uri] {
+                                       ui::CopyTextWithFeedback(
+                                           runtime, clipboard, ui::RelativePathForUri(runtime, active_uri),
+                                           "relative path");
+                                     }));
+          entries.push_back(ui::MakeIdeMenuItem(
+              "folder_tree", ui::GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer View"),
+              [runtime, active_uri] { runtime->Workbench()->RevealInExplorer(active_uri); }, has_ws));
+          if (ui::CanRevealInFileManager(application)) {
+            entries.push_back(ui::MakeIdeMenuItem(
+                "external_link",
+                ui::RevealInFileManagerLabel(runtime.get()),
+                [runtime, application, active_uri] {
+                  ui::RevealUriInFileManagerWithFeedback(runtime, application, active_uri);
+                },
+                ui::CanRevealUriInFileManager(application, active_uri)
+            ));
+          }
           menu.Show(anchor, std::move(entries));
           return;
         }
@@ -2985,6 +3014,78 @@ View PaletteRowItem(std::string primary, std::string secondary, std::optional<Ve
       });
 }
 
+std::optional<int> ScoreFuzzyMatch(std::string_view needle_lower, std::string_view haystack) {
+  if (needle_lower.empty()) {
+    return 0;
+  }
+  if (haystack.empty() || needle_lower.size() > haystack.size()) {
+    return std::nullopt;
+  }
+  auto is_sep = [](char c) noexcept {
+    return c == ' ' || c == ':' || c == '.' || c == '/' || c == '\\' || c == '_' || c == '-' || c == '(';
+  };
+  const std::string h_lower = LowerAscii(haystack);
+  if (h_lower == needle_lower) {
+    return 10000;
+  }
+  if (h_lower.starts_with(needle_lower)) {
+    return 6000 - static_cast<int>(haystack.size() - needle_lower.size());
+  }
+  if (const std::size_t sub = h_lower.find(needle_lower); sub != std::string::npos) {
+    const bool boundary = (sub == 0U) || is_sep(haystack[sub - 1U]) ||
+                          (haystack[sub] >= 'A' && haystack[sub] <= 'Z');
+    return (boundary ? 4200 : 2800) - static_cast<int>(sub * 4U) -
+           static_cast<int>(haystack.size() - needle_lower.size());
+  }
+
+  std::size_t qi = 0;
+  int score = 1200;
+  int consecutive = 0;
+  std::size_t last_match = std::string::npos;
+  for (std::size_t hi = 0; hi < haystack.size() && qi < needle_lower.size(); ++hi) {
+    if (h_lower[hi] == needle_lower[qi]) {
+      const bool boundary = (hi == 0U) || is_sep(haystack[hi - 1U]) ||
+                            (haystack[hi] >= 'A' && haystack[hi] <= 'Z' &&
+                             (hi == 0U || !(haystack[hi - 1U] >= 'A' && haystack[hi - 1U] <= 'Z')));
+      if (boundary) {
+        score += 40;
+      }
+      if (last_match != std::string::npos && hi == last_match + 1U) {
+        ++consecutive;
+        score += 20 + consecutive * 8;
+      } else {
+        consecutive = 0;
+        if (last_match != std::string::npos) {
+          score -= static_cast<int>(std::min<std::size_t>(hi - last_match - 1U, 20U) * 3U);
+        }
+      }
+      last_match = hi;
+      ++qi;
+    }
+  }
+  if (qi != needle_lower.size()) {
+    return std::nullopt;
+  }
+  score -= static_cast<int>(haystack.size() - needle_lower.size());
+  return score;
+}
+
+void EnsurePaletteRowVisible(const ScrollController& ctrl, std::size_t index, float row_height,
+    float vertical_padding = 6.0F, float spacing = 1.0F) {
+  const ScrollMetrics m = ctrl.Metrics();
+  if (m.viewport_extent <= 0.0F) {
+    return;
+  }
+  const float stride = row_height + spacing;
+  const float item_top = vertical_padding + static_cast<float>(index) * stride;
+  const float item_bottom = item_top + row_height;
+  if (item_top < m.offset) {
+    (void)ctrl.ScrollTo(std::max(0.0F, item_top - vertical_padding));
+  } else if (item_bottom > m.offset + m.viewport_extent) {
+    (void)ctrl.ScrollTo(std::max(0.0F, item_bottom - m.viewport_extent + vertical_padding));
+  }
+}
+
 [[huxerui::composable]]
 View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto wb = runtime->Workbench();
@@ -2998,8 +3099,10 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float row_h = is_m3 ? 32.0F : 30.0F;
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
+  auto list_scroll = UseScrollController();
   auto focus = UseViewHandle();
   auto tasks = UseTaskScope();
   Lifecycle([focus] { focus.RequestFocus(); });
@@ -3024,9 +3127,19 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
       query_text = raw_query.substr(0, colon);
     }
   }
-  const auto matches = runtime->Paths()->Search(query_text, 25);
+  const auto matches = runtime->Paths()->Search(query_text, 50);
   const std::size_t count = matches.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  Lifecycle(
+      [list_scroll, active_idx, count, row_h] {
+        if (count > 0U) {
+          EnsurePaletteRowVisible(list_scroll, active_idx, row_h);
+        }
+      },
+      active_idx,
+      count
+  );
 
   auto open_selected = [runtime, wb, tasks, matches, active_idx, target_line_zero_based] {
     if (matches.empty() || active_idx >= matches.size()) {
@@ -3062,10 +3175,15 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                        tint,
                        {},
                        i == active_idx,
-                       [runtime, wb, tasks, uri] {
+                       [runtime, wb, tasks, uri, target_line_zero_based] {
                          wb->SetQuickOpenVisible(false);
-                         tasks.Launch([runtime, uri]() -> Task<void> {
-                           (void)co_await runtime->Documents()->OpenUriAsync(uri);
+                         tasks.Launch([runtime, uri, target_line_zero_based]() -> Task<void> {
+                           if (target_line_zero_based) {
+                             (void)co_await runtime->OpenFileAtPositionAsync(
+                                 uri, TextPosition{*target_line_zero_based, 0U});
+                           } else {
+                             (void)co_await runtime->Documents()->OpenUriAsync(uri);
+                           }
                          });
                        },
                        [selected_idx, i] { selected_idx = i; }
@@ -3088,7 +3206,7 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   : View{},
               TextField(query)
                   .Placeholder(ui::UseIdeString(::huxerui_ide::strings::quick_open_placeholder, "Go to file by name..."))
-                  .OnChanged([wb, query, selected_idx](const TextEditingValue& next) {
+                  .OnChanged([wb, query, selected_idx, list_scroll](const TextEditingValue& next) {
                     if (next.text == "@") {
                       query = TextEditingValue{};
                       selected_idx = 0U;
@@ -3109,6 +3227,7 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                     }
                     query = next;
                     selected_idx = 0U;
+                    (void)list_scroll.ScrollTo(0.0F);
                   })
                   .OnSubmitted(open_selected)
                   .With(focus, Grow()),
@@ -3129,6 +3248,7 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
                                   .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
                                         Spacing(1.0F),
                                         CrossAlign(CrossAxisAlignment::Stretch)))
+                       .Controller(list_scroll)
                        .With(Frame{.max_height = 340.0F}, ScrollBar())),
         Divider(),
         Row {
@@ -3177,6 +3297,16 @@ View QuickOpenOverlay(std::shared_ptr<IdeRuntime> runtime) {
           selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
           return true;
         }
+        if (ev.key == Key::PageDown && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = std::min(count - 1U, cur + 8U);
+          return true;
+        }
+        if (ev.key == Key::PageUp && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = cur > 8U ? (cur - 8U) : 0U;
+          return true;
+        }
         if (ev.key == Key::Enter && count > 0) {
           open_selected();
           return true;
@@ -3198,8 +3328,10 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const auto pal = ui::ResolveIdePalette(wb_style, theme);
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const float row_h = is_m3 ? 32.0F : 30.0F;
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
+  auto list_scroll = UseScrollController();
   auto focus = UseViewHandle();
   Lifecycle([focus] { focus.RequestFocus(); });
 
@@ -3213,6 +3345,7 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
     CommandDescriptor cmd;
     std::string title;
     std::string category;
+    int score = 0;
   };
   std::vector<LocalizedCmd> filtered;
   for (const auto& cmd : runtime->Commands()->AvailableCommands()) {
@@ -3222,15 +3355,46 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
     const std::string def_cat = ui::GetIdeDefaultText(cmd.category);
     const std::string full_en = def_cat.empty() ? def_title : (def_cat + ": " + def_title);
     const std::string full_loc = loc_cat.empty() ? loc_title : (loc_cat + ": " + loc_title);
-    if (!filter.empty() && LowerAscii(full_en).find(filter) == std::string::npos &&
-        LowerAscii(full_loc).find(filter) == std::string::npos &&
-        LowerAscii(cmd.id).find(filter) == std::string::npos) {
-      continue;
+    int best_score = 0;
+    if (!filter.empty()) {
+      std::optional<int> best;
+      auto consider = [&](std::string_view candidate, int bonus) {
+        if (auto s = ScoreFuzzyMatch(filter, candidate)) {
+          const int total = *s + bonus;
+          if (!best || total > *best) {
+            best = total;
+          }
+        }
+      };
+      consider(loc_title, 200);
+      consider(def_title, 180);
+      consider(full_loc, 100);
+      consider(full_en, 80);
+      consider(cmd.id, 0);
+      if (!best) {
+        continue;
+      }
+      best_score = *best;
     }
-    filtered.push_back(LocalizedCmd{.cmd = cmd, .title = loc_title, .category = loc_cat});
+    filtered.push_back(LocalizedCmd{.cmd = cmd, .title = loc_title, .category = loc_cat, .score = best_score});
+  }
+  if (!filter.empty()) {
+    std::stable_sort(filtered.begin(), filtered.end(), [](const LocalizedCmd& a, const LocalizedCmd& b) {
+      return a.score > b.score;
+    });
   }
   const std::size_t count = filtered.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  Lifecycle(
+      [list_scroll, active_idx, count, row_h] {
+        if (count > 0U) {
+          EnsurePaletteRowVisible(list_scroll, active_idx, row_h);
+        }
+      },
+      active_idx,
+      count
+  );
 
   auto run_selected = [runtime, wb, filtered, active_idx] {
     if (filtered.empty() || active_idx >= filtered.size()) {
@@ -3275,9 +3439,10 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
                   : View{},
               TextField(query)
                   .Placeholder(ui::UseIdeString(::huxerui_ide::strings::palette_placeholder, "Type a command..."))
-                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                  .OnChanged([query, selected_idx, list_scroll](const TextEditingValue& next) {
                     query = next;
                     selected_idx = 0U;
+                    (void)list_scroll.ScrollTo(0.0F);
                   })
                   .OnSubmitted(run_selected)
                   .With(focus, Grow()),
@@ -3289,11 +3454,16 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
             )
         ),
         Divider(),
-        ScrollView(Column(std::move(rows))
-                       .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
-                             Spacing(1.0F),
-                             CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Frame{.max_height = 360.0F}, ScrollBar()),
+        rows.empty()
+            ? View(Text(ui::UseIdeString(::huxerui_ide::strings::editor_find_no_results, "No results"))
+                       .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface_variant})
+                       .With(Padding(EdgeInsets::Symmetric(14.0F, 16.0F))))
+            : View(ScrollView(Column(std::move(rows))
+                                  .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
+                                        Spacing(1.0F),
+                                        CrossAlign(CrossAxisAlignment::Stretch)))
+                       .Controller(list_scroll)
+                       .With(Frame{.max_height = 360.0F}, ScrollBar())),
         Divider(),
         Row {
           Text(count == 1
@@ -3338,6 +3508,16 @@ View CommandPaletteOverlay(std::shared_ptr<IdeRuntime> runtime) {
         if (ev.key == Key::ArrowUp && count > 0) {
           const std::size_t cur = selected_idx;
           selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
+          return true;
+        }
+        if (ev.key == Key::PageDown && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = std::min(count - 1U, cur + 8U);
+          return true;
+        }
+        if (ev.key == Key::PageUp && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = cur > 8U ? (cur - 8U) : 0U;
           return true;
         }
         if (ev.key == Key::Enter && count > 0) {
@@ -3514,6 +3694,7 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
 
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
+  auto list_scroll = UseScrollController();
   auto doc_symbols = UseState<std::vector<sdk::DocumentSymbolEntry>>({});
   auto ws_symbols = UseState<std::vector<sdk::WorkspaceSymbolEntry>>({});
   auto focus = UseViewHandle();
@@ -3547,31 +3728,6 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
     return [req] { req.Cancel(); };
   }, mode, query_text);
 
-  auto lower_ascii = [](std::string_view s) {
-    std::string out(s);
-    for (char& c : out) {
-      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-  };
-  auto matches_subsequence = [&](std::string_view needle_lower, std::string_view hay) -> bool {
-    if (needle_lower.empty()) {
-      return true;
-    }
-    const std::string h = lower_ascii(hay);
-    if (h.find(needle_lower) != std::string::npos) {
-      return true;
-    }
-    std::size_t qi = 0;
-    for (char ch : h) {
-      if (ch == needle_lower[qi]) {
-        ++qi;
-        if (qi == needle_lower.size()) return true;
-      }
-    }
-    return false;
-  };
-
   struct SymbolMatchItem final {
     std::string name;
     std::string secondary;
@@ -3579,16 +3735,22 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
     std::uint32_t kind = 0;
     std::string uri;
     TextPosition pos{};
+    int score = 0;
   };
 
   std::vector<SymbolMatchItem> items;
-  const std::string needle = lower_ascii(query_text);
+  const std::string needle = LowerAscii(query_text);
   if (mode == SymbolPickerMode::Document) {
     const auto syms = doc_symbols.Get();
     for (std::size_t i = 0; i < syms.size(); ++i) {
       const auto& s = syms[i];
-      if (!matches_subsequence(needle, s.name)) {
-        continue;
+      int sc = 0;
+      if (!needle.empty()) {
+        const auto m = ScoreFuzzyMatch(needle, s.name);
+        if (!m) {
+          continue;
+        }
+        sc = *m;
       }
       std::string container;
       if (s.parent_index >= 0 && static_cast<std::size_t>(s.parent_index) < syms.size()) {
@@ -3604,15 +3766,23 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
           .kind = s.kind,
           .uri = active_uri,
           .pos = s.selection_range.start,
+          .score = sc,
       });
-      if (items.size() >= 80U) break;
     }
   } else {
     const auto syms = ws_symbols.Get();
     for (const auto& s : syms) {
-      if (!needle.empty() && !matches_subsequence(needle, s.name) &&
-          !matches_subsequence(needle, s.container_name)) {
-        continue;
+      int sc = 0;
+      if (!needle.empty()) {
+        std::optional<int> best;
+        if (auto m = ScoreFuzzyMatch(needle, s.name)) best = *m + 150;
+        if (auto m = ScoreFuzzyMatch(needle, s.container_name)) {
+          if (!best || *m > *best) best = *m;
+        }
+        if (!best) {
+          continue;
+        }
+        sc = *best;
       }
       const std::string rel = ui::RelativePathForUri(runtime, s.location.uri);
       std::string secondary = s.container_name;
@@ -3624,13 +3794,31 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
           .kind = s.kind,
           .uri = s.location.uri,
           .pos = s.location.range.start,
+          .score = sc,
       });
-      if (items.size() >= 80U) break;
     }
+  }
+  if (!needle.empty()) {
+    std::stable_sort(items.begin(), items.end(), [](const SymbolMatchItem& a, const SymbolMatchItem& b) {
+      return a.score > b.score;
+    });
+  }
+  if (items.size() > 80U) {
+    items.resize(80U);
   }
 
   const std::size_t count = items.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  Lifecycle(
+      [list_scroll, active_idx, count] {
+        if (count > 0U) {
+          EnsurePaletteRowVisible(list_scroll, active_idx, 30.0F);
+        }
+      },
+      active_idx,
+      count
+  );
 
   auto jump_selected = [runtime, wb, tasks, items, active_idx] {
     if (items.empty() || active_idx >= items.size()) {
@@ -3709,9 +3897,10 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
               mode_chip("#", SymbolPickerMode::Workspace),
               TextField(query)
                   .Placeholder(placeholder)
-                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                  .OnChanged([query, selected_idx, list_scroll](const TextEditingValue& next) {
                     query = next;
                     selected_idx = 0U;
+                    (void)list_scroll.ScrollTo(0.0F);
                   })
                   .OnSubmitted(jump_selected)
                   .With(focus, Grow()),
@@ -3731,6 +3920,7 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
                                   .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
                                         Spacing(1.0F),
                                         CrossAlign(CrossAxisAlignment::Stretch)))
+                       .Controller(list_scroll)
                        .With(Frame{.max_height = 340.0F}, ScrollBar())),
         Divider(),
         Row {
@@ -3778,6 +3968,16 @@ View SymbolPickerOverlay(std::shared_ptr<IdeRuntime> runtime) {
           selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
           return true;
         }
+        if (ev.key == Key::PageDown && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = std::min(count - 1U, cur + 8U);
+          return true;
+        }
+        if (ev.key == Key::PageUp && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = cur > 8U ? (cur - 8U) : 0U;
+          return true;
+        }
         if (ev.key == Key::Enter && count > 0) {
           jump_selected();
           return true;
@@ -3800,8 +4000,10 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
 
+  const float row_h = is_m3 ? 32.0F : 30.0F;
   auto query = UseState(TextEditingValue{});
   auto selected_idx = UseState<std::size_t>(0);
+  auto list_scroll = UseScrollController();
   auto recents = UseState<std::vector<RecentEntry>>({});
   auto focus = UseViewHandle();
   auto tasks = UseTaskScope();
@@ -3820,27 +4022,46 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
     return [] {};
   });
 
-  auto lower_ascii = [](std::string_view s) {
-    std::string out(s);
-    for (char& c : out) {
-      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-  };
-  const std::string needle = lower_ascii(query->text);
+  const std::string needle = LowerAscii(query->text);
   const auto all_recents = recents.Get();
-  std::vector<RecentEntry> filtered;
+  std::vector<std::pair<RecentEntry, int>> scored;
   for (const auto& entry : all_recents) {
     const std::string disp_path = ui::DisplayPathForUri(entry.uri);
-    if (!needle.empty() && lower_ascii(entry.display_name).find(needle) == std::string::npos &&
-        lower_ascii(disp_path).find(needle) == std::string::npos) {
-      continue;
+    int sc = 0;
+    if (!needle.empty()) {
+      std::optional<int> best;
+      if (auto m = ScoreFuzzyMatch(needle, entry.display_name)) best = *m + 150;
+      if (auto m = ScoreFuzzyMatch(needle, disp_path)) {
+        if (!best || *m > *best) best = *m;
+      }
+      if (!best) {
+        continue;
+      }
+      sc = *best;
     }
-    filtered.push_back(entry);
+    scored.emplace_back(entry, sc);
+  }
+  if (!needle.empty()) {
+    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+  }
+  std::vector<RecentEntry> filtered;
+  filtered.reserve(scored.size());
+  for (auto& p : scored) {
+    filtered.push_back(std::move(p.first));
   }
 
   const std::size_t count = filtered.size();
   const std::size_t active_idx = count == 0 ? 0U : std::min<std::size_t>(selected_idx, count - 1);
+
+  Lifecycle(
+      [list_scroll, active_idx, count, row_h] {
+        if (count > 0U) {
+          EnsurePaletteRowVisible(list_scroll, active_idx, row_h);
+        }
+      },
+      active_idx,
+      count
+  );
 
   auto open_entry = [runtime, wb, tasks](RecentEntry entry) {
     wb->SetRecentPickerVisible(false);
@@ -3910,9 +4131,10 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
               TextField(query)
                   .Placeholder(ui::UseIdeString(::huxerui_ide::strings::recent_placeholder,
                                                 "Filter recent workspaces and files..."))
-                  .OnChanged([query, selected_idx](const TextEditingValue& next) {
+                  .OnChanged([query, selected_idx, list_scroll](const TextEditingValue& next) {
                     query = next;
                     selected_idx = 0U;
+                    (void)list_scroll.ScrollTo(0.0F);
                   })
                   .OnSubmitted(open_selected)
                   .With(focus, Grow()),
@@ -3933,6 +4155,7 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
                                   .With(Padding(EdgeInsets::Symmetric(6.0F, 6.0F)),
                                         Spacing(1.0F),
                                         CrossAlign(CrossAxisAlignment::Stretch)))
+                       .Controller(list_scroll)
                        .With(Frame{.max_height = 340.0F}, ScrollBar())),
         Divider(),
         Row {
@@ -3978,6 +4201,16 @@ View OpenRecentOverlay(std::shared_ptr<IdeRuntime> runtime) {
         if (ev.key == Key::ArrowUp && count > 0) {
           const std::size_t cur = selected_idx;
           selected_idx = (cur == 0) ? (count - 1) : (cur - 1);
+          return true;
+        }
+        if (ev.key == Key::PageDown && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = std::min(count - 1U, cur + 8U);
+          return true;
+        }
+        if (ev.key == Key::PageUp && count > 0 && ev.modifiers == KeyModifiers{}) {
+          const std::size_t cur = selected_idx;
+          selected_idx = cur > 8U ? (cur - 8U) : 0U;
           return true;
         }
         if (ev.key == Key::Enter && count > 0) {

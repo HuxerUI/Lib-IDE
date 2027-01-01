@@ -79,6 +79,7 @@ struct EditorPaneBinding final {
   bool applying_external_sync = false;
   bool dark_theme = false;
   bool ready = false;
+  std::function<void()> on_find_summary_sync;
 };
 
 std::uint32_t MapSemanticTokenStyleId(sdk::SemanticTokenKind kind, std::uint32_t modifiers) {
@@ -1724,12 +1725,25 @@ View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::
   const auto plus_icon = ResolveIdeIcon("plus", 12.0F);
   const auto spark_icon = ResolveIdeIcon("sparkles", 11.5F);
   const auto close_icon = ResolveIdeIcon("close", 11.5F);
+  const auto menu = UseMenu();
+  const auto clipboard = TryUseClipboard();
 
   std::vector<View> sections;
+  std::string hover_copy_text;
+  auto append_copy_part = [&hover_copy_text](std::string_view part) {
+    if (part.empty()) {
+      return;
+    }
+    if (!hover_copy_text.empty()) {
+      hover_copy_text += "\n\n";
+    }
+    hover_copy_text.append(part);
+  };
 
   namespace s = ::huxerui_ide::strings;
   if (hover_state->debug_eval) {
     const auto& ev = *hover_state->debug_eval;
+    append_copy_part(ev.expression + " = " + ev.value + (ev.type.empty() ? "" : (" (" + ev.type + ")")));
     const std::string add_watch_tip = UseIdeFormat(StringVariant::Format(s::editor_add_watch_fmt, ev.expression),
         "Add '" + ev.expression + "' to Watch");
     sections.push_back(
@@ -1772,6 +1786,7 @@ View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::
     std::vector<View> diag_cards;
     diag_cards.reserve(hover_state->diagnostics.size() + 1U);
     for (const auto& d : hover_state->diagnostics) {
+      append_copy_part(d.message);
       const Color accent =
           d.severity == sdk::DiagnosticSeverity::Error
               ? pal.git_deleted
@@ -1849,6 +1864,7 @@ View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::
   }
 
   if (!hover_state->markdown.empty()) {
+    append_copy_part(hover_state->markdown);
     if (!sections.empty()) {
       sections.push_back(Column {}.With(Frame{.height = 1.0F}, Background{pal.hairline}));
     }
@@ -1880,7 +1896,7 @@ View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::
   }
 
   View body = ScrollView(Column(std::move(sections)).With(Spacing(7.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-                  .With(Frame{.max_height = 280.0F});
+                  .With(Frame{.max_height = 280.0F}, ScrollBar());
 
   View card_content = std::move(body);
   if (!hover_state->from_mouse && close_icon) {
@@ -1904,6 +1920,18 @@ View EditorHoverCard(std::shared_ptr<IdeRuntime> runtime, std::string uri, std::
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 6.0F : 9.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.50F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 20.0F}
   ).Key("editor-hover-card");
+
+  if (!hover_copy_text.empty()) {
+    card = std::move(card).On<ViewEvents::ContextMenuRequested>(
+        [runtime, menu, clipboard, text = std::move(hover_copy_text)](Point pt) {
+          namespace s = ::huxerui_ide::strings;
+          std::vector<MenuEntry> entries;
+          entries.push_back(MakeIdeMenuItem(
+              "copy", GetIdeString(runtime.get(), s::editor_hover_copy, "Copy Hover Details"),
+              [runtime, clipboard, text] { CopyTextWithFeedback(runtime, clipboard, text, "hover details"); }));
+          menu.ShowAt(pt, std::move(entries));
+        });
+  }
 
   if (on_card_hover) {
     card = std::move(card).On<ViewEvents::Hover>([on_card_hover](const HoverEvent& ev) {
@@ -1985,16 +2013,23 @@ View EditorSignatureHelpCard(std::optional<SignatureOverlayPayload> sig_state,
 
   View overload_controls;
   if (sig_count > 1U) {
+    namespace s = ::huxerui_ide::strings;
+    const std::string prev_overload_tip = UseIdeString(s::editor_sig_prev_overload, "Previous Overload (↑)");
+    const std::string next_overload_tip = UseIdeString(s::editor_sig_next_overload, "Next Overload (↓)");
     overload_controls = Row {
-      up_icon ? View(IconButton(*up_icon, "Previous Overload").OnClick([on_select_signature, active_idx, sig_count] {
-                  on_select_signature(active_idx == 0U ? (sig_count - 1U) : (active_idx - 1U));
-                }))
+      up_icon ? View(IconButton(*up_icon, prev_overload_tip)
+                         .With(Tooltip(prev_overload_tip))
+                         .OnClick([on_select_signature, active_idx, sig_count] {
+                           on_select_signature(active_idx == 0U ? (sig_count - 1U) : (active_idx - 1U));
+                         }))
               : View{},
       Text(std::to_string(active_idx + 1U) + "/" + std::to_string(sig_count))
           .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text}),
-      down_icon ? View(IconButton(*down_icon, "Next Overload").OnClick([on_select_signature, active_idx, sig_count] {
-                    on_select_signature((active_idx + 1U) % sig_count);
-                  }))
+      down_icon ? View(IconButton(*down_icon, next_overload_tip)
+                           .With(Tooltip(next_overload_tip))
+                           .OnClick([on_select_signature, active_idx, sig_count] {
+                             on_select_signature((active_idx + 1U) % sig_count);
+                           }))
                 : View{},
     }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center));
   }
@@ -2026,6 +2061,22 @@ View EditorSignatureHelpCard(std::optional<SignatureOverlayPayload> sig_state,
   ).Key("editor-signature-help-card");
 }
 
+void EnsureOverlayRowVisible(const ScrollController& ctrl, std::size_t index, float row_height,
+    float spacing = 2.0F) {
+  const ScrollMetrics m = ctrl.Metrics();
+  if (m.viewport_extent <= 0.0F) {
+    return;
+  }
+  const float stride = row_height + spacing;
+  const float top = static_cast<float>(index) * stride;
+  const float bottom = top + row_height;
+  if (top < m.offset) {
+    (void)ctrl.ScrollTo(top);
+  } else if (bottom > m.offset + m.viewport_extent) {
+    (void)ctrl.ScrollTo(std::max(0.0F, bottom - m.viewport_extent));
+  }
+}
+
 [[huxerui::composable]]
 View EditorLocationsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<LocationsOverlayPayload> state,
     std::function<void()> on_close) {
@@ -2040,55 +2091,102 @@ View EditorLocationsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<Loca
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
+  auto selected_idx = UseState<std::size_t>(0U);
+  auto list_scroll = UseScrollController();
+  auto focus = UseViewHandle();
+
+  const std::size_t count = state->locations.size();
+  const std::size_t active_idx = count == 0U ? 0U : std::min<std::size_t>(selected_idx, count - 1U);
+
+  Lifecycle(
+      [focus, selected_idx, list_scroll] {
+        selected_idx = 0U;
+        (void)list_scroll.ScrollTo(0.0F);
+        focus.RequestFocus();
+      },
+      state->title,
+      count
+  );
+  Lifecycle(
+      [list_scroll, active_idx, count] {
+        if (count > 0U) {
+          EnsureOverlayRowVisible(list_scroll, active_idx, 26.0F, 2.0F);
+        }
+      },
+      active_idx,
+      count
+  );
+
+  auto jump_to = [runtime, tasks, on_close](const sdk::Location& loc) {
+    on_close();
+    tasks.Launch([runtime, loc]() -> Task<void> {
+      (void)co_await runtime->OpenFileAtPositionAsync(loc.uri, loc.range.start);
+    });
+  };
 
   std::vector<View> rows;
-  rows.reserve(state->locations.size());
-  for (std::size_t i = 0; i < state->locations.size(); ++i) {
+  rows.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
     const sdk::Location loc = state->locations[i];
+    const bool is_sel = (i == active_idx);
     const std::string rel = RelativePathForUri(runtime, loc.uri);
     const std::string pos_str =
         std::to_string(loc.range.start.line + 1U) + ":" + std::to_string(loc.range.start.column + 1U);
     rows.push_back(
-        Row {
-          Text(rel)
-              .Style(TextStyle{.font = Font::System(12.0F), .foreground = theme.colors.on_surface})
-              .LineLimit(1)
-              .Overflow(TextOverflow::Ellipsis)
-              .With(Grow()),
-          Text(pos_str)
-              .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
-              .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
-        }.With(
-            Frame{.height = 26.0F},
-            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-            Spacing(8.0F),
-            CrossAlign(CrossAxisAlignment::Center),
-            CornerRadius(5.0F),
-            PointerCursor(PointerCursorKind::Hand)
-        )
+        WithOptionalTooltip(
+            Row {
+              Text(rel)
+                  .Style(TextStyle{.font = Font::System(12.0F).WithWeight(is_sel ? FontWeight::Medium : FontWeight::Regular),
+                                   .foreground = theme.colors.on_surface})
+                  .LineLimit(1)
+                  .Overflow(TextOverflow::StartEllipsis)
+                  .With(Grow()),
+              Text(pos_str)
+                  .Style(TextStyle{.font = Font::Monospace(10.5F), .foreground = pal.muted_text})
+                  .With(Padding(EdgeInsets::Symmetric(5.0F, 0.5F)), Background{pal.hover_bg}, CornerRadius(4.0F)),
+            }.With(
+                Frame{.height = 26.0F},
+                Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background{is_sel ? pal.active_bg : Color::Transparent()},
+                CornerRadius(5.0F),
+                PointerCursor(PointerCursorKind::Hand)
+            )
+                .OnClick([jump_to, loc] { jump_to(loc); })
+                .On<ViewEvents::Hover>([selected_idx, i](const HoverEvent& ev) {
+                  if (ev.type == HoverEventType::Enter) {
+                    selected_idx = i;
+                  }
+                }),
+            rel + ":" + pos_str)
             .Key("loc-item-" + std::to_string(i))
-            .OnClick([runtime, tasks, loc, on_close] {
-              on_close();
-              tasks.Launch([runtime, loc]() -> Task<void> {
-                (void)co_await runtime->OpenFileAtPositionAsync(loc.uri, loc.range.start);
-              });
-            })
     );
   }
 
+  namespace s = ::huxerui_ide::strings;
+  const std::string close_label = UseIdeString(s::common_close, "Close");
   return Column {
     Row {
-      Text(state->title + " (" + std::to_string(state->locations.size()) + ")")
+      Text(state->title + " (" + std::to_string(count) + ")")
           .Style(TextStyle{.font = Font::System(11.5F).WithWeight(FontWeight::SemiBold),
                            .foreground = theme.colors.on_surface})
           .With(Grow()),
-      close_icon ? View(IconButton(*close_icon, "Close").OnClick(on_close))
-                 : View(Button("Close").OnClick(on_close)),
+      close_icon ? View(IconButton(*close_icon, close_label).OnClick(on_close))
+                 : View(Button(close_label).OnClick(on_close)),
     }.With(CrossAlign(CrossAxisAlignment::Center)),
     Divider(),
     ScrollView(Column(std::move(rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Frame{.max_height = 220.0F}),
+        .Controller(list_scroll)
+        .With(Frame{.max_height = 220.0F}, ScrollBar()),
+    count > 0U
+        ? View(Text(UseIdeString(s::editor_locations_nav_hint, "↑↓ select · ↵ jump · esc close"))
+                   .Style(TextStyle{.font = Font::System(10.0F), .foreground = pal.muted_text})
+                   .With(Padding(EdgeInsets{.top = 2.0F, .right = 4.0F, .bottom = 0.0F, .left = 4.0F})))
+        : View{},
   }.With(
+      focus,
+      Focusable(),
       Frame{.width = 380.0F, .max_width = 460.0F},
       Padding(EdgeInsets::All(8.0F)),
       Spacing(6.0F),
@@ -2097,7 +2195,41 @@ View EditorLocationsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<Loca
       Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
-  ).Key("editor-locations-card");
+  )
+      .Key("editor-locations-card")
+      .On<ViewEvents::KeyIntercept>(
+          [selected_idx, count, locations = state->locations, active_idx, jump_to, on_close](const KeyEvent& ev) {
+            if (ev.type != KeyEventType::Down) {
+              return false;
+            }
+            if (ev.key == Key::Escape) {
+              on_close();
+              return true;
+            }
+            if (ev.key == Key::ArrowDown && count > 0U) {
+              selected_idx = (static_cast<std::size_t>(selected_idx) + 1U) % count;
+              return true;
+            }
+            if (ev.key == Key::ArrowUp && count > 0U) {
+              const std::size_t cur = selected_idx;
+              selected_idx = (cur == 0U) ? (count - 1U) : (cur - 1U);
+              return true;
+            }
+            if (ev.key == Key::PageDown && count > 0U && ev.modifiers == KeyModifiers{}) {
+              selected_idx = std::min(count - 1U, static_cast<std::size_t>(selected_idx) + 6U);
+              return true;
+            }
+            if (ev.key == Key::PageUp && count > 0U && ev.modifiers == KeyModifiers{}) {
+              const std::size_t cur = selected_idx;
+              selected_idx = cur > 6U ? (cur - 6U) : 0U;
+              return true;
+            }
+            if (ev.key == Key::Enter && count > 0U && active_idx < locations.size()) {
+              jump_to(locations[active_idx]);
+              return true;
+            }
+            return false;
+          });
 }
 
 [[huxerui::composable]]
@@ -2110,54 +2242,96 @@ View EditorCodeActionsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<st
   const ThemeSpec& theme = UseTheme();
   const bool dark = theme.brightness == ThemeBrightness::Dark;
   const auto pal = ResolveIdePalette(wb_style, theme);
-  const auto tasks = UseTaskScope();
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
   const auto close_icon = ResolveIdeIcon("close", 13.0F);
   const auto spark_icon = ResolveIdeIcon("sparkles", 13.0F);
+  auto selected_idx = UseState<std::size_t>(0U);
+  auto list_scroll = UseScrollController();
+  auto focus = UseViewHandle();
+
+  const std::size_t count = actions->size();
+  std::size_t preferred_idx = 0U;
+  for (std::size_t i = 0; i < count; ++i) {
+    if ((*actions)[i].is_preferred) {
+      preferred_idx = i;
+      break;
+    }
+  }
+  const std::size_t active_idx = count == 0U ? 0U : std::min<std::size_t>(selected_idx, count - 1U);
+
+  Lifecycle(
+      [focus, selected_idx, list_scroll, preferred_idx] {
+        selected_idx = preferred_idx;
+        (void)list_scroll.ScrollTo(0.0F);
+        focus.RequestFocus();
+      },
+      count
+  );
+  Lifecycle(
+      [list_scroll, active_idx, count] {
+        if (count > 0U) {
+          EnsureOverlayRowVisible(list_scroll, active_idx, 26.0F, 2.0F);
+        }
+      },
+      active_idx,
+      count
+  );
+
+  auto apply_action = [runtime, on_close](const sdk::CodeAction& act) {
+    on_close();
+    namespace s = ::huxerui_ide::strings;
+    detail::RuntimeInternal::RequestApplyWorkspaceEditsInteractive(
+        *runtime, act.edits, act.title, [runtime, title = act.title](std::size_t) {
+          if (runtime->Languages()->CanUndoWorkspaceEdit()) {
+            runtime->Workbench()->SetStatusMessageWithAction(
+                StringVariant::Format(s::msg_quick_fix_applied_fmt, title), s::status_action_undo,
+                [runtime] { detail::RuntimeInternal::RequestUndoWorkspaceEditInteractive(*runtime); }, false);
+          } else {
+            runtime->Workbench()->SetStatusMessage(
+                StringVariant::Format(s::msg_quick_fix_applied_fmt, title), false);
+          }
+        });
+  };
 
   std::vector<View> rows;
-  rows.reserve(actions->size());
-  for (std::size_t i = 0; i < actions->size(); ++i) {
+  rows.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
     const sdk::CodeAction act = (*actions)[i];
+    const bool is_sel = (i == active_idx);
     rows.push_back(
-        Row {
-          spark_icon
-              ? View(Image(*spark_icon)
-                         .Tint(act.is_preferred ? theme.colors.primary : pal.muted_text)
-                         .With(Frame{.width = 13.0F, .height = 13.0F}))
-              : View{},
-          Text(act.title)
-              .Style(TextStyle{.font = Font::System(12.0F).WithWeight(act.is_preferred ? FontWeight::Medium
-                                                                                       : FontWeight::Regular),
-                               .foreground = theme.colors.on_surface})
-              .LineLimit(1)
-              .Overflow(TextOverflow::Ellipsis)
-              .With(Grow()),
-        }.With(
-            Frame{.height = 26.0F},
-            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-            Spacing(6.0F),
-            CrossAlign(CrossAxisAlignment::Center),
-            CornerRadius(5.0F),
-            PointerCursor(PointerCursorKind::Hand)
-        )
+        WithOptionalTooltip(
+            Row {
+              spark_icon
+                  ? View(Image(*spark_icon)
+                             .Tint((act.is_preferred || is_sel) ? theme.colors.primary : pal.muted_text)
+                             .With(Frame{.width = 13.0F, .height = 13.0F}))
+                  : View{},
+              Text(act.title)
+                  .Style(TextStyle{.font = Font::System(12.0F).WithWeight((act.is_preferred || is_sel)
+                                                                              ? FontWeight::Medium
+                                                                              : FontWeight::Regular),
+                                   .foreground = theme.colors.on_surface})
+                  .LineLimit(1)
+                  .Overflow(TextOverflow::Ellipsis)
+                  .With(Grow()),
+            }.With(
+                Frame{.height = 26.0F},
+                Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+                Spacing(6.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background{is_sel ? pal.active_bg : Color::Transparent()},
+                CornerRadius(5.0F),
+                PointerCursor(PointerCursorKind::Hand)
+            )
+                .OnClick([apply_action, act] { apply_action(act); })
+                .On<ViewEvents::Hover>([selected_idx, i](const HoverEvent& ev) {
+                  if (ev.type == HoverEventType::Enter) {
+                    selected_idx = i;
+                  }
+                }),
+            act.title)
             .Key("code-action-item-" + std::to_string(i))
-            .OnClick([runtime, act, on_close] {
-              on_close();
-              namespace s = ::huxerui_ide::strings;
-              detail::RuntimeInternal::RequestApplyWorkspaceEditsInteractive(
-                  *runtime, act.edits, act.title, [runtime, title = act.title](std::size_t) {
-                    if (runtime->Languages()->CanUndoWorkspaceEdit()) {
-                      runtime->Workbench()->SetStatusMessageWithAction(
-                          StringVariant::Format(s::msg_quick_fix_applied_fmt, title), s::status_action_undo,
-                          [runtime] { detail::RuntimeInternal::RequestUndoWorkspaceEditInteractive(*runtime); }, false);
-                    } else {
-                      runtime->Workbench()->SetStatusMessage(
-                          StringVariant::Format(s::msg_quick_fix_applied_fmt, title), false);
-                    }
-                  });
-            })
     );
   }
 
@@ -2174,8 +2348,16 @@ View EditorCodeActionsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<st
     }.With(CrossAlign(CrossAxisAlignment::Center)),
     Divider(),
     ScrollView(Column(std::move(rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Frame{.max_height = 200.0F}),
+        .Controller(list_scroll)
+        .With(Frame{.max_height = 200.0F}, ScrollBar()),
+    count > 0U
+        ? View(Text(UseIdeString(s::editor_overlay_nav_hint, "↑↓ select · ↵ apply · esc close"))
+                   .Style(TextStyle{.font = Font::System(10.0F), .foreground = pal.muted_text})
+                   .With(Padding(EdgeInsets{.top = 2.0F, .right = 4.0F, .bottom = 0.0F, .left = 4.0F})))
+        : View{},
   }.With(
+      focus,
+      Focusable(),
       Frame{.width = 340.0F, .max_width = 420.0F},
       Padding(EdgeInsets::All(8.0F)),
       Spacing(6.0F),
@@ -2184,12 +2366,37 @@ View EditorCodeActionsCard(std::shared_ptr<IdeRuntime> runtime, std::optional<st
       Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
-  ).Key("editor-code-actions-card");
+  )
+      .Key("editor-code-actions-card")
+      .On<ViewEvents::KeyIntercept>(
+          [selected_idx, count, action_list = *actions, active_idx, apply_action, on_close](const KeyEvent& ev) {
+            if (ev.type != KeyEventType::Down) {
+              return false;
+            }
+            if (ev.key == Key::Escape) {
+              on_close();
+              return true;
+            }
+            if (ev.key == Key::ArrowDown && count > 0U) {
+              selected_idx = (static_cast<std::size_t>(selected_idx) + 1U) % count;
+              return true;
+            }
+            if (ev.key == Key::ArrowUp && count > 0U) {
+              const std::size_t cur = selected_idx;
+              selected_idx = (cur == 0U) ? (count - 1U) : (cur - 1U);
+              return true;
+            }
+            if (ev.key == Key::Enter && count > 0U && active_idx < action_list.size()) {
+              apply_action(action_list[active_idx]);
+              return true;
+            }
+            return false;
+          });
 }
 
 [[huxerui::composable]]
 View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State<bool> open_state,
-    State<TextEditingValue> input_state, State<TextPosition> pos_state) {
+    State<TextEditingValue> input_state, State<TextPosition> pos_state, ViewHandle editor_focus) {
   if (!static_cast<bool>(open_state)) {
     return View{};
   }
@@ -2205,10 +2412,16 @@ View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State
 
   Lifecycle([focus] { focus.RequestFocus(); });
 
-  auto commit = [runtime, tasks, uri, open_state, input_state, pos_state] {
+  auto close_and_refocus = [open_state, editor_focus] {
+    open_state = false;
+    editor_focus.RequestFocus();
+  };
+
+  auto commit = [runtime, tasks, uri, open_state, input_state, pos_state, editor_focus] {
     const std::string next_name = input_state->text;
     const TextPosition pos = pos_state;
     open_state = false;
+    editor_focus.RequestFocus();
     if (next_name.empty()) {
       return;
     }
@@ -2250,7 +2463,7 @@ View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State
         .OnSubmitted(commit)
         .With(focus, Frame{.width = 200.0F}, Grow()),
     Button(UseIdeString(s::common_apply, "Apply")).OnClick(commit),
-    close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel")).OnClick([open_state] { open_state = false; }))
+    close_icon ? View(IconButton(*close_icon, UseIdeString(s::common_cancel, "Cancel")).OnClick(close_and_refocus))
                : View{},
   }.With(
       Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
@@ -2262,9 +2475,9 @@ View EditorRenameBar(std::shared_ptr<IdeRuntime> runtime, std::string uri, State
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   )
       .Key("editor-rename-bar")
-      .On<ViewEvents::KeyIntercept>([open_state](const KeyEvent& ev) {
+      .On<ViewEvents::KeyIntercept>([close_and_refocus](const KeyEvent& ev) {
         if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
-          open_state = false;
+          close_and_refocus();
           return true;
         }
         return false;
@@ -2742,10 +2955,12 @@ std::vector<DocumentChange> ConvertChanges(const ce::TextChangedEvent& event) {
 
 /// Floating top-right Find & Replace bar inside the active CodeEditor surface.
 [[huxerui::composable]]
-View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController controller, bool read_only) {
+View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController controller, bool read_only,
+    ViewHandle editor_focus, std::shared_ptr<EditorPaneBinding> pane_state) {
   const auto wb = runtime->Workbench();
   const bool visible = detail::WorkbenchInternal::ObservableFindBarVisible(*wb);
   const bool replace_mode = detail::WorkbenchInternal::ObservableFindBarReplaceMode(*wb);
+  const std::uint64_t focus_rev = detail::WorkbenchInternal::ObservableFindBarFocusRevision(*wb);
   if (!visible) {
     return View{};
   }
@@ -2756,6 +2971,8 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   const auto pal = ResolveIdePalette(wb_style, theme);
   const bool is_m3 = wb_style.control_chrome == IdeControlChrome::MaterialTonal;
   const bool is_flat = wb_style.control_chrome == IdeControlChrome::FlatCompact;
+  const std::uint64_t cmd_rev = runtime->Commands()->ObservableRevision();
+  (void)cmd_rev;
 
   auto find_val = UseState(TextEditingValue{});
   auto replace_val = UseState(TextEditingValue{});
@@ -2764,9 +2981,16 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   auto use_regex = UseState(false);
   auto match_label = UseState<std::string>(std::string{});
   auto match_error = UseState(false);
+  auto replace_focused = UseState(false);
   auto find_focus = UseViewHandle();
+  auto replace_focus = UseViewHandle();
 
-  auto update_match_summary = [controller, match_label, match_error](const std::string& pattern) {
+  namespace s = ::huxerui_ide::strings;
+  const std::string lbl_no_results = UseIdeString(s::editor_find_no_results, "No results");
+  const std::string lbl_invalid_regex = UseIdeString(s::editor_find_invalid_regex, "Invalid regex");
+
+  auto update_match_summary = [controller, match_label, match_error, lbl_no_results,
+                               lbl_invalid_regex](const std::string& pattern) {
     if (pattern.empty()) {
       match_label = std::string{};
       match_error = false;
@@ -2779,10 +3003,10 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       return;
     }
     if (st->status == ce::SearchStatus::FAILED) {
-      match_label = "Invalid regex";
+      match_label = lbl_invalid_regex;
       match_error = true;
     } else if (st->match_count == 0) {
-      match_label = "No results";
+      match_label = lbl_no_results;
       match_error = true;
     } else {
       const std::int32_t idx = st->current_index >= 0 ? (st->current_index + 1) : 0;
@@ -2807,17 +3031,53 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
     update_match_summary(pattern);
   };
 
-  Lifecycle([controller, find_focus, find_val, case_sensitive, whole_word, use_regex, run_search] {
-    // Seed Find box with the current selection (if single-line and compact), pre-selected for easy overwrite.
-    const std::string selected = controller.GetSelectedText();
-    if (!selected.empty() && selected.size() <= 120 && selected.find('\n') == std::string::npos) {
-      find_val = TextEditingValueSelectAll(selected);
-      run_search(selected, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
-                 static_cast<bool>(use_regex));
+  // Register live sync hook so global Find Next / Find Previous shortcuts refresh the match badge.
+  Lifecycle([controller, pane_state, find_val, update_match_summary]() -> std::function<void()> {
+    if (pane_state) {
+      pane_state->on_find_summary_sync = [find_val, update_match_summary] {
+        update_match_summary(find_val->text);
+      };
     }
-    find_focus.RequestFocus();
-    return [controller] { (void)controller.ClearSearch(); };
+    return [controller, pane_state] {
+      if (pane_state) {
+        pane_state->on_find_summary_sync = nullptr;
+      }
+      (void)controller.ClearSearch();
+    };
   });
+
+  // Seed / re-focus cleanly whenever Find or Replace is invoked (including when already open).
+  Lifecycle(
+      [controller, find_focus, replace_focus, find_val, replace_val, replace_focused, case_sensitive, whole_word,
+       use_regex, run_search, replace_mode, read_only] {
+        const std::string selected = controller.GetSelectedText();
+        const bool compact_sel = !selected.empty() && selected.size() <= 120 && selected.find('\n') == std::string::npos;
+        if (compact_sel && selected != find_val->text) {
+          find_val = TextEditingValueSelectAll(selected);
+          run_search(selected, static_cast<bool>(case_sensitive), static_cast<bool>(whole_word),
+                     static_cast<bool>(use_regex));
+          replace_focused = false;
+          find_focus.RequestFocus();
+        } else if (replace_mode && !read_only && !find_val->text.empty()) {
+          replace_val = TextEditingValueSelectAll(replace_val->text);
+          replace_focused = true;
+          replace_focus.RequestFocus();
+        } else {
+          if (!find_val->text.empty()) {
+            find_val = TextEditingValueSelectAll(find_val->text);
+          }
+          replace_focused = false;
+          find_focus.RequestFocus();
+        }
+      },
+      focus_rev
+  );
+
+  auto close_find_bar = [wb, controller, editor_focus] {
+    (void)controller.ClearSearch();
+    wb->SetFindBarVisible(false);
+    editor_focus.RequestFocus();
+  };
 
   const auto chev_icon = ResolveIdeIcon(replace_mode ? "chevron_down" : "chevron_right", 13.0F);
   const auto prev_icon = ResolveIdeIcon("arrow_up", 13.5F);
@@ -2828,12 +3088,17 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
   const std::string badge_text = match_label;
   const bool has_err = match_error;
 
-  namespace s = ::huxerui_ide::strings;
   const std::string replace_label = UseIdeString(s::common_replace, "Replace");
   const std::string replace_all_label = UseIdeString(s::common_replace_all, "Replace All");
   const std::string toggle_replace_label = UseIdeString(s::search_toggle_replace, "Toggle Replace");
-  const std::string prev_match_tip = UseIdeString(s::editor_prev_match, "Previous Match (Shift+Enter)");
-  const std::string next_match_tip = UseIdeString(s::editor_next_match, "Next Match (Enter)");
+  const std::string prev_sc = runtime->Commands()->ShortcutLabel("ide.edit.findPrevious");
+  const std::string next_sc = runtime->Commands()->ShortcutLabel("ide.edit.findNext");
+  const std::string prev_base = UseIdeString(s::editor_prev_match_base, "Previous Match");
+  const std::string next_base = UseIdeString(s::editor_next_match_base, "Next Match");
+  const std::string prev_match_tip =
+      prev_sc.empty() ? (prev_base + " (Shift+Enter)") : (prev_base + " (Shift+Enter / " + prev_sc + ")");
+  const std::string next_match_tip =
+      next_sc.empty() ? (next_base + " (Enter)") : (next_base + " (Enter / " + next_sc + ")");
   const std::string close_find_tip = UseIdeString(s::editor_close_find, "Close (Esc)");
 
   View replace_row;
@@ -2847,7 +3112,11 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
             (void)controller.ReplaceCurrentSearchMatch(replace_val->text);
             update_match_summary(find_val->text);
           })
-          .With(Grow()),
+          .With(replace_focus, Grow())
+          .On<ViewEvents::FocusChanged>([replace_focused](bool focused) {
+            if (focused) replace_focused = true;
+          })
+          .Key("editor-replace-input"),
       rep_icon ? View(IconButton(*rep_icon, replace_label)
                           .With(Tooltip(replace_label))
                           .OnClick([controller, replace_val, find_val, update_match_summary] {
@@ -2889,7 +3158,11 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
             (void)controller.FindNextSearchMatch();
             update_match_summary(find_val->text);
           })
-          .With(find_focus, Frame{.width = 190.0F}, Grow()),
+          .With(find_focus, Frame{.width = 190.0F}, Grow())
+          .On<ViewEvents::FocusChanged>([replace_focused](bool focused) {
+            if (focused) replace_focused = false;
+          })
+          .Key("editor-find-input"),
       IdeIconToggle(
           "case_sensitive",
           static_cast<bool>(case_sensitive),
@@ -2929,7 +3202,10 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
                      .Style(TextStyle{.font = Font::Monospace(11.0F),
                                       .foreground = has_err ? theme.colors.error : theme.colors.on_surface_variant})
                      .LineLimit(1)
-                     .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F)))),
+                     .With(Padding(EdgeInsets::Symmetric(5.0F, 1.5F)),
+                           Background{has_err ? WithAlpha(theme.colors.error, dark ? 0.18F : 0.10F)
+                                              : Color::Transparent()},
+                           CornerRadius(4.0F))),
       prev_icon ? View(IconButton(*prev_icon, prev_match_tip)
                            .With(Tooltip(prev_match_tip))
                            .OnClick([controller, find_val, update_match_summary] {
@@ -2946,10 +3222,7 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
                 : View{},
       close_icon ? View(IconButton(*close_icon, close_find_tip)
                             .With(Tooltip(close_find_tip))
-                            .OnClick([wb, controller] {
-                              (void)controller.ClearSearch();
-                              wb->SetFindBarVisible(false);
-                            }))
+                            .OnClick(close_find_bar))
                  : View{},
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     std::move(replace_row),
@@ -2958,27 +3231,48 @@ View EditorFindBar(std::shared_ptr<IdeRuntime> runtime, ce::EditorController con
       Spacing(5.0F),
       CrossAlign(CrossAxisAlignment::Stretch),
       Background{pal.elevated_bg},
-      Border(is_m3 ? pal.hairline : pal.strong_border, 1.0F),
+      Border(has_err ? WithAlpha(theme.colors.error, dark ? 0.55F : 0.45F)
+                     : (is_m3 ? pal.hairline : pal.strong_border),
+             1.0F),
       CornerRadius(is_m3 ? 12.0F : (is_flat ? 5.0F : 8.0F)),
       Shadow{.color = Color::Rgb(0, 0, 0, dark ? 0.48F : 0.14F), .offset = {0.0F, 6.0F}, .blur_radius = 18.0F}
   )
       .Key("editor-find-bar")
-      .On<ViewEvents::KeyIntercept>([wb, controller, find_val, update_match_summary](const KeyEvent& ev) {
-        if (ev.type != KeyEventType::Down) {
-          return false;
-        }
-        if (ev.key == Key::Escape) {
-          (void)controller.ClearSearch();
-          wb->SetFindBarVisible(false);
-          return true;
-        }
-        if (ev.key == Key::Enter && ev.modifiers.shift) {
-          (void)controller.FindPreviousSearchMatch();
-          update_match_summary(find_val->text);
-          return true;
-        }
-        return false;
-      });
+      .On<ViewEvents::KeyIntercept>(
+          [controller, find_val, replace_val, find_focus, replace_focus, replace_focused, replace_mode, read_only,
+           update_match_summary, close_find_bar](const KeyEvent& ev) {
+            if (ev.type != KeyEventType::Down) {
+              return false;
+            }
+            if (ev.key == Key::Escape) {
+              close_find_bar();
+              return true;
+            }
+            if (ev.key == Key::Tab && replace_mode && !read_only && !ev.modifiers.control && !ev.modifiers.alt &&
+                !ev.modifiers.meta) {
+              const bool to_replace = !static_cast<bool>(replace_focused) && !ev.modifiers.shift;
+              if (to_replace) {
+                replace_focused = true;
+                if (!replace_val->text.empty()) {
+                  replace_val = TextEditingValueSelectAll(replace_val->text);
+                }
+                replace_focus.RequestFocus();
+              } else {
+                replace_focused = false;
+                if (!find_val->text.empty()) {
+                  find_val = TextEditingValueSelectAll(find_val->text);
+                }
+                find_focus.RequestFocus();
+              }
+              return true;
+            }
+            if (ev.key == Key::Enter && ev.modifiers.shift) {
+              (void)controller.FindPreviousSearchMatch();
+              update_match_summary(find_val->text);
+              return true;
+            }
+            return false;
+          });
 }
 
 #endif // HUXERUI_IDE_HAS_CODEEDITOR
@@ -3023,6 +3317,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const auto tasks = UseTaskScope();
   const auto reg = runtime->Settings();
   const auto clipboard = TryUseClipboard();
+  const auto application = TryUseApplication();
 
   const auto wb_style = UseIdeWorkbenchStyle();
   const auto pal = ResolveIdePalette(wb_style, theme);
@@ -3123,6 +3418,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   auto rename_open = UseState(false);
   auto rename_input = UseState(TextEditingValue{});
   auto rename_pos = UseState(TextPosition{});
+  auto editor_focus = UseViewHandle();
 
   auto holder = UseState<std::shared_ptr<EditorPaneBinding>>(nullptr);
   if (!holder.Get()) {
@@ -3615,8 +3911,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     });
   };
 
-  auto dismiss_editor_overlays = [hover_overlay, signature_overlay, locations_overlay, code_actions_overlay,
-                                  rename_open]() -> bool {
+  auto dismiss_editor_overlays = [runtime, controller, editor_focus, hover_overlay, signature_overlay,
+                                  locations_overlay, code_actions_overlay, rename_open]() -> bool {
     bool dismissed = false;
     if (hover_overlay.Get().has_value()) {
       hover_overlay = std::nullopt;
@@ -3637,6 +3933,14 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     if (static_cast<bool>(rename_open)) {
       rename_open = false;
       dismissed = true;
+    }
+    if (!dismissed && runtime->Workbench()->IsFindBarVisible()) {
+      (void)controller.ClearSearch();
+      runtime->Workbench()->SetFindBarVisible(false);
+      dismissed = true;
+    }
+    if (dismissed) {
+      editor_focus.RequestFocus();
     }
     return dismissed;
   };
@@ -3846,6 +4150,30 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                   publish_git_gutter();
                   return true;
                 },
+            .find_next =
+                [runtime, controller, state]() {
+                  const auto st = controller.GetSearchState();
+                  if (st && !st->pattern.empty()) {
+                    (void)controller.FindNextSearchMatch();
+                    if (state->on_find_summary_sync) {
+                      state->on_find_summary_sync();
+                    }
+                  } else {
+                    runtime->Workbench()->SetFindBarVisible(true, false);
+                  }
+                },
+            .find_previous =
+                [runtime, controller, state]() {
+                  const auto st = controller.GetSearchState();
+                  if (st && !st->pattern.empty()) {
+                    (void)controller.FindPreviousSearchMatch();
+                    if (state->on_find_summary_sync) {
+                      state->on_find_summary_sync();
+                    }
+                  } else {
+                    runtime->Workbench()->SetFindBarVisible(true, false);
+                  }
+                },
             .dismiss_overlays = dismiss_editor_overlays,
         }
     );
@@ -3971,10 +4299,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
   const bool is_synthetic = doc->is_synthetic;
 
   View editor = ce::CodeEditor(controller, std::move(options))
-                    .With(Grow())
-                    .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, is_read_only,
-                                                           is_synthetic, publish_diagnostics, publish_debug,
-                                                           publish_git_gutter, refresh_conflicts] {
+                    .With(editor_focus, Grow())
+                    .On<ce::EditorEvents::DocumentLoaded>([runtime, uri, doc, controller, state, application,
+                                                           is_read_only, is_synthetic, publish_diagnostics,
+                                                           publish_debug, publish_git_gutter, refresh_conflicts] {
                       state->ready = true;
                       refresh_conflicts();
                       (void)controller.SetEditorIconProvider([](std::string_view icon_id) {
@@ -4005,7 +4333,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                            ext_lower == "inl" || ext_lower == "tpp" || ext_lower == "cpp" || ext_lower == "cc" ||
                            ext_lower == "cxx" || ext_lower == "c" || ext_lower == "mm" || ext_lower == "m");
                       (void)controller.SetContextMenuItemProvider(
-                          [runtime, state, is_read_only, is_synthetic, is_c_family](const ce::ContextMenuRequest& req) {
+                          [runtime, uri, state, application, is_read_only, is_synthetic,
+                           is_c_family](const ce::ContextMenuRequest& req) {
                             namespace s = ::huxerui_ide::strings;
                             std::vector<ce::ContextMenuSection> sections;
                             if (req.hit_target.type == ce::HitTargetType::DIFF_REMOVED_LINE) {
@@ -4133,15 +4462,25 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                                 },
                             });
                             const bool has_ws = !runtime->Workspace()->Snapshot().active_folder_uri.empty();
-                            sections.push_back(ce::ContextMenuSection{
-                                .items = {
-                                    {.id = "ide.copy_path", .label = GetIdeString(runtime.get(), s::tab_copy_path, "Copy Path")},
-                                    {.id = "ide.reveal", .label = GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer"), .enabled = has_ws},
-                                    {.id = "ide.cmd_palette",
-                                     .label = GetIdeString(runtime.get(), s::cmd_command_palette, "Command Palette..."),
-                                     .secondary_label = sc("ide.commandPalette")},
-                                },
+                            std::vector<ce::ContextMenuItem> file_items{
+                                {.id = "ide.copy_path", .label = GetIdeString(runtime.get(), s::tab_copy_path, "Copy Path")},
+                                {.id = "ide.reveal",
+                                 .label = GetIdeString(runtime.get(), s::tab_reveal_explorer, "Reveal in Explorer View"),
+                                 .enabled = has_ws && !is_synthetic},
+                            };
+                            if (CanRevealInFileManager(application)) {
+                              file_items.push_back({
+                                  .id = "ide.reveal_os",
+                                  .label = RevealInFileManagerLabel(runtime.get()),
+                                  .enabled = !is_synthetic && CanRevealUriInFileManager(application, uri),
+                              });
+                            }
+                            file_items.push_back({
+                                .id = "ide.cmd_palette",
+                                .label = GetIdeString(runtime.get(), s::cmd_command_palette, "Command Palette..."),
+                                .secondary_label = sc("ide.commandPalette"),
                             });
+                            sections.push_back(ce::ContextMenuSection{.items = std::move(file_items)});
                             return sections;
                           }
                       );
@@ -4157,7 +4496,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                       }
                     })
                     .On<ce::EditorEvents::ContextMenuItemClicked>(
-                        [runtime, uri, controller, clipboard](const ce::ContextMenuItemClickEvent& ev) {
+                        [runtime, uri, controller, clipboard, application](const ce::ContextMenuItemClickEvent& ev) {
                           const std::string& id = ev.item.id;
                           if (id == "ide.lang.def") {
                             (void)runtime->Commands()->Execute("ide.language.gotoDefinition");
@@ -4198,6 +4537,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                             CopyTextWithFeedback(runtime, clipboard, DisplayPathForUri(uri), "file path");
                           } else if (id == "ide.reveal") {
                             runtime->Workbench()->RevealInExplorer(uri);
+                          } else if (id == "ide.reveal_os") {
+                            RevealUriInFileManagerWithFeedback(runtime, application, uri);
                           } else if (id == "ide.cmd_palette") {
                             (void)runtime->Commands()->Execute("ide.commandPalette");
                           }
@@ -4276,7 +4617,7 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                             if (const auto hov = hover_overlay.Get(); hov && hov->from_mouse) {
                               state->hover_dismiss_task.Cancel();
                               state->hover_dismiss_task = tasks.Launch([state, hover_overlay]() -> Task<void> {
-                                co_await Delay(std::chrono::milliseconds{180});
+                                co_await Delay(std::chrono::milliseconds{280});
                                 if (!state->pointer_over_hover_card && !state->pointer_over_editor) {
                                   if (const auto cur = hover_overlay.Get(); cur && cur->from_mouse) {
                                     hover_overlay = std::nullopt;
@@ -4299,7 +4640,15 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                             state->hover_dwell_task.Cancel();
                             ++state->hover_generation;
                             if (const auto hov = hover_overlay.Get(); hov && hov->from_mouse) {
-                              hover_overlay = std::nullopt;
+                              state->hover_dismiss_task.Cancel();
+                              state->hover_dismiss_task = tasks.Launch([state, hover_overlay]() -> Task<void> {
+                                co_await Delay(std::chrono::milliseconds{240});
+                                if (!state->pointer_over_hover_card && !state->last_hover_pos.has_value()) {
+                                  if (const auto cur = hover_overlay.Get(); cur && cur->from_mouse) {
+                                    hover_overlay = std::nullopt;
+                                  }
+                                }
+                              });
                             }
                             return;
                           }
@@ -4369,8 +4718,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     state->hover_dismiss_task.Cancel();
     if (!inside) {
       state->hover_dismiss_task = tasks.Launch([state, hover_overlay]() -> Task<void> {
-        co_await Delay(std::chrono::milliseconds{140});
-        if (!state->pointer_over_hover_card && !state->pointer_over_editor) {
+        co_await Delay(std::chrono::milliseconds{220});
+        if (!state->pointer_over_hover_card && (!state->pointer_over_editor || !state->last_hover_pos.has_value())) {
           if (const auto cur = hover_overlay.Get(); cur && cur->from_mouse) {
             hover_overlay = std::nullopt;
           }
@@ -4425,8 +4774,8 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
     std::move(anchored_hover_layer),
     Stack {
       Column {
-        is_active_group ? EditorFindBar(runtime, controller, is_read_only) : View{},
-        EditorRenameBar(runtime, uri, rename_open, rename_input, rename_pos),
+        is_active_group ? EditorFindBar(runtime, controller, is_read_only, editor_focus, state) : View{},
+        EditorRenameBar(runtime, uri, rename_open, rename_input, rename_pos, editor_focus),
         hover_anchored
             ? View{}
             : EditorHoverCard(
@@ -4437,7 +4786,10 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                   add_watch_from_hover,
                   quick_fix_from_hover,
                   on_hover_card_hover,
-                  [hover_overlay] { hover_overlay = std::nullopt; }
+                  [hover_overlay, editor_focus] {
+                    hover_overlay = std::nullopt;
+                    editor_focus.RequestFocus();
+                  }
               ),
         sig_anchored
             ? View{}
@@ -4449,11 +4801,19 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
                       signature_overlay = std::move(cur);
                     }
                   },
-                  [signature_overlay] { signature_overlay = std::nullopt; }
+                  [signature_overlay, editor_focus] {
+                    signature_overlay = std::nullopt;
+                    editor_focus.RequestFocus();
+                  }
               ),
-        EditorLocationsCard(runtime, locations_overlay.Get(), [locations_overlay] { locations_overlay = std::nullopt; }),
-        EditorCodeActionsCard(runtime, code_actions_overlay.Get(),
-                              [code_actions_overlay] { code_actions_overlay = std::nullopt; }),
+        EditorLocationsCard(runtime, locations_overlay.Get(), [locations_overlay, editor_focus] {
+          locations_overlay = std::nullopt;
+          editor_focus.RequestFocus();
+        }),
+        EditorCodeActionsCard(runtime, code_actions_overlay.Get(), [code_actions_overlay, editor_focus] {
+          code_actions_overlay = std::nullopt;
+          editor_focus.RequestFocus();
+        }),
       }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::End)),
     }.With(
         Padding(EdgeInsets{.top = 8.0F, .right = 16.0F, .bottom = 0.0F, .left = 16.0F}),
@@ -4468,12 +4828,29 @@ View IdeCodeEditorSurface(std::shared_ptr<IdeRuntime> runtime, std::string uri, 
         }
         return false;
       })
-      .On<ViewEvents::KeyIntercept>([dismiss_editor_overlays](const KeyEvent& ev) {
-        if (ev.type != KeyEventType::Down || ev.key != Key::Escape) {
-          return false;
-        }
-        return dismiss_editor_overlays();
-      });
+      .On<ViewEvents::KeyIntercept>(
+          [runtime, dismiss_editor_overlays, signature_overlay, locations_overlay, code_actions_overlay,
+           rename_open](const KeyEvent& ev) {
+            if (ev.type != KeyEventType::Down) {
+              return false;
+            }
+            if (ev.key == Key::Escape) {
+              return dismiss_editor_overlays();
+            }
+            if (ev.modifiers == KeyModifiers{} && (ev.key == Key::ArrowUp || ev.key == Key::ArrowDown) &&
+                !locations_overlay.Get().has_value() && !code_actions_overlay.Get().has_value() &&
+                !static_cast<bool>(rename_open) && !runtime->Workbench()->IsFindBarVisible()) {
+              if (auto cur = signature_overlay.Get(); cur && cur->help.signatures.size() > 1U) {
+                const std::uint32_t n = static_cast<std::uint32_t>(cur->help.signatures.size());
+                cur->active_signature = (ev.key == Key::ArrowUp)
+                                            ? (cur->active_signature == 0U ? (n - 1U) : (cur->active_signature - 1U))
+                                            : ((cur->active_signature + 1U) % n);
+                signature_overlay = std::move(cur);
+                return true;
+              }
+            }
+            return false;
+          });
 
   if (doc->is_large_file) {
     return Column {

@@ -795,12 +795,14 @@ struct WorkbenchController::Impl final {
 
   detail::ReactiveCell<bool> find_bar_visible{false};
   detail::ReactiveCell<bool> find_bar_replace_mode{false};
+  detail::ReactiveCell<std::uint64_t> find_bar_focus_rev{0};
   detail::ReactiveCell<bool> goto_line_visible{false};
   detail::ReactiveCell<SymbolPickerMode> symbol_picker_mode{SymbolPickerMode::Hidden};
   detail::ReactiveCell<bool> recent_picker_visible{false};
   detail::ReactiveCell<std::uint64_t> nav_revision{1};
   detail::ReactiveCell<std::uint64_t> git_diff_revision{1};
   detail::ReactiveCell<std::string> reveal_explorer_uri{};
+  detail::ReactiveCell<std::uint64_t> reveal_explorer_revision{0};
   detail::ReactiveCell<std::vector<OutputLogEntry>> output_logs{};
   std::atomic<std::uint64_t> next_log_id{1};
 
@@ -1478,6 +1480,9 @@ bool WorkbenchController::IsFindBarReplaceMode() const { return impl_->find_bar_
 void WorkbenchController::SetFindBarVisible(bool visible, bool replace_mode) {
   impl_->find_bar_replace_mode.Set(visible && replace_mode);
   impl_->find_bar_visible.Set(visible);
+  if (visible) {
+    impl_->find_bar_focus_rev.Set(impl_->find_bar_focus_rev.Get() + 1U);
+  }
 }
 
 bool WorkbenchController::IsGotoLineVisible() const { return impl_->goto_line_visible.Get(); }
@@ -1571,6 +1576,7 @@ void WorkbenchController::RevealInExplorer(std::string uri) {
     return;
   }
   impl_->reveal_explorer_uri.Set(NormalizeUri(uri));
+  impl_->reveal_explorer_revision.Set(impl_->reveal_explorer_revision.Get() + 1U);
   ShowPanel("ide.explorer", false);
 }
 
@@ -1670,6 +1676,9 @@ State<bool> WorkbenchInternal::ObservableFindBarVisible(const WorkbenchControlle
 State<bool> WorkbenchInternal::ObservableFindBarReplaceMode(const WorkbenchController& c) {
   return c.impl_->find_bar_replace_mode.Observable();
 }
+State<std::uint64_t> WorkbenchInternal::ObservableFindBarFocusRevision(const WorkbenchController& c) {
+  return c.impl_->find_bar_focus_rev.Observable();
+}
 State<bool> WorkbenchInternal::ObservableGotoLineVisible(const WorkbenchController& c) {
   return c.impl_->goto_line_visible.Observable();
 }
@@ -1684,6 +1693,9 @@ State<std::uint64_t> WorkbenchInternal::ObservableNavigationRevision(const Workb
 }
 State<std::string> WorkbenchInternal::ObservableRevealExplorerUri(const WorkbenchController& c) {
   return c.impl_->reveal_explorer_uri.Observable();
+}
+State<std::uint64_t> WorkbenchInternal::ObservableRevealExplorerRevision(const WorkbenchController& c) {
+  return c.impl_->reveal_explorer_revision.Observable();
 }
 State<std::vector<OutputLogEntry>> WorkbenchInternal::ObservableOutputLogs(const WorkbenchController& c) {
   return c.impl_->output_logs.Observable();

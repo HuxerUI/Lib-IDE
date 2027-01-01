@@ -840,6 +840,8 @@ int main() try {
 
     for (const char* preset_id : {"jetbrains", "vscode", "xcode", "sublime"}) {
       EXPECT(cmds->SetActiveKeymap(preset_id));
+      EXPECT(!cmds->ResolveShortcut("ide.edit.findNext").bindings.empty());
+      EXPECT(!cmds->ResolveShortcut("ide.edit.findPrevious").bindings.empty());
       const auto resolved = cmds->AllResolvedShortcuts();
       for (const auto& entry : resolved) {
         if (!entry.conflicting_command_ids.empty()) {

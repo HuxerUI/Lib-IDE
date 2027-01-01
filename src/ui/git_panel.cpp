@@ -219,6 +219,7 @@ View GitConflictRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, s
   const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
+  const auto application = TryUseApplication();
 
   const std::size_t slash = rel_path.rfind('/');
   const std::string fname = slash == std::string::npos ? rel_path : rel_path.substr(slash + 1);
@@ -281,7 +282,7 @@ View GitConflictRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, s
       Tooltip(rel_path)
   )
       .On<ViewEvents::ContextMenuRequested>(
-          [runtime, menu, clipboard, file_uri, rel_path, lbl_open, lbl_ours, lbl_theirs, lbl_resolved,
+          [runtime, menu, clipboard, application, file_uri, rel_path, lbl_open, lbl_ours, lbl_theirs, lbl_resolved,
            on_open_file, on_accept_ours, on_accept_theirs, on_mark_resolved](Point pt) {
             namespace s = ::huxerui_ide::strings;
             std::vector<MenuEntry> entries;
@@ -295,10 +296,17 @@ View GitConflictRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, s
                                               [runtime, clipboard, rel_path] {
                                                 CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
                                               }));
-            entries.push_back(MakeIdeMenuItem("folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer"),
-                                              [runtime, file_uri] {
-                                                runtime->Workbench()->RevealInExplorer(file_uri);
-                                              }));
+            entries.push_back(MakeIdeMenuItem(
+                "folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer View"),
+                [runtime, file_uri] { runtime->Workbench()->RevealInExplorer(file_uri); }));
+            if (CanRevealInFileManager(application)) {
+              entries.push_back(MakeIdeMenuItem(
+                  "external_link", RevealInFileManagerLabel(runtime.get()),
+                  [runtime, application, file_uri] {
+                    RevealUriInFileManagerWithFeedback(runtime, application, file_uri);
+                  },
+                  CanRevealUriInFileManager(application, file_uri)));
+            }
             menu.ShowAt(pt, std::move(entries));
           }
       )
@@ -413,6 +421,7 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, std
   const auto pal = UseIdePalette(theme);
   const auto menu = UseMenu();
   const auto clipboard = TryUseClipboard();
+  const auto application = TryUseApplication();
 
   const std::size_t slash = rel_path.rfind('/');
   const std::string fname = slash == std::string::npos ? rel_path : rel_path.substr(slash + 1);
@@ -470,7 +479,7 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, std
       Tooltip(rel_path)
   )
       .On<ViewEvents::ContextMenuRequested>(
-          [runtime, menu, clipboard, file_uri, rel_path, staged, on_open_diff, on_open_file, on_toggle_stage,
+          [runtime, menu, clipboard, application, file_uri, rel_path, staged, on_open_diff, on_open_file, on_toggle_stage,
            on_discard](Point pt) {
             namespace s = ::huxerui_ide::strings;
             std::vector<MenuEntry> entries;
@@ -488,9 +497,17 @@ View GitChangeRow(std::shared_ptr<IdeRuntime> runtime, std::string work_uri, std
             entries.push_back(MakeIdeMenuItem("copy", GetIdeString(runtime.get(), s::git_copy_rel_path, "Copy Relative Path"), [runtime, clipboard, rel_path] {
               CopyTextWithFeedback(runtime, clipboard, rel_path, "relative path");
             }));
-            entries.push_back(MakeIdeMenuItem("folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer"), [runtime, file_uri] {
-              runtime->Workbench()->RevealInExplorer(file_uri);
-            }));
+            entries.push_back(MakeIdeMenuItem(
+                "folder_tree", GetIdeString(runtime.get(), s::git_reveal_explorer, "Reveal in Explorer View"),
+                [runtime, file_uri] { runtime->Workbench()->RevealInExplorer(file_uri); }));
+            if (CanRevealInFileManager(application)) {
+              entries.push_back(MakeIdeMenuItem(
+                  "external_link", RevealInFileManagerLabel(runtime.get()),
+                  [runtime, application, file_uri] {
+                    RevealUriInFileManagerWithFeedback(runtime, application, file_uri);
+                  },
+                  CanRevealUriInFileManager(application, file_uri)));
+            }
             menu.ShowAt(pt, std::move(entries));
           }
       )

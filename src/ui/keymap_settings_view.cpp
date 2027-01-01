@@ -159,6 +159,19 @@ View KeymapRecorderBanner(std::shared_ptr<IdeRuntime> runtime, std::string comma
           },
           "keymap-recorder-double-shift"
       ),
+      current.has_value()
+          ? KeymapActionPill(
+                UseIdeString(s::common_clear, "Clear"),
+                false,
+                false,
+                {},
+                [captured, focus] {
+                  captured = std::nullopt;
+                  focus.RequestFocus();
+                },
+                "keymap-recorder-clear"
+            )
+          : View{},
       KeymapActionPill(
           UseIdeString(s::keymap_recorder_save, "Save"),
           true,
@@ -511,19 +524,7 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
   );
   items.push_back(Divider());
 
-  if (!active_rec_id.empty()) {
-    items.push_back(
-        Column {
-          KeymapRecorderBanner(
-              runtime,
-              active_rec_id,
-              recording_title.empty() ? active_rec_id : recording_title,
-              [recording_cmd_id] { recording_cmd_id = std::string{}; }
-          ),
-        }.With(Padding(EdgeInsets::Symmetric(6.0F, 8.0F)), CrossAlign(CrossAxisAlignment::Stretch))
-    );
-  }
-
+  bool recorder_rendered_inline = false;
   for (std::size_t cat_idx = 0; cat_idx < category_order.size(); ++cat_idx) {
     const auto& cat = category_order[cat_idx];
     items.push_back(
@@ -536,16 +537,49 @@ View KeymapSettingsSectionView(std::shared_ptr<IdeRuntime> runtime, std::string 
     );
     for (const auto& [desc, res] : grouped[cat]) {
       const std::string cid = desc.id;
+      const bool row_recording = (active_rec_id == cid);
       items.push_back(
           KeymapShortcutRow(
               runtime,
               desc,
               res,
-              active_rec_id == cid,
-              [recording_cmd_id, cid] { recording_cmd_id = cid; }
+              row_recording,
+              [recording_cmd_id, active_rec_id, cid] {
+                recording_cmd_id = (active_rec_id == cid) ? std::string{} : cid;
+              }
           ).Key("km-row-" + cid)
       );
+      if (row_recording) {
+        recorder_rendered_inline = true;
+        items.push_back(
+            Column {
+              KeymapRecorderBanner(
+                  runtime,
+                  active_rec_id,
+                  recording_title.empty() ? active_rec_id : recording_title,
+                  [recording_cmd_id] { recording_cmd_id = std::string{}; }
+              ),
+            }.With(Padding(EdgeInsets{.top = 4.0F, .right = 6.0F, .bottom = 8.0F, .left = 6.0F}),
+                   CrossAlign(CrossAxisAlignment::Stretch))
+                .Key("km-rec-inline-" + cid)
+        );
+      }
     }
+  }
+
+  if (!active_rec_id.empty() && !recorder_rendered_inline) {
+    items.insert(
+        items.begin() + 2,
+        Column {
+          KeymapRecorderBanner(
+              runtime,
+              active_rec_id,
+              recording_title.empty() ? active_rec_id : recording_title,
+              [recording_cmd_id] { recording_cmd_id = std::string{}; }
+          ),
+        }.With(Padding(EdgeInsets::Symmetric(6.0F, 8.0F)), CrossAlign(CrossAxisAlignment::Stretch))
+            .Key("km-rec-fallback")
+    );
   }
 
   if (matched_count == 0) {

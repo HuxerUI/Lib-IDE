@@ -282,6 +282,27 @@ int main() {
            std::filesystem::exists(ws_dir / "nested_modal" / "created.h");
   }));
 
+  // Reveal in Explorer: hides Explorer first, then reveals deeply nested unexpanded file `src/nested/util.h`,
+  // confirming Explorer reopens, loads & expands all ancestor folders, and selects the file (including repeat call).
+  runtime->Workbench()->HideZone(PanelZone::Left);
+  ui.Pump(std::chrono::milliseconds(30));
+  EXPECT(!runtime->Workbench()->IsZoneVisible(PanelZone::Left));
+  const std::string deep_uri = LocalPathToUri((ws_dir / "src" / "nested" / "util.h").string());
+  runtime->Workbench()->RevealInExplorer(deep_uri);
+  EXPECT(WaitForCondition(ui, [&] {
+    return runtime->Workbench()->IsZoneVisible(PanelZone::Left) &&
+           ui.Find(testing::UiSelector::Key("exp-node-" + deep_uri)).Exists();
+  }, 300));
+  // Collapse all folders, then repeat RevealInExplorer on the same URI: must re-expand and locate it again.
+  ui.Find(testing::UiSelector::Key("explorer-collapse-all-btn")).Tap();
+  EXPECT(WaitForCondition(ui, [&] {
+    return !ui.Find(testing::UiSelector::Key("exp-node-" + deep_uri)).Exists();
+  }));
+  runtime->Workbench()->RevealInExplorer(deep_uri);
+  EXPECT(WaitForCondition(ui, [&] {
+    return ui.Find(testing::UiSelector::Key("exp-node-" + deep_uri)).Exists();
+  }, 300));
+
 #if defined(HUXERUI_IDE_HAS_TERMINAL)
   // Integrated Terminal: Open in Directory -> mounts panel, spawns session, search bar, clear, restart, send text.
   ide::detail::RuntimeInternal::RequestOpenTerminalInDirectory(*runtime, (ws_dir / "src").string());
